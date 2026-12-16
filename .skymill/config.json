@@ -1,0 +1,40 @@
+{
+  "version": 2,
+  "specsDir": "specs",
+  "baseBranch": "main",
+  "tiers": {
+    "claude": {
+      "frontier": "fable",
+      "advanced": "opus",
+      "efficient": "sonnet"
+    },
+    "opencode": {
+      "frontier": "",
+      "advanced": "",
+      "efficient": ""
+    },
+    "codex": {
+      "frontier": "gpt-6.2-astra",
+      "advanced": "gpt-6.2-sol",
+      "efficient": "gpt-6.1-terra"
+    }
+  },
+  "roles": {
+    "test-writer": "advanced",
+    "coder": "advanced",
+    "escalation-coder": "frontier",
+    "gate-triage": "efficient",
+    "reviewer": "frontier",
+    "qa": "advanced"
+  },
+  "loopCap": 3,
+  "qa": {
+    "enabled": false,
+    "start": "",
+    "url": "",
+    "readyTimeoutSec": 60
+  },
+  "integrate": {
+    "mode": "ask"
+  }
+}

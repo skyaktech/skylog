@@ -47,3 +47,18 @@ printf 'key end\nscreenshot /tmp/end.png\nquit\n' |
 
 - klogg and glogg are GPL. Never copy their code.
 - gpui, gpui_platform and gpui-kit are pinned to exact versions. Upgrade them together, in a change of its own.
+
+## skymill
+
+This repo uses [skymill](https://github.com/skyaktech/skymill) to build tasks through a fixed loop.
+
+- Specs live in `specs/`. A task starts only from a spec with `status: approved`.
+- `.skymill/gates.sh` is the pass/fail authority. Run it before calling work done. Do not edit it, CI config or lint rules to make a change pass.
+- Acceptance tests written for a spec, the spec itself, `.skymill/gates.sh`, `.skymill/config.json` and skymill's role agent files (`skymill-*` in `.opencode/agents/` or `.codex/agents/`) are locked while that spec is being implemented. If one looks wrong, say so instead of changing it.
+- `.skymill/runs/` holds per-run state and logs. It is git-ignored.
+
+For specs in this repo:
+
+- Keep `ui: false`, also for UI work. QA needs a browser and skylog is a native app, so UI criteria are proven by headless tests in the `test` gate.
+- Name every new dependency a spec allows, test ones included. The coder adds them. The test writer does not edit any `Cargo.toml`: it would then be locked for the coder.
+- Speed targets are not acceptance criteria for tests. Name the bench to run by hand instead.
