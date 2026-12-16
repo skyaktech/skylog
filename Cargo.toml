@@ -16,7 +16,10 @@ gpui-kit = "=1.0.0"
 # Only for benches, which need features gpui-kit does not forward.
 gpui = "=0.3.0"
 gpui_platform = "=0.3.0"
+memchr = "2"
 proptest = "1"
+rayon = "1"
+tempfile = "3"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
