@@ -2,19 +2,23 @@
 
 Fast viewer for huge log files, built with Rust and [gpui](https://gpui.rs).
 
-Early work: it scrolls a generated log of a billion lines and cannot open real files yet. See [PLAN.md](PLAN.md).
+Early work: it opens a log file of any size and shows its first lines while the rest is indexed. See [PLAN.md](PLAN.md).
 
 ## Run
 
 Needs macOS with Xcode, and Rust. The right Rust version is picked up from `rust-toolchain.toml`.
 
 ```sh
+cargo run --release -- server.log
 cargo run --release
 cargo run --release -- --lines 5000
 ```
 
-| Keys | Move |
+Without a file, the window offers to open one. `--lines` shows a generated log instead, `--help` tells the rest.
+
+| Keys | Do |
 |---|---|
+| Cmd-O | Open a file |
 | Up, Down | One line |
 | Page Up, Page Down | One screen |
 | Home, End or Cmd-Up, Cmd-Down | Start, end |

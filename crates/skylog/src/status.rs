@@ -1,0 +1,53 @@
+//! The texts of the status bar.
+
+use skylog_core::file::Progress;
+
+/// The number of lines, with a comma every three digits: `1,000 lines`.
+pub fn lines(count: u64) -> String {
+    let unit = if count == 1 { "line" } else { "lines" };
+    format!("{} {unit}", grouped(count))
+}
+
+/// The size of a file, in units of 1000 as in the Finder, with two decimals
+/// that are cut: `1.23 MB`.
+pub fn size(bytes: u64) -> String {
+    const UNITS: [&str; 6] = ["KB", "MB", "GB", "TB", "PB", "EB"];
+    match bytes {
+        1 => return "1 byte".to_string(),
+        0..1000 => return format!("{bytes} bytes"),
+        _ => {}
+    }
+    let mut unit = 1000;
+    let mut name = UNITS[0];
+    for next in &UNITS[1..] {
+        if bytes / unit < 1000 {
+            break;
+        }
+        unit *= 1000;
+        name = next;
+    }
+    let hundredths = u128::from(bytes) * 100 / u128::from(unit);
+    format!("{}.{:02} {name}", hundredths / 100, hundredths % 100)
+}
+
+/// The part of a file that is indexed, rounded down: `Indexing 42%`.
+pub fn indexing(progress: Progress) -> String {
+    let percent = if progress.total == 0 {
+        0
+    } else {
+        u128::from(progress.indexed.min(progress.total)) * 100 / u128::from(progress.total)
+    };
+    format!("Indexing {percent}%")
+}
+
+fn grouped(number: u64) -> String {
+    let digits = number.to_string();
+    let mut text = String::with_capacity(digits.len() * 4 / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            text.push(',');
+        }
+        text.push(digit);
+    }
+    text
+}

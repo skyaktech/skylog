@@ -4,3 +4,5 @@ pub mod app;
 pub mod args;
 pub mod bench;
 pub mod log_view;
+pub mod main_view;
+pub mod status;

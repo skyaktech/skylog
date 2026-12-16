@@ -1,25 +1,23 @@
 //! Starts the app and opens its window.
 
-use std::{rc::Rc, time::Duration};
+use std::time::Duration;
 
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Bounds, Entity, Focusable as _, KeyBinding, Menu,
-    MenuItem, Result, SharedString, Task, TitlebarOptions, WindowBounds, WindowOptions, actions,
+    AnyWindowHandle, App, AppContext as _, Bounds, Entity, KeyBinding, Menu, MenuItem, Result,
+    SharedString, Task, TitlebarOptions, Window, WindowBounds, WindowOptions, actions,
     component::{ActiveTheme as _, Theme},
     font, px, size,
 };
-use skylog_core::{
-    scroll::ScrollPosition,
-    source::{LineSource as _, SyntheticLog},
-};
+use skylog_core::scroll::ScrollPosition;
 
 use crate::{
-    args::Options,
+    args::{Options, Start},
     bench,
     log_view::{self, LogStyle, LogView},
+    main_view::MainView,
 };
 
-actions!(skylog, [Quit]);
+actions!(skylog, [Open, Quit]);
 
 const BENCH_GRACE: Duration = Duration::from_secs(3);
 
@@ -46,9 +44,15 @@ pub fn init(cx: &mut App) {
     gpui_kit::init(cx);
     Theme::sync_system_appearance(None, cx);
     log_view::bind_keys(cx);
-    cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
+    cx.bind_keys([
+        KeyBinding::new("cmd-o", Open, None),
+        KeyBinding::new("cmd-q", Quit, None),
+    ]);
     cx.on_action(|_: &Quit, cx| cx.quit());
-    cx.set_menus([Menu::new("skylog").items([MenuItem::action("Quit skylog", Quit)])]);
+    cx.set_menus([
+        Menu::new("skylog").items([MenuItem::action("Quit skylog", Quit)]),
+        Menu::new("File").items([MenuItem::action("Open…", Open)]),
+    ]);
     cx.on_window_closed(|cx, _| {
         if cx.windows().is_empty() {
             cx.quit();
@@ -57,9 +61,8 @@ pub fn init(cx: &mut App) {
     .detach();
 }
 
-/// Opens a window on a generated log.
-pub fn open(options: Options, cx: &mut App) -> Task<Result<(AnyWindowHandle, Entity<LogView>)>> {
-    let log = SyntheticLog::new(options.lines);
+/// Opens a window, on what the options say.
+pub fn open(options: Options, cx: &mut App) -> Task<Result<(AnyWindowHandle, Entity<MainView>)>> {
     let window_options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             None,
@@ -67,43 +70,60 @@ pub fn open(options: Options, cx: &mut App) -> Task<Result<(AnyWindowHandle, Ent
             cx,
         ))),
         titlebar: Some(TitlebarOptions {
-            title: Some(SharedString::from(format!(
-                "skylog: {} generated lines",
-                log.line_count()
-            ))),
+            // `MainView` names what it shows.
+            title: Some(SharedString::from("skylog")),
             ..Default::default()
         }),
         ..Default::default()
     };
     gpui_kit::open_window(window_options, cx, move |window, cx| {
         let style = log_style(cx);
-        let view = cx.new(|cx| LogView::new(Rc::new(log), style, cx));
-        view.focus_handle(cx).focus(window, cx);
-        if let Some(duration) = options.bench {
-            let middle = ScrollPosition {
-                line: options.lines / 2,
-                offset: 0.,
-            };
-            view.update(cx, |view, cx| view.scroll_to(middle, cx));
-            bench::run(view.clone(), duration, window, |results, cx| {
-                for (name, times) in results {
-                    println!("{name}: {times}");
+        let main = cx.new(|cx| MainView::new(style, window, cx));
+        match options.start {
+            Start::Empty => {}
+            Start::File(path) => main.update(cx, |main, cx| main.open_file(path, window, cx)),
+            Start::Generated { lines } => {
+                main.update(cx, |main, cx| main.show_generated(lines, window, cx));
+                if let Some(duration) = options.bench {
+                    let view = main.read(cx).log_view().cloned();
+                    let view = view.expect("a generated log is shown");
+                    start_bench(view, lines, duration, window, cx);
                 }
-                cx.quit();
-            });
-            // A window that is covered, or behind the lock screen, gets no
-            // frames, and the bench would never end.
-            let timer = cx.background_executor().timer(duration + BENCH_GRACE);
-            cx.spawn(async move |_| {
-                timer.await;
-                eprintln!("skylog: too few frames to measure. Is the window visible?");
-                // Not `quit`, which would report success.
-                std::process::exit(1);
-            })
-            .detach();
+            }
         }
-        view
+        main
     })
+}
+
+/// Scrolls from the middle of the log, prints frame times, then quits.
+fn start_bench(
+    view: Entity<LogView>,
+    lines: u64,
+    duration: Duration,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let middle = ScrollPosition {
+        line: lines / 2,
+        offset: 0.,
+    };
+    view.update(cx, |view, cx| view.scroll_to(middle, cx));
+    bench::run(view, duration, window, |results, cx| {
+        for (name, times) in results {
+            println!("{name}: {times}");
+        }
+        cx.quit();
+    });
+    // A window that is covered, or behind the lock screen, gets no
+    // frames, and the bench would never end.
+    let timer = cx.background_executor().timer(duration + BENCH_GRACE);
+    cx.spawn(async move |_| {
+        timer.await;
+        eprintln!("skylog: too few frames to measure. Is the window visible?");
+        // Not `quit`, which would report success.
+        std::process::exit(1);
+    })
+    .detach();
 }
 
 fn log_style(cx: &App) -> LogStyle {

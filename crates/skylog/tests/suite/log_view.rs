@@ -550,3 +550,37 @@ fn only_real_movement_asks_for_a_new_frame(cx: &mut TestAppContext) {
         .update(|cx| view.update(cx, |view, cx| view.scroll_by(px(10.), cx)));
     assert_eq!(notified.get(), 1);
 }
+
+impl Pane<'_> {
+    fn set_source(&mut self, source: impl LineSource + 'static) {
+        let view = self.view.clone();
+        let source: Rc<dyn LineSource> = Rc::new(source);
+        self.act(|_, cx| view.update(cx, |view, cx| view.set_source(source, cx)));
+    }
+}
+
+#[gpui_kit::test]
+fn ac18_more_lines_keep_a_position_in_the_middle_of_a_line(cx: &mut TestAppContext) {
+    let mut pane = Pane::new(SyntheticLog::new(1_000), cx);
+    pane.scroll_to(500, 7.0);
+    pane.set_source(LiveLog::new(5_000));
+    assert_eq!(pane.position(), (500, 7.0));
+    let rows = pane.rows();
+    assert_eq!(rows[0], ("501".to_string(), -7.0, "line 500".to_string()));
+    pane.press("end");
+    assert_eq!(pane.rows().last().unwrap().0, "5000");
+}
+
+#[gpui_kit::test]
+fn ac18_more_lines_keep_the_position_after_end(cx: &mut TestAppContext) {
+    let mut pane = Pane::new(SyntheticLog::new(1_000), cx);
+    pane.press("end");
+    assert_eq!(pane.position(), (989, 10.0));
+    pane.set_source(LiveLog::new(5_000));
+    assert_eq!(pane.position(), (989, 10.0));
+    let rows = pane.rows();
+    assert_eq!(rows[0], ("990".to_string(), -10.0, "line 989".to_string()));
+    assert_eq!(rows.last().unwrap().2, "line 999");
+    pane.press("end");
+    assert_eq!(pane.rows().last().unwrap().0, "5000");
+}

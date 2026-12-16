@@ -1,0 +1,316 @@
+//! What is in the window: the log, or an offer to open one, and the status
+//! bar. Opens files in the background and explains why one cannot be opened.
+
+use std::{io, path::PathBuf, rc::Rc};
+
+use gpui_kit::{
+    AppContext as _, Context, Entity, FocusHandle, Focusable, IntoElement, PathPromptOptions,
+    Render, SharedString, Task, Window,
+    component::{
+        ActiveTheme as _, WindowExt as _, button::Button, label::Label, status_bar::StatusBar,
+        v_flex,
+    },
+    div,
+    prelude::*,
+};
+use skylog_core::{
+    file::{FileLog, Indexing, OpenError, Progress},
+    source::{LineSource, SyntheticLog},
+};
+
+use crate::{
+    app::Open,
+    log_view::{LogStyle, LogView},
+    status,
+};
+
+/// The button that shows the file dialog while no file is open.
+pub const OPEN_BUTTON: &str = "open-file";
+/// The element around the left text of the status bar.
+pub const STATUS_LEFT: &str = "status-left";
+/// The element around the right text of the status bar.
+pub const STATUS_RIGHT: &str = "status-right";
+
+const TITLE: &str = "skylog";
+
+pub struct MainView {
+    style: LogStyle,
+    focus_handle: FocusHandle,
+    log: Option<Log>,
+    /// The file asked for last, while it is being opened.
+    opening: Option<Task<()>>,
+    /// Whether the file dialog is shown.
+    choosing: bool,
+    /// Whether the next frame looks for progress of indexing.
+    watching: bool,
+}
+
+/// The log on screen.
+struct Log {
+    view: Entity<LogView>,
+    line_count: u64,
+    /// The right text of the status bar.
+    right: SharedString,
+    /// While the file is being indexed.
+    indexing: Option<Indexing>,
+    /// The progress the log on screen was taken at.
+    shown: Progress,
+}
+
+impl MainView {
+    /// A window without a file. It takes the keys.
+    pub fn new(style: LogStyle, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus_handle = cx.focus_handle();
+        focus_handle.focus(window, cx);
+        window.set_window_title(TITLE);
+        Self {
+            style,
+            focus_handle,
+            log: None,
+            opening: None,
+            choosing: false,
+            watching: false,
+        }
+    }
+
+    /// `None` while no file is open.
+    pub fn log_view(&self) -> Option<&Entity<LogView>> {
+        self.log.as_ref().map(|log| &log.view)
+    }
+
+    /// Shows a generated log of `lines` lines.
+    pub fn show_generated(&mut self, lines: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let title = format!("{TITLE}: {lines} generated lines");
+        self.show(Rc::new(SyntheticLog::new(lines)), &title, window, cx);
+    }
+
+    /// Opens the file in the background, and shows it in place of the log on
+    /// screen. Replaces a file still being opened.
+    pub fn open_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let opened = cx.background_spawn({
+            let path = path.clone();
+            async move { FileLog::open_in_background(path) }
+        });
+        // Dropping the task of an earlier file stops it.
+        self.opening = Some(cx.spawn_in(window, async move |this, cx| {
+            let opened = opened.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.opening = None;
+                this.opened(path, opened, window, cx);
+            });
+        }));
+    }
+
+    /// Shows the file dialog, unless it is shown already.
+    fn choose_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.choosing {
+            return;
+        }
+        self.choosing = true;
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: None,
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let chosen = chosen.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.choosing = false;
+                let path = chosen
+                    .ok()
+                    .and_then(Result::ok)
+                    .flatten()
+                    .and_then(|paths| paths.into_iter().next());
+                if let Some(path) = path {
+                    this.open_file(path, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn opened(
+        &mut self,
+        path: PathBuf,
+        opened: Result<Indexing, OpenError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = path.file_name().map_or_else(
+            || path.display().to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+        match opened {
+            Ok(indexing) => {
+                let shown = indexing.progress();
+                let snapshot = indexing.snapshot();
+                self.show(Rc::new(snapshot), &name, window, cx);
+                if let Some(log) = &mut self.log {
+                    log.right = status::indexing(shown).into();
+                    log.indexing = Some(indexing);
+                    log.shown = shown;
+                }
+            }
+            Err(error) => {
+                let title = SharedString::from(format!("Cannot open {name}"));
+                let reason = SharedString::from(reason(&error));
+                window.open_alert_dialog(cx, move |alert, _, _| {
+                    alert.title(title.clone()).description(reason.clone())
+                });
+            }
+        }
+    }
+
+    /// Shows `source` from its first line, in place of the log on screen.
+    fn show(
+        &mut self,
+        source: Rc<dyn LineSource>,
+        title: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let style = self.style.clone();
+        let line_count = source.line_count();
+        let view = cx.new(|cx| LogView::new(source, style, cx));
+        view.focus_handle(cx).focus(window, cx);
+        window.set_window_title(title);
+        self.log = Some(Log {
+            view,
+            line_count,
+            right: SharedString::default(),
+            indexing: None,
+            shown: Progress {
+                indexed: 0,
+                total: 0,
+            },
+        });
+        cx.notify();
+    }
+
+    /// Takes the lines indexed since the last frame, if there are more, and
+    /// the outcome of indexing once it has ended.
+    fn update_log(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(log) = &mut self.log else { return };
+        let Some(indexing) = log.indexing.take() else {
+            return;
+        };
+        let progress = indexing.progress();
+        if indexing.is_finished() {
+            // The lines found before a failed read stay.
+            let found = indexing.snapshot();
+            // Indexing has ended: `wait` returns at once.
+            let (lines, right) = match indexing.wait() {
+                Ok(complete) => (complete, status::size(progress.total)),
+                Err(error) => (found, format!("Indexing failed: {error}")),
+            };
+            log.right = right.into();
+            log.show(lines, progress, cx);
+        } else {
+            if progress != log.shown {
+                log.right = status::indexing(progress).into();
+                log.show(indexing.snapshot(), progress, cx);
+            }
+            log.indexing = Some(indexing);
+            self.watch_next_frame(window, cx);
+        }
+    }
+
+    /// Draws again at the next frame if indexing went on, and looks again at
+    /// the frame after that otherwise.
+    fn watch_next_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.watching {
+            return;
+        }
+        self.watching = true;
+        let this = cx.weak_entity();
+        window.on_next_frame(move |window, cx| {
+            let _ = this.update(cx, |this, cx| {
+                this.watching = false;
+                let Some(log) = &this.log else { return };
+                let Some(indexing) = &log.indexing else {
+                    return;
+                };
+                if indexing.is_finished() || indexing.progress() != log.shown {
+                    cx.notify();
+                } else {
+                    this.watch_next_frame(window, cx);
+                }
+            });
+        });
+    }
+
+    fn status_texts(&self) -> (SharedString, SharedString) {
+        match &self.log {
+            Some(log) => (status::lines(log.line_count).into(), log.right.clone()),
+            None => Default::default(),
+        }
+    }
+}
+
+impl Log {
+    /// Shows the lines of `file` indexed up to `progress`.
+    fn show(&mut self, file: FileLog, progress: Progress, cx: &mut gpui_kit::App) {
+        self.shown = progress;
+        self.line_count = file.line_count();
+        self.view
+            .update(cx, |view, cx| view.set_source(Rc::new(file), cx));
+    }
+}
+
+/// Why a file cannot be opened, as a sentence.
+fn reason(error: &OpenError) -> String {
+    match error {
+        OpenError::NotAFile => "It is not a regular file.".into(),
+        OpenError::Utf16 => "It is UTF-16, which skylog cannot read yet.".into(),
+        OpenError::Io(error) => match error.kind() {
+            io::ErrorKind::NotFound => "The file does not exist.".into(),
+            io::ErrorKind::PermissionDenied => "You do not have permission to read it.".into(),
+            _ => error.to_string(),
+        },
+    }
+}
+
+impl Focusable for MainView {
+    fn focus_handle(&self, _: &gpui_kit::App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for MainView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.update_log(window, cx);
+        let (left, right) = self.status_texts();
+        let content = match &self.log {
+            Some(log) => div()
+                .flex_1()
+                .min_h_0()
+                .child(log.view.clone())
+                .into_any_element(),
+            None => v_flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .gap_3()
+                .child(Label::new("No file open"))
+                .child(
+                    Button::new(OPEN_BUTTON)
+                        .label("Open…")
+                        .on_click(cx.listener(|this, _, window, cx| this.choose_file(window, cx))),
+                )
+                .into_any_element(),
+        };
+        v_flex()
+            .id("main")
+            .track_focus(&self.focus_handle)
+            .size_full()
+            .bg(cx.theme().background)
+            .on_action(cx.listener(|this, _: &Open, window, cx| this.choose_file(window, cx)))
+            .child(content)
+            .child(
+                StatusBar::new()
+                    .left(div().id(STATUS_LEFT).child(Label::new(left)))
+                    .right(div().id(STATUS_RIGHT).child(Label::new(right))),
+            )
+    }
+}

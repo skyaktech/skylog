@@ -6697,6 +6697,7 @@ dependencies = [
  "gpui-kit",
  "gpui_platform",
  "skylog-core",
+ "tempfile",
 ]
 
 [[package]]
