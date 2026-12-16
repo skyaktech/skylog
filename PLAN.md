@@ -44,6 +44,14 @@ Scrolling a billion lines (M0, `cargo bench -p skylog`, M4 Max, real GPU without
 
 Lines were computed, not read from disk.
 
+Reading a file (M1, `cargo bench -p skylog-core`, M4 Max, release build). 8 GB of 64M lines of 125 bytes, written by `generate-log`, in the RAM cache. Median:
+
+| Operation | Time |
+|---|---|
+| `FileLog::open`, whole index | 0.10 s |
+| 100 lines from a random place | 0.26 ms |
+| The same 100 lines again | 0.045 ms |
+
 ## Targets (8 GB file, M4 Max, cached)
 
 - First screen: < 100 ms, before indexing ends
@@ -60,7 +68,7 @@ Two crates: `skylog-core` (no UI, fully testable) and `skylog` (app).
 ### Core
 
 - **Reading**: `pread` in 4 MiB chunks. Not `mmap`: a log truncated while mapped crashes the app (SIGBUS), and it is no faster.
-- **Line index**: parallel newline scan. Stores one offset per 128 lines: ~4 MB for 64M lines, versus 512 MB for one per line. Published progressively.
+- **Line index**: parallel newline scan. Stores one line number and offset per 128 lines: ~8 MB for 64M lines, versus 512 MB for one offset per line. Accepted: the whole app may take 200 MB. Published progressively.
 - **Filter**: each chip scans once and caches its matching lines as a compressed bitmap (`roaring`). Result = any include matches, minus all excludes. No includes = all lines. Toggling only recombines bitmaps.
 - **Regex**: `grep-regex` (ripgrep's matcher), which stops `\s` or `[^x]` from matching across lines when scanning whole chunks. No lookaround or backreferences.
 - **Find**: separate from filter. Searches forward/back from the cursor, stops at first hit.
