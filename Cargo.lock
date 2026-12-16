@@ -6703,7 +6703,10 @@ dependencies = [
 name = "skylog-core"
 version = "0.1.0"
 dependencies = [
+ "memchr",
  "proptest",
+ "rayon",
+ "tempfile",
 ]
 
 [[package]]
