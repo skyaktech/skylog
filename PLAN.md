@@ -101,7 +101,7 @@ Riskiest first. Each ends in something runnable. From M1 on, built with skymill,
 | M4 | Find with highlight, next/previous | Works in both panes |
 | M5 | Follow, rotation, truncation | Survives append, truncate and replace tests |
 | M6 | Highlighters, marks, minimap | Rules saved and reloaded |
-| M7 | Tabs, session restore, CLI args, drag and drop | Restart restores files, filters, marks, position |
+| M7 | Tabs, session restore, CLI args, drag and drop. One path as argument works since M2; dropping files and more than one path are still to do | Restart restores files, filters, marks, position |
 | M8 | `.app`/`.dmg`, `.log` association, README, licenses | Clean Mac installs and runs it |
 
 ## After v0.1 (proposed order)

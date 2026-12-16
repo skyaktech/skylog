@@ -1,13 +1,17 @@
 //! Command line arguments.
 
-use std::time::Duration;
+use std::{path::PathBuf, time::Duration};
 
 pub const USAGE: &str = "\
-Usage: skylog [--lines N] [--bench SECONDS]
+Usage: skylog [FILE]
+       skylog [--lines N] [--bench SECONDS]
 
-  --lines N         length of the generated log (default 1000000000)
-  --bench SECONDS   scroll by itself, print frame times, then quit
+  FILE              the log file to open
+  --lines N         show a generated log of N lines (default 1000000000)
+  --bench SECONDS   scroll a generated log by itself, print frame times, then quit
   --help            show this text";
+
+const GENERATED_LINES: u64 = 1_000_000_000;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
@@ -15,39 +19,59 @@ pub enum Command {
     Help,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Options {
-    /// Length of the generated log.
-    pub lines: u64,
+    /// What the window shows first.
+    pub start: Start,
     /// Measure scrolling for this long instead of waiting for input.
     pub bench: Option<Duration>,
 }
 
-impl Default for Options {
-    fn default() -> Self {
-        Self {
-            lines: 1_000_000_000,
-            bench: None,
-        }
-    }
+/// What the window shows first.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Start {
+    #[default]
+    Empty,
+    File(PathBuf),
+    Generated {
+        lines: u64,
+    },
 }
 
 /// Parses the arguments that follow the program name.
 pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> {
-    let mut options = Options::default();
+    let mut file: Option<String> = None;
+    let mut lines = None;
+    let mut bench = None;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--help" | "-h" => return Ok(Command::Help),
-            "--lines" => options.lines = number(&arg, args.next())?,
+            "--lines" => lines = Some(number(&arg, args.next())?),
             "--bench" => match number(&arg, args.next())? {
                 0 => return Err("--bench needs at least 1 second".into()),
-                seconds => options.bench = Some(Duration::from_secs(seconds)),
+                seconds => bench = Some(Duration::from_secs(seconds)),
             },
-            _ => return Err(format!("unknown argument '{arg}'")),
+            _ if arg.starts_with('-') => return Err(format!("unknown argument '{arg}'")),
+            _ if file.is_some() => {
+                return Err(format!("only one file can be opened, not also '{arg}'"));
+            }
+            _ => file = Some(arg),
         }
     }
-    Ok(Command::Run(options))
+    let start = match (file, lines) {
+        (Some(_), Some(_)) => return Err("--lines cannot be used with a file".into()),
+        (Some(_), None) if bench.is_some() => {
+            return Err("--bench cannot be used with a file".into());
+        }
+        (Some(file), None) => Start::File(PathBuf::from(file)),
+        (None, Some(lines)) => Start::Generated { lines },
+        (None, None) if bench.is_some() => Start::Generated {
+            lines: GENERATED_LINES,
+        },
+        (None, None) => Start::Empty,
+    };
+    Ok(Command::Run(Options { start, bench }))
 }
 
 fn number(name: &str, value: Option<String>) -> Result<u64, String> {

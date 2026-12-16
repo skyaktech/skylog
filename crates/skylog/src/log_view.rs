@@ -129,6 +129,14 @@ impl LogView {
         self.draw_time
     }
 
+    /// Shows other lines at the same position, or at the nearest one in range.
+    pub fn set_source(&mut self, source: Rc<dyn LineSource>, cx: &mut Context<Self>) {
+        self.viewport.line_count = source.line_count();
+        self.source = source;
+        self.position = self.viewport.clamp(self.position);
+        cx.notify();
+    }
+
     /// Scrolls to a position, or to the nearest one in range.
     pub fn scroll_to(&mut self, position: ScrollPosition, cx: &mut Context<Self>) {
         let position = self.viewport.clamp(position);

@@ -21,6 +21,7 @@ skylog-core.workspace = true
 gpui-kit = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["bench-support"] }
 gpui_platform = { workspace = true, features = ["bench-support"] }
+tempfile.workspace = true
 
 [[bench]]
 name = "scroll"
