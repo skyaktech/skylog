@@ -1,7 +1,7 @@
 ---
 id: M1-3
 title: Generate large log files and bench skylog-core
-status: approved     # draft | approved | implemented
+status: implemented  # draft | approved | implemented
 ui: false            # true = user-facing change, QA step runs
 risk: low            # low | medium | high (informs who merges, and how carefully)
 source: https://github.com/skyaktech/skylog/issues/1
