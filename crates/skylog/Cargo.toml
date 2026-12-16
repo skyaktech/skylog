@@ -1,0 +1,28 @@
+[package]
+name = "skylog"
+description = "Fast viewer for huge log files"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# Scripted control of the running app, for checks and screenshots. Never ship it.
+driver = ["gpui-kit/driver"]
+
+[dependencies]
+gpui-kit.workspace = true
+skylog-core.workspace = true
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
+gpui = { workspace = true, features = ["bench-support"] }
+gpui_platform = { workspace = true, features = ["bench-support"] }
+
+[[bench]]
+name = "scroll"
+harness = false
+
+[lints]
+workspace = true

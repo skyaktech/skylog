@@ -1,0 +1,6 @@
+//! The skylog app. `main.rs` only parses arguments and calls [`app::run`].
+
+pub mod app;
+pub mod args;
+pub mod bench;
+pub mod log_view;

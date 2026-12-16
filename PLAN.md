@@ -1,0 +1,113 @@
+# skylog plan
+
+Fast viewer for huge log files. Rust + gpui. Successor in spirit to glogg/klogg (klogg: last push Nov 2024).
+
+## Decisions
+
+| Topic | Choice |
+|---|---|
+| Name | skylog, by Skyak Tech. Free on crates.io and Homebrew on 2026-12-16, not reserved |
+| Layout | Split (full log on top, matches below, synced) + hotkey to filter in place |
+| Filters | Stacked include/exclude chips, each toggleable and colored |
+| UI | gpui-kit 1.0 (gpui 0.3.0) + our own log view element |
+| License | MIT OR Apache-2.0. klogg is GPL-3: never copy its code |
+| v0.1 | Open, scroll, filter, find, copy, themes, follow, highlighters, marks, tabs, session restore |
+| v0.1 platform | macOS only |
+| Word wrap | Scroll model supports it from the start, feature ships later |
+| Later | ANSI colors, search all open files, JSON/columns view, Windows + Linux |
+
+## Evidence
+
+Measured on M4 Max, synthetic 8 GB log, 64M lines, file already in RAM cache, 16 threads:
+
+| Operation | Time |
+|---|---|
+| Find all newlines, `pread` | 0.12 s |
+| Count all newlines, `mmap` | 0.14 s |
+| Filter, rare literal | 0.03 s |
+| Filter, regex | 0.33 s |
+| Filter, very common word (24M hits) | 0.6 s |
+
+Filter times exclude mapping hits to line numbers. Cold files are limited by disk speed.
+
+- Rust `regex` is fast enough. No Hyperscan, so no C++ build.
+- gpui 0.3.0 `uniform_list` keeps scroll offset in f32 pixels: precision drops past ~800K lines. Fixed on gpui main, not released.
+- gpui 0.3.0 does not compile on Rust 1.99.1. It does on 1.100.1.
+
+Scrolling a billion lines (M0, `cargo bench -p skylog`, M4 Max, real GPU without a window). Median per frame, 8.3 ms allowed at 120 fps:
+
+| Window | Scroll per frame | CPU | GPU |
+|---|---|---|---|
+| 1100x760 | Full page | 0.44 ms | 0.07 ms |
+| 2560x1440 | 3.5 px | 0.41 ms | 0.21 ms |
+| 2560x1440 | Full page | 0.80 ms | 0.21 ms |
+
+Lines were computed, not read from disk.
+
+## Targets (8 GB file, M4 Max, cached)
+
+- First screen: < 100 ms, before indexing ends
+- Full index: < 0.5 s
+- New filter: < 1 s, first hits < 100 ms
+- Toggle a filter: < 50 ms, no rescan
+- Scroll: 120 fps
+- App memory: < 200 MB
+
+## Architecture
+
+Two crates: `skylog-core` (no UI, fully testable) and `skylog` (app).
+
+### Core
+
+- **Reading**: `pread` in 4 MiB chunks. Not `mmap`: a log truncated while mapped crashes the app (SIGBUS), and it is no faster.
+- **Line index**: parallel newline scan. Stores one offset per 128 lines: ~4 MB for 64M lines, versus 512 MB for one per line. Published progressively.
+- **Filter**: each chip scans once and caches its matching lines as a compressed bitmap (`roaring`). Result = any include matches, minus all excludes. No includes = all lines. Toggling only recombines bitmaps.
+- **Regex**: `grep-regex` (ripgrep's matcher), which stops `\s` or `[^x]` from matching across lines when scanning whole chunks. No lookaround or backreferences.
+- **Find**: separate from filter. Searches forward/back from the cursor, stops at first hit.
+- **Follow**: file events + polling fallback. Append: index and filter only the new bytes, redo the last partial line. Shrunk or replaced file: reload.
+- **Threads**: work on a `rayon` pool, every job cancellable. UI receives immutable snapshots, at most one per frame.
+
+### UI
+
+- **LogView element**: scroll position = line number + small pixel offset, never total pixels. Fixes the precision limit and allows wrap later.
+- Shapes only visible rows and visible columns, so a 100 MB single-line file stays usable.
+- Same element for both panes. Selecting a match moves the main pane.
+- Own scrollbar, by line, with minimap of matches and marks.
+- Tabs, chip bar, dialogs and themes from gpui-kit.
+
+## Milestones
+
+Riskiest first. Each ends in something runnable. From M1 on, built with skymill, 2 to 4 specs per milestone.
+
+| # | Build | Done when |
+|---|---|---|
+| M0 | Workspace, pinned toolchain and deps, LogView on 1 billion fake lines | 120 fps, exact scroll at the last line. Built; the on-screen look at 120 Hz is still open |
+| M1 | Core: reader, index, line lookup | Matches naive implementation in property tests, index target met |
+| M2 | Open real files, select, copy, go to line, horizontal scroll, themes | 8 GB file usable while indexing |
+| M3 | Chips, split pane, sync, in-place toggle, progress, cancel | Filter targets met, UI never blocks |
+| M4 | Find with highlight, next/previous | Works in both panes |
+| M5 | Follow, rotation, truncation | Survives append, truncate and replace tests |
+| M6 | Highlighters, marks, minimap | Rules saved and reloaded |
+| M7 | Tabs, session restore, CLI args, drag and drop | Restart restores files, filters, marks, position |
+| M8 | `.app`/`.dmg`, `.log` association, README, licenses | Clean Mac installs and runs it |
+
+## After v0.1 (proposed order)
+
+1. v0.2: Windows + Linux, word wrap, ANSI colors
+2. v0.3: search all open files, JSON/columns view
+3. Not chosen, backlog: gz/zst/xz, timestamps + merge
+
+## Limits in v0.1
+
+- UTF-8 only, invalid bytes shown as replacement characters. UTF-16 gets a clear error.
+- No lookaround in regex.
+
+## Risks
+
+- **gpui is pre-1.0**: pin exact versions, commit `Cargo.lock`, upgrade deliberately.
+- **gpui-kit is days old at 1.0**: LogView uses only plain gpui, so the kit stays replaceable.
+- **Common-word filters**: mapping millions of hits to line numbers is unmeasured. Benchmark in M3.
+
+## Open
+
+- Apple Developer ID for signing? Without it macOS warns users on first launch. Needed by M8.
