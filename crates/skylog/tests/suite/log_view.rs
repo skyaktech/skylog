@@ -519,6 +519,22 @@ fn the_view_follows_a_log_that_changes_length(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_log_that_shrinks_to_fit_during_a_drag_stays_put(cx: &mut TestAppContext) {
+    let log = LiveLog::new(1_000);
+    let line_count = log.line_count.clone();
+    let mut pane = Pane::new(log, cx);
+    pane.mouse_down(pane.on_scrollbar(10.0));
+    pane.mouse_move(pane.on_scrollbar(100.0));
+    assert_ne!(pane.position(), (0, 0.0));
+
+    line_count.set(5);
+    pane.act(|_, _| {});
+    pane.mouse_move(pane.on_scrollbar(150.0));
+    assert_eq!(pane.position(), (0, 0.0));
+    assert_eq!(pane.rows().len(), 5);
+}
+
+#[gpui_kit::test]
 fn only_real_movement_asks_for_a_new_frame(cx: &mut TestAppContext) {
     let pane = Pane::billion(cx);
     let notified = Rc::new(Cell::new(0));

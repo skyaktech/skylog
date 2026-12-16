@@ -27,6 +27,7 @@
 - UI tests run without a window, through `#[gpui_kit::test]` and `gpui_kit::test`. `LogView::frame` tells what the last frame showed.
 - A failure found by proptest becomes a plain test. Its regression files are git-ignored.
 - No timing limits in tests. Speed is measured by benches.
+- `scripts/coverage.sh` prints line coverage and every line no test reaches. It needs `rustup component add llvm-tools`. What is left uncovered should need a real window: starting and quitting the app.
 
 ## Speed
 

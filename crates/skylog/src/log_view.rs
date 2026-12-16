@@ -419,7 +419,7 @@ impl LogElement {
         // look at no hitbox.
         let view = self.view.clone();
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
-            if phase == DispatchPhase::Capture && view.read(cx).grabbed_at.is_some() {
+            if phase == DispatchPhase::Capture {
                 view.update(cx, |view, cx| {
                     if event.pressed_button == Some(MouseButton::Left) {
                         view.drag_scrollbar(event.position.y, cx);
