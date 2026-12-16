@@ -21,6 +21,7 @@ bench = false
 [dependencies]
 memchr.workspace = true
 rayon.workspace = true
+unicode-width.workspace = true
 
 [dev-dependencies]
 criterion.workspace = true

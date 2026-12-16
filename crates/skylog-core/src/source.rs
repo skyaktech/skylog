@@ -1,6 +1,9 @@
 //! Where lines come from.
 
 use std::fmt::Write as _;
+use std::ops::Range;
+
+use crate::columns;
 
 /// Random access to the lines of a log.
 pub trait LineSource {
@@ -9,6 +12,29 @@ pub trait LineSource {
     /// The text of line `index`, counted from 0, without its line ending.
     /// `None` past the last line.
     fn line(&self, index: u64) -> Option<String>;
+
+    /// The part of line `index` in these columns, as it is drawn. The default
+    /// takes it from `line`.
+    ///
+    /// It holds the characters that lie at least partly in `columns`, with
+    /// the characters without a width that follow them. If there are none,
+    /// the text is empty and the column is the start of the range. `None`
+    /// past the last line.
+    fn part(&self, index: u64, columns: Range<u64>) -> Option<LinePart> {
+        let line = self.line(index)?;
+        Some(columns::part_of_line(&line, columns))
+    }
+}
+
+/// Part of a line as it is drawn: no tabs and no control characters. Each
+/// character takes the columns that [`columns::width`] tells.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinePart {
+    /// The column of the first character of `text`.
+    pub column: u64,
+    pub text: String,
+    /// How many columns the whole line takes.
+    pub line_columns: u64,
 }
 
 /// A log of any length that takes no memory: each line is computed from its

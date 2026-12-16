@@ -23,6 +23,15 @@ impl ScrollPosition {
     };
 }
 
+/// What is at the left edge of the text.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ColumnPosition {
+    pub column: u64,
+    /// How many pixels of that column are hidden to the left of the edge.
+    /// Less than its width.
+    pub offset: f32,
+}
+
 /// The log's length and the size of the window onto it. Every new position
 /// comes from here, so a position is always in range.
 #[derive(Clone, Copy, Debug, PartialEq)]

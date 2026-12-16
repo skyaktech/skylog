@@ -1,15 +1,32 @@
-//! Cost of one scrolled frame of a billion lines: real fonts, real GPU, no
-//! window on screen. A frame has 8.3 ms at 120 fps.
+//! Cost of one scrolled frame: real fonts, real GPU, no window on screen. A
+//! frame has 8.3 ms at 120 fps. Down a billion lines, and sideways along long
+//! lines: generated ones, and a line of 100 MB in a file.
 //!
-//! Run with `cargo bench -p skylog`.
+//! Run with `cargo bench -p skylog`. The file is what `generate-log --lines 1
+//! --line-bytes 100000000` writes. It stays in cargo's target folder, where
+//! the benches of `skylog-core` find it too, and is made again if it is
+//! missing or has another size.
 
+use std::fs::{self, File};
+use std::io::{self, BufWriter, Write as _};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::{BenchAppContext, Pixels, Size, black, font, px, size};
 use skylog::log_view::{LogStyle, LogView};
-use skylog_core::{scroll::ScrollPosition, source::SyntheticLog};
+use skylog_core::{
+    file::FileLog,
+    scroll::{ColumnPosition, ScrollPosition},
+    source::{LineSource, SyntheticLog},
+};
 
 const BILLION: u64 = 1_000_000_000;
+/// The one line of the file, its `\n` included.
+const LONG_LINE_BYTES: u64 = 100_000_000;
+/// Bytes of each generated line that is scrolled sideways.
+const WIDE_LINE_BYTES: usize = 2_000;
+/// Pixels per frame sideways.
+const SIDEWAYS: f32 = 3.5;
 
 #[derive(Clone, Copy)]
 struct Scroll {
@@ -41,23 +58,26 @@ fn scrolls() -> [Scroll; 4] {
     })
 }
 
+fn style() -> LogStyle {
+    LogStyle {
+        font: font("Menlo"),
+        font_size: px(12.),
+        line_height: px(18.),
+        background: gpui::white(),
+        text: black(),
+        line_number: black().opacity(0.5),
+        thumb: black().opacity(0.3),
+    }
+}
+
 #[gpui::bench(fps = 120, inputs = scrolls(), group = "scroll")]
 fn scroll_frame(scroll: &Scroll, cx: &mut BenchAppContext) {
     cx.update(gpui_kit::init);
     let mut window = cx.add_empty_window();
     window.simulate_resize(scroll.window);
     let view = window.update(|window, cx| {
-        let style = LogStyle {
-            font: font("Menlo"),
-            font_size: px(12.),
-            line_height: px(18.),
-            background: gpui::white(),
-            text: black(),
-            line_number: black().opacity(0.5),
-            thumb: black().opacity(0.3),
-        };
         let log = Rc::new(SyntheticLog::new(BILLION));
-        window.replace_root(cx, |_, cx| LogView::new(log, style, cx))
+        window.replace_root(cx, |_, cx| LogView::new(log, style(), cx))
     });
     cx.run_until_idle();
 
@@ -72,5 +92,134 @@ fn scroll_frame(scroll: &Scroll, cx: &mut BenchAppContext) {
     });
 }
 
-gpui::bench_group!(benches, scroll_frame);
+/// The lines of `SyntheticLog`, each repeated to `WIDE_LINE_BYTES` bytes.
+struct WideLines(SyntheticLog);
+
+impl LineSource for WideLines {
+    fn line_count(&self) -> u64 {
+        self.0.line_count()
+    }
+
+    fn line(&self, index: u64) -> Option<String> {
+        let line = self.0.line(index)?;
+        let mut wide = String::with_capacity(WIDE_LINE_BYTES + line.len());
+        while wide.len() < WIDE_LINE_BYTES {
+            wide.push_str(&line);
+            wide.push(' ');
+        }
+        wide.truncate(WIDE_LINE_BYTES);
+        Some(wide)
+    }
+}
+
+/// The file of one line of 100 MB, written like `generate-log` writes it.
+fn long_line_file() -> PathBuf {
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("generate-log-1-line-100MB.log");
+    match fs::metadata(&path) {
+        Ok(metadata) if metadata.len() == LONG_LINE_BYTES => return path,
+        Ok(_) => fs::remove_file(&path).expect("remove the log of the wrong size"),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => panic!("cannot read {}: {error}", path.display()),
+    }
+    eprintln!("Writing {} (100 MB)...", path.display());
+    let text = SyntheticLog::new(1).line(0).expect("line 0 exists");
+    let mut out = BufWriter::new(File::create(&path).expect("create the log"));
+    let mut left = LONG_LINE_BYTES as usize - 1;
+    while left > 0 {
+        if left < LONG_LINE_BYTES as usize - 1 {
+            out.write_all(b" ").expect("write the log");
+            left -= 1;
+        }
+        let take = left.min(text.len());
+        out.write_all(&text.as_bytes()[..take])
+            .expect("write the log");
+        left -= take;
+    }
+    out.write_all(b"\n").expect("write the log");
+    out.flush().expect("write the log");
+    path
+}
+
+#[derive(Clone, Copy)]
+struct Sideways {
+    name: &'static str,
+    /// A line of 100 MB in a file, else generated lines.
+    file: bool,
+}
+
+impl std::fmt::Display for Sideways {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name)
+    }
+}
+
+fn sideways() -> [Sideways; 2] {
+    [
+        Sideways {
+            name: "2560x1440, generated lines, 3.5 px",
+            file: false,
+        },
+        Sideways {
+            name: "2560x1440, line of 100 MB, 3.5 px",
+            file: true,
+        },
+    ]
+}
+
+#[gpui::bench(fps = 120, inputs = sideways(), group = "sideways")]
+fn sideways_frame(sideways: &Sideways, cx: &mut BenchAppContext) {
+    cx.update(gpui_kit::init);
+    let mut window = cx.add_empty_window();
+    window.simulate_resize(size(px(2560.), px(1440.)));
+    let log: Rc<dyn LineSource> = if sideways.file {
+        Rc::new(FileLog::open(long_line_file()).expect("open the log"))
+    } else {
+        Rc::new(WideLines(SyntheticLog::new(BILLION)))
+    };
+    let view = window.update(|window, cx| {
+        window.replace_root(cx, |_, cx| {
+            let mut view = LogView::new(log, style(), cx);
+            view.scroll_to(
+                ScrollPosition {
+                    line: BILLION / 2,
+                    offset: 0.,
+                },
+                cx,
+            );
+            view
+        })
+    });
+    cx.run_until_idle();
+
+    // From the middle of the line of 100 MB, from the start of the others.
+    let start = if sideways.file {
+        LONG_LINE_BYTES / 2
+    } else {
+        0
+    };
+    cx.bench_renderer(view, move |view, _, cx| {
+        let Some(width) = view.frame().map(|frame| f32::from(frame.column_width)) else {
+            return;
+        };
+        let mut next = view.column_position();
+        if next.column < start {
+            next = ColumnPosition {
+                column: start,
+                offset: 0.,
+            };
+        }
+        next.offset += SIDEWAYS;
+        while next.offset >= width {
+            next.offset -= width;
+            next.column += 1;
+        }
+        view.scroll_to_column(next, cx);
+        if view.column_position() != next {
+            // At the end of the lines: start over.
+            view.scroll_to_column(ColumnPosition::default(), cx);
+        }
+    });
+}
+
+gpui::bench_group!(benches, scroll_frame, sideways_frame);
 gpui::bench_main!(benches);

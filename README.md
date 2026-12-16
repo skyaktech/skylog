@@ -22,8 +22,11 @@ Without a file, the window offers to open one. `--lines` shows a generated log i
 | Up, Down | One line |
 | Page Up, Page Down | One screen |
 | Home, End or Cmd-Up, Cmd-Down | Start, end |
+| Left, Right | Ten columns sideways |
+| Option-Left, Option-Right | One screen sideways |
+| Cmd-Left, Cmd-Right | Left end, end of the longest line on screen |
 
-The wheel and the scrollbar work too.
+The wheel, the trackpad and the scrollbars work too.
 
 ## Develop
 
