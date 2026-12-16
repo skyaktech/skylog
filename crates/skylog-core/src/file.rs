@@ -250,9 +250,11 @@ impl FileLog {
                 Some(long) => long.feed(at, piece, found),
                 None => {
                     text.extend_from_slice(piece);
-                    if !found && text.len() as u64 > LONG_LINE {
+                    // Also a line that ends in the first block: else it
+                    // would be read whole on every call.
+                    if text.len() as u64 > LONG_LINE {
                         let mut line = LongLine::new(start);
-                        line.feed(start, &text, false);
+                        line.feed(start, &text, found);
                         long = Some(line);
                     }
                 }

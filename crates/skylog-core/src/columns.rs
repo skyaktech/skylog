@@ -30,11 +30,12 @@ fn drawn(c: char) -> Drawn {
         ),
         '\x7f' => Drawn::Char('\u{2421}', 1),
         '\u{80}'..='\u{9f}' => Drawn::Char('\u{FFFD}', 1),
-        _ => Drawn::Char(c, c.width().map_or(1, |width| width.min(2) as u64)),
+        _ => Drawn::Char(c, c.width().map_or(1, |width| width as u64)),
     }
 }
 
-/// How many columns a character of [`LinePart::text`] takes: 0, 1 or 2.
+/// How many columns a character of [`LinePart::text`] takes: mostly 0, 1 or
+/// 2, as `unicode-width` tells.
 pub fn width(c: char) -> u64 {
     match drawn(c) {
         Drawn::Tab => 1,

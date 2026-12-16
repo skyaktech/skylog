@@ -70,17 +70,17 @@ The 100 lines from a random place took 0.28 ms after M2-2, the same 100 lines ag
 
 | Log | CPU | GPU |
 |---|---|---|
-| Generated lines of 2,000 bytes | 1.93 ms | 0.30 ms |
-| A line of 100 MB in a `FileLog` | 0.13 ms | 0.10 ms |
+| Generated lines of 2,000 bytes | 1.75 ms | 0.30 ms |
+| A line of 100 MB in a `FileLog` | 0.13 ms | 0.09 ms |
 
-The scrolls down a billion lines got 1 % to 9 % slower with M2-2. CPU per frame, before and after:
+The scrolls down a billion lines got up to 10 % slower with M2-2, by these medians. Criterion's time per frame against the baseline `before-m2-2`: from 2 % less to 4 % more. CPU per frame, before and after:
 
 | Window | Scroll per frame | Before | After |
 |---|---|---|---|
 | 1100x760 | 3.5 px | 0.22 ms | 0.24 ms |
-| 1100x760 | Full page | 0.46 ms | 0.47 ms |
-| 2560x1440 | 3.5 px | 0.42 ms | 0.46 ms |
-| 2560x1440 | Full page | 0.87 ms | 0.90 ms |
+| 1100x760 | Full page | 0.46 ms | 0.46 ms |
+| 2560x1440 | 3.5 px | 0.42 ms | 0.45 ms |
+| 2560x1440 | Full page | 0.87 ms | 0.88 ms |
 
 ## Targets (8 GB file, M4 Max, cached)
 

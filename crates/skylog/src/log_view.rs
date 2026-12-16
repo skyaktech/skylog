@@ -115,9 +115,6 @@ struct Sideways {
     width: f64,
     /// Columns of the longest visible line.
     longest: u64,
-    /// What the scrollbar at the bottom stands for: from column 0 to the
-    /// end of the longest visible line, or to the right edge of the text.
-    range: f64,
 }
 
 /// What one frame shows. Painting and mouse handling both read it, so a click
@@ -350,14 +347,20 @@ impl LogView {
     /// Grabs the thumb at the bottom. A press next to it first centers it on
     /// the pointer.
     fn press_bottom_scrollbar(&mut self, x: Pixels, cx: &mut Context<Self>) {
-        let Some(thumb) = self.frame.as_ref().and_then(|frame| frame.bottom_thumb) else {
+        let Some(frame) = self.frame.clone() else {
+            return;
+        };
+        let Some(thumb) = frame.bottom_thumb else {
             return;
         };
         if (thumb.left()..thumb.right()).contains(&x) {
             self.grabbed = Some(Grab::Bottom(x - thumb.left()));
             return;
         }
-        self.grabbed = Some(Grab::Bottom(thumb.size.width / 2.));
+        let track = frame.bottom_track;
+        let bar = BottomBar::new(self.sideways, track);
+        let grabbed_at = bar.grab_centered_on(f32::from(x - track.left()).into());
+        self.grabbed = Some(Grab::Bottom(px(grabbed_at as f32)));
         self.drag_bottom_scrollbar(x, cx);
     }
 
@@ -383,17 +386,9 @@ impl LogView {
             return;
         }
         let track = frame.bottom_track;
-        let room = f64::from(f32::from(track.size.width - thumb.size.width));
+        let bar = BottomBar::new(self.sideways, track);
         let start = f64::from(f32::from(left - track.left()));
-        let sideways = self.sideways;
-        let range = sideways.range - sideways.width;
-        let position = if room <= 0. || start <= 0. {
-            ColumnPosition::default()
-        } else if start >= room {
-            self.column_at(range)
-        } else {
-            self.column_at(range * (start / room))
-        };
+        let position = self.column_at(bar.position_for_start(start));
         self.scroll_to_column(position, cx);
     }
 
@@ -530,14 +525,17 @@ impl LogView {
             column_width: width.into(),
             width: text_width.into(),
             longest,
-            range: 0.,
         };
-        let position = self.pixels(self.column);
-        let ends = longest as f64 * self.sideways.column_width;
-        self.sideways.range = ends.max(position + self.sideways.width);
-        let bottom_thumb = (ends > self.sideways.width || self.column != ColumnPosition::default())
-            .then(|| bottom_thumb(self.sideways, position, bottom_track))
-            .flatten();
+        let bar = BottomBar::new(self.sideways, bottom_track);
+        let bottom_thumb = (bar.ends > bar.width || self.column != ColumnPosition::default())
+            .then(|| bar.thumb(self.pixels(self.column)))
+            .flatten()
+            .map(|(start, length)| {
+                Bounds::new(
+                    point(bottom_track.left() + px(start as f32), bottom_track.top()),
+                    size(px(length as f32), bottom_track.size.height),
+                )
+            });
 
         let frame = Rc::new(Frame {
             bounds: pane,
@@ -554,30 +552,101 @@ impl LogView {
     }
 }
 
-/// The thumb at the bottom for a log `position` pixels right of column 0.
-fn bottom_thumb(
-    sideways: Sideways,
-    position: f64,
-    track: Bounds<Pixels>,
-) -> Option<Bounds<Pixels>> {
-    let track_width = f64::from(f32::from(track.size.width));
-    if track_width <= 0. || sideways.range <= 0. {
-        return None;
+/// The scrollbar at the bottom, in pixels from the left end of its track.
+///
+/// Its thumb shows the visible part of the range from column 0 to where the
+/// longest visible line ends, or to the right edge of the text if that is
+/// further right. Up to where that line ends, the thumb keeps its length and
+/// moves along the track. Further right, the range grows with the position:
+/// the thumb stays at the right end of the track and gets shorter.
+#[derive(Clone, Copy, Debug)]
+struct BottomBar {
+    /// The length of the track.
+    track: f64,
+    /// The width of the text.
+    width: f64,
+    /// How far right of column 0 the longest visible line ends.
+    ends: f64,
+}
+
+impl BottomBar {
+    fn new(sideways: Sideways, track: Bounds<Pixels>) -> Self {
+        Self {
+            track: f32::from(track.size.width).into(),
+            width: sideways.width,
+            ends: sideways.longest as f64 * sideways.column_width,
+        }
     }
-    let length = (track_width * sideways.width / sideways.range)
-        .max(f64::from(f32::from(MIN_THUMB_HEIGHT)))
-        .min(track_width);
-    let room = sideways.range - sideways.width;
-    let fraction = if room > 0. {
-        (position / room).min(1.)
-    } else {
-        0.
-    };
-    let start = (track_width - length) * fraction;
-    Some(Bounds::new(
-        point(track.left() + px(start as f32), track.top()),
-        size(px(length as f32), track.size.height),
-    ))
+
+    /// The length of the thumb when the range ends `range` right of column 0,
+    /// as it is drawn.
+    fn length(&self, range: f64) -> f64 {
+        let length = (self.track * self.width / range)
+            .max(f64::from(f32::from(MIN_THUMB_HEIGHT)))
+            .min(self.track);
+        f64::from(length as f32)
+    }
+
+    /// The length of the thumb, and the room it moves in, up to where the
+    /// longest visible line ends.
+    fn within_line(&self) -> (f64, f64) {
+        let length = self.length(self.ends.max(self.width));
+        // As the room left by the thumb drawn, in `f32`.
+        let room = f64::from(self.track as f32 - length as f32);
+        (length, room)
+    }
+
+    /// Where the thumb starts and how long it is, for a log `position` pixels
+    /// right of column 0.
+    fn thumb(&self, position: f64) -> Option<(f64, f64)> {
+        let range = self.ends.max(position + self.width);
+        if self.track <= 0. || range <= 0. {
+            return None;
+        }
+        let length = self.length(range);
+        let room = range - self.width;
+        let fraction = if room > 0. {
+            (position / room).min(1.)
+        } else {
+            0.
+        };
+        Some(((self.track - length) * fraction, length))
+    }
+
+    /// How far right of column 0 the log is when the thumb starts at
+    /// `start`, or as near to it as the thumb can get.
+    fn position_for_start(&self, start: f64) -> f64 {
+        let line_end = (self.ends - self.width).max(0.);
+        let (_, room) = self.within_line();
+        if start <= 0. {
+            0.
+        } else if start < room {
+            line_end * (start / room)
+        } else {
+            // At the right end of the track, the thumb is `track - start`
+            // long, but never shorter than it can be.
+            let shortest = self.length(f64::INFINITY);
+            let start = start.min(self.track - shortest);
+            let further = if start > 0. && start < self.track {
+                self.width * start / (self.track - start)
+            } else {
+                0.
+            };
+            line_end.max(further)
+        }
+    }
+
+    /// How far from its left edge a thumb that is centered on `x` is
+    /// grabbed. Right of where the longest visible line ends, the thumb is
+    /// shorter: it is centered if it can be, else as far right as it gets.
+    fn grab_centered_on(&self, x: f64) -> f64 {
+        let (length, _) = self.within_line();
+        if x <= self.track - length / 2. {
+            return length / 2.;
+        }
+        let length = (2. * (self.track - x)).max(self.length(f64::INFINITY));
+        x - (self.track - length)
+    }
 }
 
 /// Splits a shaped part of a line, from `first_column` on, into pieces that
@@ -809,11 +878,18 @@ impl Element for LogElement {
                 let origin = point(left, top);
                 let _ = line.paint(origin, style.line_height, TextAlign::Left, None, window, cx);
             };
+            // The rows end above the scrollbar at the bottom, and so do
+            // their numbers.
             let numbers_right = frame.text.left() - GUTTER_PADDING;
-            for row in &frame.rows {
-                let left = numbers_right - row.number.width();
-                paint(&row.number, left, row.top, window);
-            }
+            let mask = Some(ContentMask {
+                bounds: frame.bounds,
+            });
+            window.with_content_mask(mask, |window| {
+                for row in &frame.rows {
+                    let left = numbers_right - row.number.width();
+                    paint(&row.number, left, row.top, window);
+                }
+            });
             let mask = Some(ContentMask { bounds: frame.text });
             window.with_content_mask(mask, |window| {
                 for row in &frame.rows {
