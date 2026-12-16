@@ -1,11 +1,9 @@
-//! Where lines start: one offset for about every 128 lines, found by a
-//! parallel scan for `\n`.
+//! Where lines start: one offset for about every 128 lines, found by scanning
+//! chunks for `\n` and merging them in file order.
 
 use std::fs::File;
 use std::io;
 use std::ops::Range;
-
-use rayon::prelude::*;
 
 use super::sys;
 
@@ -22,15 +20,32 @@ pub(super) struct Checkpoint {
     pub offset: u64,
 }
 
+/// The index as far as it is built. It only grows: lines, once counted, keep
+/// their checkpoints, so that a snapshot can read it without a copy.
 #[derive(Debug)]
 pub(super) struct Index {
     pub line_count: u64,
+    /// Where the bytes indexed end.
+    pub end: u64,
     /// Sorted, and the first one is line 0.
     checkpoints: Vec<Checkpoint>,
 }
 
 impl Index {
-    /// The last checkpoint at or before `line`.
+    /// An index of no lines, of the bytes from `start` on.
+    pub fn new(start: u64) -> Self {
+        Self {
+            line_count: 0,
+            end: start,
+            checkpoints: vec![Checkpoint {
+                line: 0,
+                offset: start,
+            }],
+        }
+    }
+
+    /// The last checkpoint at or before `line`. Checkpoints added later are
+    /// all after the lines counted before, so this is the same for them.
     pub fn checkpoint_before(&self, line: u64) -> Checkpoint {
         let after = self.checkpoints.partition_point(|point| point.line <= line);
         self.checkpoints[after - 1]
@@ -38,101 +53,99 @@ impl Index {
 }
 
 /// What one chunk holds.
-struct ChunkScan {
+pub(super) struct ChunkScan {
     newlines: u64,
     /// Starts of the lines after every 128th newline of the chunk, counted
     /// from its first newline: (newlines before in the chunk, offset).
     starts: Vec<(u64, u64)>,
-    ends_with_newline: bool,
+    /// Where the line after the last newline of the chunk starts.
+    last_line_start: Option<u64>,
+    /// Where the bytes read end. Before the end of the range if the file
+    /// was cut.
+    pub end: u64,
 }
 
-enum ScanError {
-    Io(io::Error),
-    /// The file ends at this offset, before the expected end.
-    Shorter(u64),
-}
-
-/// Indexes the bytes `start..end` of `file`, reading `chunk_size` bytes at a
-/// time. A file that gets shorter meanwhile is indexed up to its new end,
-/// which is returned with the index.
-pub(super) fn build(
-    file: &File,
-    start: u64,
-    mut end: u64,
-    chunk_size: u64,
-) -> io::Result<(Index, u64)> {
-    loop {
-        match scan(file, start, end, chunk_size) {
-            Ok(chunks) => return Ok((assemble(&chunks, start, end), end)),
-            Err(ScanError::Io(error)) => return Err(error),
-            Err(ScanError::Shorter(new_end)) => end = new_end.max(start),
-        }
-    }
-}
-
-fn scan(file: &File, start: u64, end: u64, chunk_size: u64) -> Result<Vec<ChunkScan>, ScanError> {
-    if end <= start {
-        return Ok(Vec::new());
-    }
+/// The bytes of chunk `number`, from `start` up to `end`.
+pub(super) fn chunk_range(number: u64, chunk_size: u64, start: u64, end: u64) -> Range<u64> {
     // Chunks are aligned to multiples of the chunk size, as lookups are.
-    let first = start / chunk_size;
-    let last = end.div_ceil(chunk_size);
-    (first..last)
-        .into_par_iter()
-        .map_init(Vec::new, |buf, number| {
-            let range = (number * chunk_size).max(start)
-                ..number.saturating_add(1).saturating_mul(chunk_size).min(end);
-            scan_chunk(file, buf, range)
-        })
-        .collect()
+    (number * chunk_size).max(start)..number.saturating_add(1).saturating_mul(chunk_size).min(end)
 }
 
-fn scan_chunk(file: &File, buf: &mut Vec<u8>, range: Range<u64>) -> Result<ChunkScan, ScanError> {
+/// Scans `range` of `file` for newlines, reading it into `buf`.
+pub(super) fn scan_chunk(
+    file: &File,
+    buf: &mut Vec<u8>,
+    range: Range<u64>,
+) -> io::Result<ChunkScan> {
     let len = (range.end - range.start) as usize;
     buf.resize(len, 0);
-    let read = sys::read_at(file, buf, range.start).map_err(ScanError::Io)?;
-    if read < len {
-        return Err(ScanError::Shorter(range.start + read as u64));
-    }
+    let read = sys::read_at(file, buf, range.start)?;
+    let data = &buf[..read];
     let mut scan = ChunkScan {
         newlines: 0,
         starts: Vec::new(),
-        ends_with_newline: buf.last() == Some(&b'\n'),
+        last_line_start: None,
+        end: range.start + read as u64,
     };
-    for at in memchr::memchr_iter(b'\n', buf) {
+    for at in memchr::memchr_iter(b'\n', data) {
+        let line_start = range.start + at as u64 + 1;
         if scan.newlines.is_multiple_of(LINES_PER_CHECKPOINT) {
-            scan.starts
-                .push((scan.newlines, range.start + at as u64 + 1));
+            scan.starts.push((scan.newlines, line_start));
         }
         scan.newlines += 1;
+        scan.last_line_start = Some(line_start);
     }
     Ok(scan)
 }
 
-fn assemble(chunks: &[ChunkScan], start: u64, end: u64) -> Index {
-    let mut checkpoints = vec![Checkpoint {
-        line: 0,
-        offset: start,
-    }];
-    let mut lines_before = 0;
-    for chunk in chunks {
-        for &(newlines, offset) in &chunk.starts {
-            let line = lines_before + newlines + 1;
-            let last = checkpoints[checkpoints.len() - 1];
-            // A newline at the very end starts no line.
-            if offset < end
-                && (line - last.line >= LINES_PER_CHECKPOINT
-                    || offset - last.offset >= BYTES_PER_CHECKPOINT)
+/// Merges chunk scans, in file order, into checkpoints for the index.
+pub(super) struct Assembler {
+    /// Newlines merged so far.
+    newlines: u64,
+    /// Where the line after the last newline starts.
+    line_start: u64,
+    last: Checkpoint,
+    /// Checkpoints not yet added to the index.
+    new: Vec<Checkpoint>,
+}
+
+impl Assembler {
+    pub fn new(start: u64) -> Self {
+        Self {
+            newlines: 0,
+            line_start: start,
+            last: Checkpoint {
+                line: 0,
+                offset: start,
+            },
+            new: Vec::new(),
+        }
+    }
+
+    /// Merges the chunk after the ones merged before.
+    pub fn add(&mut self, scan: &ChunkScan) {
+        for &(newlines, offset) in &scan.starts {
+            let line = self.newlines + newlines + 1;
+            if line - self.last.line >= LINES_PER_CHECKPOINT
+                || offset - self.last.offset >= BYTES_PER_CHECKPOINT
             {
-                checkpoints.push(Checkpoint { line, offset });
+                self.last = Checkpoint { line, offset };
+                self.new.push(self.last);
             }
         }
-        lines_before += chunk.newlines;
+        self.newlines += scan.newlines;
+        if let Some(line_start) = scan.last_line_start {
+            self.line_start = line_start;
+        }
     }
-    // Text after the last newline is one more line.
-    let open_last = chunks.last().is_some_and(|chunk| !chunk.ends_with_newline);
-    Index {
-        line_count: lines_before + u64::from(open_last),
-        checkpoints,
+
+    /// Adds what was merged to `index`, which then covers the bytes up to
+    /// `end`. Text after the last newline is a line only if `end` is the end
+    /// of the file.
+    pub fn publish(&mut self, index: &mut Index, end: u64, file_end: bool) {
+        index.checkpoints.append(&mut self.new);
+        let open_last = file_end && end > self.line_start;
+        index.line_count = self.newlines + u64::from(open_last);
+        index.end = end;
     }
 }

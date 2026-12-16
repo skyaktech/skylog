@@ -51,6 +51,11 @@ Reading a file (M1, `cargo bench -p skylog-core`, M4 Max, release build). 8 GB o
 | `FileLog::open`, whole index | 0.10 s |
 | 100 lines from a random place | 0.26 ms |
 | The same 100 lines again | 0.045 ms |
+| `open_in_background`, then `wait` (M1-2) | 0.10 s |
+| `open_in_background` until the first 100 lines are read (M1-2) | 4.2 ms |
+| `snapshot()` of the complete index (M1-2) | 9 ns |
+
+M1-2 left `open` as it was: 0.10 s, and the same for reading lines.
 
 ## Targets (8 GB file, M4 Max, cached)
 

@@ -1,5 +1,5 @@
 //! Opening an 8 GB log of 64M lines and reading lines from it, with the file
-//! in the RAM cache.
+//! in the RAM cache, at once and in the background.
 //!
 //! Run with `cargo bench -p skylog-core`. The file is what `generate-log`
 //! writes without options. It stays in cargo's target folder for the next
@@ -9,10 +9,10 @@ use std::hint::black_box;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
-use std::{fs, io};
+use std::{fs, io, thread};
 
 use criterion::{Criterion, SamplingMode, criterion_group, criterion_main};
-use skylog_core::file::FileLog;
+use skylog_core::file::{FileLog, Indexing};
 use skylog_core::source::LineSource;
 
 const LINES: u64 = 64_000_000;
@@ -63,6 +63,12 @@ fn read_screen(log: &FileLog, first: u64) -> usize {
         .sum()
 }
 
+fn wait_until_finished(indexing: &Indexing) {
+    while !indexing.is_finished() {
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
 fn file(c: &mut Criterion) {
     let path = log_file();
     let mut group = c.benchmark_group("file");
@@ -74,10 +80,39 @@ fn file(c: &mut Criterion) {
     group.bench_function("open 64M lines", |b| {
         b.iter(|| FileLog::open(black_box(&path)).expect("open the log"));
     });
+    group.bench_function("open in background, then wait", |b| {
+        b.iter(|| {
+            FileLog::open_in_background(black_box(&path))
+                .expect("open the log")
+                .wait()
+                .expect("index the log")
+        });
+    });
 
     group.sampling_mode(SamplingMode::Auto);
     group.sample_size(100);
     group.measurement_time(Duration::from_secs(5));
+    group.bench_function("open in background, first 100 lines", |b| {
+        b.iter(|| {
+            let indexing = FileLog::open_in_background(black_box(&path)).expect("open the log");
+            let snapshot = loop {
+                let snapshot = indexing.snapshot();
+                if snapshot.line_count() >= SCREEN {
+                    break snapshot;
+                }
+                thread::yield_now();
+            };
+            read_screen(&snapshot, 0)
+        });
+    });
+
+    let indexing = FileLog::open_in_background(&path).expect("open the log");
+    wait_until_finished(&indexing);
+    group.bench_function("snapshot of the complete index", |b| {
+        b.iter(|| black_box(&indexing).snapshot());
+    });
+    drop(indexing);
+
     let log = FileLog::open(&path).expect("open the log");
     assert_eq!(log.line_count(), LINES, "lines in {}", path.display());
 

@@ -6,6 +6,7 @@
 
 mod cache;
 mod index;
+mod indexing;
 mod sys;
 
 use std::fmt;
@@ -13,21 +14,33 @@ use std::fs::{self, File};
 use std::io;
 use std::num::NonZeroUsize;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use crate::source::LineSource;
 use cache::{Block, BlockCache};
 use index::Index;
+use indexing::Task;
+pub use indexing::{IndexError, Indexing, Progress};
 
 const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
 
-/// A log file, indexed when opened.
+/// A log file, indexed when opened, or the lines of it found so far: a
+/// snapshot of an `Indexing`. It never changes.
 pub struct FileLog {
-    file: File,
+    shared: Arc<Shared>,
+    line_count: u64,
     /// Where the bytes indexed end. Nothing at or after it is read.
     end: u64,
+}
+
+/// What all snapshots of one log share.
+struct Shared {
+    file: File,
+    /// The length of the file when it was opened. Nothing at or after it is
+    /// read.
+    len: u64,
     chunk_size: u64,
-    index: Index,
+    index: RwLock<Index>,
     cache: BlockCache,
 }
 
@@ -36,8 +49,7 @@ impl FileLog {
 
     /// Opens and indexes the file. Returns when the index is complete.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, OpenError> {
-        let chunk_size = NonZeroUsize::new(Self::DEFAULT_CHUNK_SIZE).expect("not 0");
-        Self::open_with_chunk_size(path, chunk_size)
+        Self::open_with_chunk_size(path, Self::default_chunk_size())
     }
 
     /// Like `open`, reading `chunk_size` bytes at a time, for indexing and for
@@ -46,7 +58,48 @@ impl FileLog {
         path: impl AsRef<Path>,
         chunk_size: NonZeroUsize,
     ) -> Result<Self, OpenError> {
-        let path = path.as_ref();
+        let (shared, start) = Shared::open(path.as_ref(), chunk_size)?;
+        let task = Task::new(shared, start);
+        task.run();
+        task.wait().map_err(|error| match error {
+            IndexError::Io(error) => OpenError::Io(error),
+            IndexError::Cancelled => unreachable!("nothing cancels `open`"),
+        })
+    }
+
+    /// Opens the file and returns at once. It is indexed in the background.
+    pub fn open_in_background(path: impl AsRef<Path>) -> Result<Indexing, OpenError> {
+        Self::open_in_background_with_chunk_size(path, Self::default_chunk_size())
+    }
+
+    /// Like `open_in_background`, reading `chunk_size` bytes at a time.
+    pub fn open_in_background_with_chunk_size(
+        path: impl AsRef<Path>,
+        chunk_size: NonZeroUsize,
+    ) -> Result<Indexing, OpenError> {
+        let (shared, start) = Shared::open(path.as_ref(), chunk_size)?;
+        indexing::start(shared, start)
+    }
+
+    fn default_chunk_size() -> NonZeroUsize {
+        NonZeroUsize::new(Self::DEFAULT_CHUNK_SIZE).expect("not 0")
+    }
+
+    /// The lines of `shared` indexed so far.
+    fn snapshot(shared: &Arc<Shared>) -> Self {
+        let index = shared.read_index();
+        Self {
+            shared: Arc::clone(shared),
+            line_count: index.line_count,
+            end: index.end,
+        }
+    }
+}
+
+impl Shared {
+    /// Opens the file and checks that it can be indexed. Returns where its
+    /// first line starts, after a byte order mark.
+    fn open(path: &Path, chunk_size: NonZeroUsize) -> Result<(Arc<Self>, u64), OpenError> {
         // Checked before opening: opening a named pipe waits for a writer.
         if !fs::metadata(path)?.is_file() {
             return Err(OpenError::NotAFile);
@@ -70,14 +123,22 @@ impl FileLog {
         };
 
         let chunk_size = chunk_size.get() as u64;
-        let (index, end) = index::build(&file, start, metadata.len().max(start), chunk_size)?;
-        Ok(Self {
+        let shared = Self {
             file,
-            end,
+            len: metadata.len(),
             chunk_size,
-            index,
+            index: RwLock::new(Index::new(start)),
             cache: BlockCache::new(chunk_size as usize),
-        })
+        };
+        Ok((Arc::new(shared), start))
+    }
+
+    fn read_index(&self) -> RwLockReadGuard<'_, Index> {
+        self.index.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn write_index(&self) -> RwLockWriteGuard<'_, Index> {
+        self.index.write().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Block `number`: `chunk_size` bytes from `number * chunk_size`, or fewer
@@ -86,7 +147,7 @@ impl FileLog {
     fn block(&self, number: u64) -> Option<Block> {
         self.cache.get_or_read(number, || {
             let start = number * self.chunk_size;
-            let len = (self.end - start).min(self.chunk_size) as usize;
+            let len = self.len.saturating_sub(start).min(self.chunk_size) as usize;
             let mut buf = vec![0; len];
             let read = sys::read_at(&self.file, &mut buf, start).ok()?;
             buf.truncate(read);
@@ -97,21 +158,25 @@ impl FileLog {
 
 impl LineSource for FileLog {
     fn line_count(&self) -> u64 {
-        self.index.line_count
+        self.line_count
     }
 
     fn line(&self, index: u64) -> Option<String> {
-        if index >= self.index.line_count {
+        if index >= self.line_count {
             return None;
         }
-        let checkpoint = self.index.checkpoint_before(index);
+        let chunk_size = self.shared.chunk_size;
+        let checkpoint = self.shared.read_index().checkpoint_before(index);
         let mut to_skip = index - checkpoint.line;
         let mut pos = checkpoint.offset;
         let mut text = Vec::new();
         while pos < self.end {
-            let number = pos / self.chunk_size;
-            let block_start = number * self.chunk_size;
-            let block = self.block(number)?;
+            let number = pos / chunk_size;
+            let block_start = number * chunk_size;
+            let block = self.shared.block(number)?;
+            // A block may go on past the end of this log: never read that.
+            let full_len = (self.end - block_start).min(chunk_size);
+            let block = &block[..block.len().min(full_len as usize)];
             let data = block.get((pos - block_start) as usize..)?;
 
             let mut taken = 0;
@@ -140,7 +205,6 @@ impl LineSource for FileLog {
             }
 
             // A block cut short holds no more of the line: never guess the rest.
-            let full_len = (self.end - block_start).min(self.chunk_size);
             if (block.len() as u64) < full_len {
                 return None;
             }
@@ -154,9 +218,9 @@ impl LineSource for FileLog {
 impl fmt::Debug for FileLog {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("FileLog")
-            .field("line_count", &self.index.line_count)
+            .field("line_count", &self.line_count)
             .field("end", &self.end)
-            .field("chunk_size", &self.chunk_size)
+            .field("chunk_size", &self.shared.chunk_size)
             .finish_non_exhaustive()
     }
 }

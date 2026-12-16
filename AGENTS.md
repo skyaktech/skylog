@@ -33,7 +33,7 @@
 
 - `cargo bench -p skylog`: cost of one scrolled frame, on the real GPU without a window. 8.3 ms is the limit for 120 fps.
 - `cargo run --release -- --bench 10`: frame rate on screen. The window must stay visible.
-- `cargo bench -p skylog-core`: `FileLog` on an 8 GB file of 64M lines, cached: opening it (0.5 s is the limit), 100 lines from a random place, the same 100 lines again. The first run writes the file, and it stays in `target/tmp/` (8 GB). Compare with `-- --save-baseline NAME` and `-- --baseline NAME`.
+- `cargo bench -p skylog-core`: `FileLog` on an 8 GB file of 64M lines, cached: opening it with `open`, and with `open_in_background` then `wait` (0.5 s is the limit for both), `open_in_background` until the first 100 lines are read from a snapshot (part of the 100 ms for the first screen), `snapshot()` of the complete index, 100 lines from a random place, the same 100 lines again. The first run writes the file, and it stays in `target/tmp/` (8 GB). Compare with `-- --save-baseline NAME` and `-- --baseline NAME`, or `-- --baseline-lenient NAME` if a bench is newer than the baseline.
 - `generate-log` writes large logs, for development only. `cargo run --release -p skylog-core -- FILE` writes the 8 GB file of the benches, `-- --lines 1 --line-bytes 100000000 FILE` one line of 100 MB. Both are needed for M2. `--help` tells the rest.
 
 ## Look at the running app
