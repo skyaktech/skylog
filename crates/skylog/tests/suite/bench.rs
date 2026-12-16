@@ -3,7 +3,7 @@ use std::{cell::RefCell, rc::Rc, time::Duration};
 use gpui_kit::{AppContext as _, TestAppContext, test::TestWindowExt as _};
 use skylog::{
     app,
-    args::Options,
+    args::{Options, Start},
     bench::{self, FrameTimes, percentile},
 };
 
@@ -54,8 +54,18 @@ fn the_report_shows_rate_and_spread() {
 #[gpui_kit::test]
 fn a_run_scrolls_every_frame_and_ends(cx: &mut TestAppContext) {
     cx.update(app::init);
-    let opened = cx.update(|cx| app::open(Options::default(), cx));
-    let (window, view) = cx.foreground_executor().block_test(opened).unwrap();
+    let options = Options {
+        start: Start::Generated {
+            lines: 1_000_000_000,
+        },
+        bench: None,
+    };
+    let opened = cx.update(|cx| app::open(options, cx));
+    let (window, main) = cx.foreground_executor().block_test(opened).unwrap();
+    cx.run_until_parked();
+    let view = cx
+        .read(|cx| main.read(cx).log_view().cloned())
+        .expect("a generated log has a log view");
     let results = Rc::new(RefCell::new(None));
 
     let frames = cx

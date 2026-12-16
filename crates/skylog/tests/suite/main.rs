@@ -4,4 +4,7 @@ mod app;
 mod args;
 mod bench;
 mod cli;
+mod files;
 mod log_view;
+mod main_view;
+mod status;
