@@ -198,6 +198,11 @@ pub(crate) enum Unit<'a> {
     Invalid,
 }
 
+/// Bytes decoded at a time. `utf8_chunks` checks all the bytes it gets
+/// before it gives the first text, and a part of a line needs only a few
+/// columns of them.
+const DECODED_AT_ONCE: usize = 4 * 1024;
+
 /// Decodes bytes that come in pieces as if they came all at once. A
 /// character split between two pieces is kept until the next one.
 #[derive(Default)]
@@ -212,6 +217,20 @@ impl Decoder {
     /// Decodes `bytes`, which start at offset `at`, right after the bytes of
     /// the call before. `visit` gets each unit with its offset, and can stop.
     pub fn feed(
+        &mut self,
+        at: u64,
+        bytes: &[u8],
+        visit: &mut impl FnMut(u64, Unit<'_>) -> ControlFlow<()>,
+    ) -> ControlFlow<()> {
+        let mut at = at;
+        for piece in bytes.chunks(DECODED_AT_ONCE) {
+            self.feed_piece(at, piece, visit)?;
+            at += piece.len() as u64;
+        }
+        ControlFlow::Continue(())
+    }
+
+    fn feed_piece(
         &mut self,
         at: u64,
         bytes: &[u8],

@@ -103,7 +103,18 @@ pub struct LogView {
 #[derive(Clone, Copy, Debug)]
 enum Grab {
     Right(Pixels),
-    Bottom(Pixels),
+    Bottom(BottomGrab),
+}
+
+/// The thumb at the bottom, held.
+#[derive(Clone, Copy, Debug)]
+struct BottomGrab {
+    /// How far from its left edge it is held.
+    at: Pixels,
+    /// Its left edge when it was pressed.
+    left: Pixels,
+    /// Where the log was when it was pressed.
+    column: ColumnPosition,
 }
 
 /// The text of the last frame, in pixels.
@@ -353,14 +364,22 @@ impl LogView {
         let Some(thumb) = frame.bottom_thumb else {
             return;
         };
-        if (thumb.left()..thumb.right()).contains(&x) {
-            self.grabbed = Some(Grab::Bottom(x - thumb.left()));
-            return;
-        }
-        let track = frame.bottom_track;
-        let bar = BottomBar::new(self.sideways, track);
-        let grabbed_at = bar.grab_centered_on(f32::from(x - track.left()).into());
-        self.grabbed = Some(Grab::Bottom(px(grabbed_at as f32)));
+        let at = if (thumb.left()..thumb.right()).contains(&x) {
+            x - thumb.left()
+        } else if is_right_of(self.column, self.right_end()) {
+            let track = frame.bottom_track;
+            let bar = BottomBar::new(self.sideways, track);
+            px(bar.grab_centered_on(f32::from(x - track.left()).into()) as f32)
+        } else {
+            // Up to where the longest visible line ends, the thumb keeps its
+            // length.
+            thumb.size.width / 2.
+        };
+        self.grabbed = Some(Grab::Bottom(BottomGrab {
+            at,
+            left: thumb.left(),
+            column: self.column,
+        }));
         self.drag_bottom_scrollbar(x, cx);
     }
 
@@ -372,24 +391,45 @@ impl LogView {
         }
     }
 
+    /// Moves the log so that the left edge of the thumb is where the pointer
+    /// puts it, or as near as it can get. Never further right than where the
+    /// longest visible line ends, or than the log was when the thumb was
+    /// pressed, so that it can always be dragged back there.
     fn drag_bottom_scrollbar(&mut self, x: Pixels, cx: &mut Context<Self>) {
-        let (Some(Grab::Bottom(grabbed_at)), Some(frame)) = (self.grabbed, self.frame.clone())
-        else {
+        let (Some(Grab::Bottom(grab)), Some(frame)) = (self.grabbed, self.frame.clone()) else {
             return;
         };
-        let Some(thumb) = frame.bottom_thumb else {
-            return;
+        let end = self.right_end();
+        let limit = if is_right_of(grab.column, end) {
+            grab.column
+        } else {
+            end
         };
-        // A press that does not move the thumb must not move the log.
-        let left = x - grabbed_at;
-        if left == thumb.left() {
-            return;
-        }
-        let track = frame.bottom_track;
-        let bar = BottomBar::new(self.sideways, track);
-        let start = f64::from(f32::from(left - track.left()));
-        let position = self.column_at(bar.position_for_start(start));
-        self.scroll_to_column(position, cx);
+        let left = x - grab.at;
+        // A press that does not move the thumb must not move the log, and
+        // the thumb dragged back to where it was pressed puts it back.
+        let position = if left == grab.left {
+            grab.column
+        } else {
+            let track = frame.bottom_track;
+            let bar = BottomBar::new(self.sideways, track);
+            let start = f64::from(f32::from(left - track.left()));
+            let position = bar
+                .position_for_start(start)
+                .map_or(limit, |pixels| self.column_at(pixels));
+            // The log moves the way the thumb did, if at all.
+            if (left > grab.left) == is_right_of(grab.column, position) {
+                grab.column
+            } else {
+                position
+            }
+        };
+        let position = if is_right_of(position, limit) {
+            limit
+        } else {
+            position
+        };
+        self.set_column(position, cx);
     }
 
     fn drag_scrollbar(&mut self, y: Pixels, cx: &mut Context<Self>) {
@@ -614,31 +654,28 @@ impl BottomBar {
     }
 
     /// How far right of column 0 the log is when the thumb starts at
-    /// `start`, or as near to it as the thumb can get.
-    fn position_for_start(&self, start: f64) -> f64 {
+    /// `start`, or as near to it as the thumb can get. `None` where the
+    /// thumb is as short as it gets: there it stands for every position from
+    /// some way right of where the longest visible line ends on.
+    fn position_for_start(&self, start: f64) -> Option<f64> {
         let line_end = (self.ends - self.width).max(0.);
         let (_, room) = self.within_line();
         if start <= 0. {
-            0.
+            Some(0.)
         } else if start < room {
-            line_end * (start / room)
+            Some(line_end * (start / room))
+        } else if start < self.track - self.length(f64::INFINITY) {
+            // Right of where the line ends, the thumb is `track - start` long.
+            Some(line_end.max(self.width * start / (self.track - start)))
         } else {
-            // At the right end of the track, the thumb is `track - start`
-            // long, but never shorter than it can be.
-            let shortest = self.length(f64::INFINITY);
-            let start = start.min(self.track - shortest);
-            let further = if start > 0. && start < self.track {
-                self.width * start / (self.track - start)
-            } else {
-                0.
-            };
-            line_end.max(further)
+            None
         }
     }
 
     /// How far from its left edge a thumb that is centered on `x` is
-    /// grabbed. Right of where the longest visible line ends, the thumb is
-    /// shorter: it is centered if it can be, else as far right as it gets.
+    /// grabbed, for a log right of where the longest visible line ends. The
+    /// thumb is shorter there: it is centered if it can be, else as far right
+    /// as it gets.
     fn grab_centered_on(&self, x: f64) -> f64 {
         let (length, _) = self.within_line();
         if x <= self.track - length / 2. {
