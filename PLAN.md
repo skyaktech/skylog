@@ -10,7 +10,7 @@ Fast viewer for huge log files. Rust + gpui. Successor in spirit to glogg/klogg 
 | Layout | Split (full log on top, matches below, synced) + hotkey to filter in place |
 | Filters | Stacked include/exclude chips, each toggleable and colored |
 | UI | gpui-kit 1.0 (gpui 0.3.0) + our own log view element |
-| License | MIT OR Apache-2.0. klogg is GPL-3: never copy its code |
+| License | MIT. klogg is GPL-3: never copy its code |
 | v0.1 | Open, scroll, filter, find, copy, themes, follow, highlighters, marks, tabs, session restore |
 | v0.1 platform | macOS only |
 | Word wrap | Scroll model supports it from the start, feature ships later |

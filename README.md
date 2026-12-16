@@ -27,4 +27,4 @@ Commands and rules are in [AGENTS.md](AGENTS.md).
 
 ## License
 
-[MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your choice.
+[MIT](LICENSE)
