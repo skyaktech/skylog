@@ -7,5 +7,6 @@ mod cli;
 mod files;
 mod log_view;
 mod main_view;
+mod selection;
 mod sideways;
 mod status;
