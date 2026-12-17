@@ -153,8 +153,13 @@ impl Matches {
         match &*self.parts {
             [part] if part.from == 0 => part.offsets.clone(),
             parts => {
-                let mut lines = RoaringTreemap::new();
-                for part in parts {
+                // A first part from line 0 is taken as it is, which is most
+                // of the lines when a scan goes on after an earlier result.
+                let (mut lines, rest) = match parts {
+                    [first, rest @ ..] if first.from == 0 => (first.offsets.clone(), rest),
+                    _ => (RoaringTreemap::new(), parts),
+                };
+                for part in rest {
                     lines.append(part.lines()).expect("parts are in line order");
                 }
                 lines

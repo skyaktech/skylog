@@ -4,14 +4,18 @@
 //! the `rayon` pool a few at a time, about in file order, and merges what
 //! they found in order, so that matches grow steadily from the start. A
 //! piece of a file is a chunk, read past the block cache, and holds the
-//! lines that start in it. A piece of any other log is a run of lines.
+//! lines that start in it. A piece of any other log is a run of lines, as
+//! many as take about `JOB_TIME` to read, and a job of them stops between
+//! any two lines once the scan is cancelled.
 
 use std::collections::HashMap;
 use std::fmt;
+use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use roaring::RoaringTreemap;
 
@@ -20,8 +24,13 @@ use super::{LINE_LIMIT, Pattern};
 use crate::file::FileLog;
 use crate::source::LineSource;
 
-/// Lines of a log other than a file that one job looks at.
+/// Most lines of a log other than a file that one job looks at.
 const LINES_PER_JOB: u64 = 64 * 1024;
+/// Lines of the first jobs, before it is known how long a line takes.
+const FIRST_LINES_PER_JOB: u64 = 64;
+/// About how long a job of lines takes, so that matches come steadily also
+/// from a log whose lines are slow to read.
+const JOB_TIME: Duration = Duration::from_millis(10);
 /// Bytes of a line read at first past the end of its chunk. Doubles until
 /// the line ends or `LINE_LIMIT` is reached.
 const FIRST_READ: usize = 64 * 1024;
@@ -32,10 +41,50 @@ struct Found {
     lines: u64,
     /// The matching ones, counted from the first it looked at.
     offsets: RoaringTreemap,
+    /// How long a job of lines took.
+    took: Duration,
 }
 
-/// A piece looked at, or `None` if it was skipped after a stop.
+/// A piece looked at, or `None` if it was skipped or stopped after a stop.
 type Done = (u64, Option<Result<Found, ScanError>>);
+
+/// What one job looks at.
+enum Piece {
+    /// The lines that start in chunk `number` of a file, the first of them
+    /// at `start` if the chunk holds it.
+    Chunk { number: u64, start: u64 },
+    /// Lines of any other log.
+    Lines(Range<u64>),
+}
+
+/// The pieces still to look at, in line order.
+enum Plan {
+    Chunks { chunks: Range<u64>, start: u64 },
+    Lines { next: u64, size: u64 },
+}
+
+impl Plan {
+    fn next(&mut self, line_count: u64) -> Option<Piece> {
+        match self {
+            Self::Chunks { chunks, start } => chunks.next().map(|number| Piece::Chunk {
+                number,
+                start: *start,
+            }),
+            Self::Lines { next, size } => (*next < line_count).then(|| {
+                let from = *next;
+                *next = from.saturating_add(*size).min(line_count);
+                Piece::Lines(from..*next)
+            }),
+        }
+    }
+}
+
+/// Lines of the next jobs, from how long a job of lines took.
+fn next_size(found: &Found) -> u64 {
+    let took = found.took.as_nanos().max(1);
+    let size = u128::from(found.lines) * JOB_TIME.as_nanos() / took;
+    size.clamp(1, u128::from(LINES_PER_JOB)) as u64
+}
 
 enum Source {
     File {
@@ -208,9 +257,12 @@ impl Task {
         }
         // In one part, so that combining it is fast. Made without the lock,
         // so that snapshots can be taken meanwhile.
-        let compacted = result
-            .is_ok()
-            .then(|| lock(&self.state).snapshot().compacted());
+        let compacted = if result.is_ok() {
+            let snapshot = lock(&self.state).snapshot();
+            Some(snapshot.compacted())
+        } else {
+            None
+        };
         let mut state = lock(&self.state);
         if let Some(matches) = compacted {
             state.parts = matches.parts().to_vec();
@@ -228,35 +280,46 @@ impl Task {
         receiver: &Receiver<Done>,
         started: &mut u64,
     ) -> Result<(), ScanError> {
-        let (pieces, start) = match &self.source {
+        let mut plan = match &self.source {
             Source::File { log, .. } => {
                 let start = self.line_start(log)?;
                 let chunk_size = log.chunk_size();
                 let end = log.end();
-                let pieces = if start < end {
+                let chunks = if start < end {
                     start / chunk_size..end.div_ceil(chunk_size)
                 } else {
                     0..0
                 };
-                (pieces, start)
+                Plan::Chunks { chunks, start }
             }
-            Source::Lines(_) => (
-                0..(self.line_count - self.first_line).div_ceil(LINES_PER_JOB),
-                0,
-            ),
+            Source::Lines(_) => Plan::Lines {
+                next: self.first_line,
+                size: FIRST_LINES_PER_JOB,
+            },
         };
         // Enough pieces ahead to keep every thread busy, few enough that
         // what is read ahead takes little memory.
         let ahead = 4 * rayon::current_num_threads().max(1) as u64;
         let mut found = HashMap::new();
-        let (mut next_start, mut next_merge) = (pieces.start, pieces.start);
+        let (mut next_start, mut next_merge) = (0, 0);
         let mut lines = self.first_line;
         let mut len = lock(&self.state)
             .parts
             .last()
             .map_or(0, |part| part.before + part.offsets.len());
         loop {
-            if next_merge == pieces.end {
+            if self.stop.load(Ordering::Relaxed) {
+                return Err(ScanError::Cancelled);
+            }
+            while next_start - next_merge < ahead {
+                let Some(piece) = plan.next(self.line_count) else {
+                    break;
+                };
+                self.spawn(next_start, piece, sender);
+                next_start += 1;
+                *started += 1;
+            }
+            if next_merge == next_start {
                 return if lines >= self.line_count {
                     Ok(())
                 } else {
@@ -264,16 +327,11 @@ impl Task {
                     Err(ScanError::Unreadable)
                 };
             }
-            if self.stop.load(Ordering::Relaxed) {
-                return Err(ScanError::Cancelled);
-            }
-            while next_start < pieces.end && next_start - next_merge < ahead {
-                self.spawn(next_start, start, sender);
-                next_start += 1;
-                *started += 1;
-            }
             let (number, piece) = receiver.recv().expect("the sender is alive");
             *started -= 1;
+            if let (Plan::Lines { size, .. }, Some(Ok(piece))) = (&mut plan, &piece) {
+                *size = next_size(piece);
+            }
             found.insert(number, piece);
 
             let mut parts = Vec::new();
@@ -322,42 +380,57 @@ impl Task {
         }
     }
 
-    /// Looks at piece `number` on the pool, and sends what it found.
-    fn spawn(self: &Arc<Self>, number: u64, start: u64, sender: &Sender<Done>) {
+    /// Looks at `piece`, the `number`-th in line order, on the pool, and
+    /// sends what it found.
+    fn spawn(self: &Arc<Self>, number: u64, piece: Piece, sender: &Sender<Done>) {
         let task = Arc::clone(self);
         let sender = sender.clone();
         rayon::spawn(move || {
-            let found = (!task.stop.load(Ordering::Relaxed)).then(|| task.piece(number, start));
+            let found = if task.stop.load(Ordering::Relaxed) {
+                None
+            } else {
+                task.piece(piece)
+            };
             // Only fails if the coordinator is gone, which waits for this.
             let _ = sender.send((number, found));
         });
     }
 
-    fn piece(&self, number: u64, start: u64) -> Result<Found, ScanError> {
+    /// `None` if it stopped before the end of the piece.
+    fn piece(&self, piece: Piece) -> Option<Result<Found, ScanError>> {
         // A matcher of its own, so that threads do not wait for one another.
         let pattern = self.pattern.clone();
-        match &self.source {
-            Source::File { log, buffers } => {
+        match (&self.source, piece) {
+            (Source::File { log, buffers }, Piece::Chunk { number, start }) => {
                 let mut buf = lock(buffers).pop().unwrap_or_default();
                 let found = chunk(log, &pattern, &mut buf, number, start);
                 lock(buffers).push(buf);
-                found
+                Some(found)
             }
-            Source::Lines(source) => {
-                let from = self.first_line + number * LINES_PER_JOB;
-                let to = from.saturating_add(LINES_PER_JOB).min(self.line_count);
+            (Source::Lines(source), Piece::Lines(range)) => {
+                let began = Instant::now();
                 let mut offsets = RoaringTreemap::new();
-                for index in from..to {
-                    let line = source.line(index).ok_or(ScanError::Unreadable)?;
+                for index in range.clone() {
+                    // A line may take long to read: stop between any two.
+                    if self.stop.load(Ordering::Relaxed) {
+                        return None;
+                    }
+                    let Some(line) = source.line(index) else {
+                        return Some(Err(ScanError::Unreadable));
+                    };
                     if pattern.is_match(limit(line.as_bytes())) {
-                        offsets.try_push(index - from).expect("in rising order");
+                        offsets
+                            .try_push(index - range.start)
+                            .expect("in rising order");
                     }
                 }
-                Ok(Found {
-                    lines: to - from,
+                Some(Ok(Found {
+                    lines: range.end - range.start,
                     offsets,
-                })
+                    took: began.elapsed(),
+                }))
             }
+            _ => unreachable!("pieces are planned for their source"),
         }
     }
 
@@ -448,7 +521,11 @@ fn chunk(
         }
         lines += 1;
     }
-    Ok(Found { lines, offsets })
+    Ok(Found {
+        lines,
+        offsets,
+        took: Duration::ZERO,
+    })
 }
 
 /// Whether the line at `at` matches, of which the bytes `head` have no

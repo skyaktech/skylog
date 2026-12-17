@@ -48,7 +48,14 @@ impl Pattern {
         }
         let matcher = match case {
             Case::Sensitive => Matcher::Text(Finder::new(text.as_bytes()).into_owned()),
-            Case::Insensitive => Matcher::Regex(build(&regex::escape(text), case)?),
+            // Without a size limit: any text that is not empty is valid.
+            Case::Insensitive => Matcher::Regex(
+                RegexBuilder::new(&regex::escape(text))
+                    .case_insensitive(true)
+                    .size_limit(usize::MAX)
+                    .build()
+                    .map_err(|error| PatternError::Invalid(one_line(&error.to_string())))?,
+            ),
         };
         Ok(Self { matcher })
     }
@@ -80,11 +87,14 @@ fn build(pattern: &str, case: Case) -> Result<Regex, PatternError> {
 }
 
 /// The reason in an error message of the crate `regex`, which shows the
-/// pattern over several lines with the reason in a line `error: ...`.
+/// pattern over several lines, indented, with the reason in a last line
+/// `error: ...`. The pattern may hold `error: ` too, so the search starts
+/// from the end and does not trim.
 fn one_line(message: &str) -> String {
     message
         .lines()
-        .find_map(|line| line.trim().strip_prefix("error: "))
+        .rev()
+        .find_map(|line| line.strip_prefix("error: "))
         .map(str::to_owned)
         .unwrap_or_else(|| message.split_whitespace().collect::<Vec<_>>().join(" "))
 }
