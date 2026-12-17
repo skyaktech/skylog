@@ -55,7 +55,7 @@ printf 'key end\nscreenshot /tmp/end.png\nquit\n' |
 This repo uses [skymill](https://github.com/skyaktech/skymill) to build tasks through a fixed loop.
 
 - Specs live in `specs/`. A task starts only from a spec with `status: approved`.
-- `.skymill/gates.sh` is the pass/fail authority. Run it before calling work done. Do not edit it, CI config or lint rules to make a change pass.
+- `.skymill/gates.sh` is the pass/fail authority. Run it before calling work done; inside a skymill run, run only the stages your role names. Do not edit it, CI config or lint rules to make a change pass.
 - Acceptance tests written for a spec, the spec itself, `.skymill/gates.sh`, `.skymill/config.json` and skymill's role agent files (`skymill-*` in `.opencode/agents/` or `.codex/agents/`) are locked while that spec is being implemented. If one looks wrong, say so instead of changing it.
 - `.skymill/runs/` holds per-run state and logs. It is git-ignored.
 
