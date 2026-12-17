@@ -17,12 +17,13 @@ use std::num::NonZeroUsize;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use skylog_core::file::{FileLog, Indexing};
-use skylog_core::filter::{Case, Matches, Pattern, Scan, ScanError};
+use skylog_core::filter::{Case, Matches, Pattern, Role, Scan, ScanError, combine};
 use skylog_core::source::{LineSource, SyntheticLog};
 use tempfile::TempDir;
 
@@ -746,6 +747,149 @@ fn ac23_dropping_a_scan_lets_go_of_the_source() {
     });
 }
 
+// A source of few, slow lines: AC-16, AC-21 and AC-23 for a log whose lines
+// are not many, but each takes long to read, as a `FileLog` of long lines.
+
+/// Lines of the slow source, every one with `INFO`.
+const SLOW_LINES: u64 = 60_000;
+
+/// What reading one line of the slow source takes. All of them take minutes
+/// on one thread, more than the guard.
+const SLOW_DELAY: Duration = Duration::from_millis(5);
+
+struct Slow {
+    /// Lines read so far.
+    reads: AtomicU64,
+    /// Set when the test ends: then lines are read at once.
+    hurry: Arc<AtomicBool>,
+}
+
+impl Slow {
+    fn reads(&self) -> u64 {
+        self.reads.load(Ordering::SeqCst)
+    }
+}
+
+impl LineSource for Slow {
+    fn line_count(&self) -> u64 {
+        SLOW_LINES
+    }
+
+    fn line(&self, index: u64) -> Option<String> {
+        if index >= SLOW_LINES {
+            return None;
+        }
+        if !self.hurry.load(Ordering::SeqCst) {
+            thread::sleep(SLOW_DELAY);
+        }
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        Some(format!("slow line {index} INFO"))
+    }
+}
+
+/// Makes the slow source fast when the test ends, also when it fails, so
+/// that a scan left behind does not hold a thread of the pool for minutes.
+struct Hurry(Arc<AtomicBool>);
+
+impl Drop for Hurry {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+fn slow() -> (Arc<Slow>, Hurry) {
+    let hurry = Arc::new(AtomicBool::new(false));
+    let source = Arc::new(Slow {
+        reads: AtomicU64::new(0),
+        hurry: Arc::clone(&hurry),
+    });
+    (source, Hurry(hurry))
+}
+
+fn start_slow(source: &Arc<Slow>) -> Scan {
+    let shared: Arc<dyn LineSource + Send + Sync> = source.clone();
+    start_lines(shared, &info())
+}
+
+/// AC-14 for a snapshot of the slow source: it holds every line it covers.
+fn assert_slow_snapshot(matches: &Matches) {
+    let scanned = matches.scanned();
+    assert!(
+        scanned <= SLOW_LINES,
+        "a snapshot covers {scanned} of {SLOW_LINES} lines"
+    );
+    assert_eq!(matches.len(), scanned, "every line covered matches");
+    for n in (0..scanned.min(1_000)).chain(scanned.saturating_sub(1_000)..scanned) {
+        assert_eq!(matches.nth(n), Some(n), "nth({n})");
+    }
+    assert_eq!(matches.nth(scanned), None);
+    assert!(!matches.contains(scanned));
+}
+
+/// Fails unless far fewer lines than the whole source were read.
+fn assert_not_all_read(source: &Slow, after: &str) {
+    let read = source.reads();
+    assert!(
+        read < SLOW_LINES / 2,
+        "{read} of {SLOW_LINES} lines were read after {after}"
+    );
+}
+
+#[test]
+fn ac16_matches_of_a_source_of_few_slow_lines_before_the_end() {
+    let (source, _hurry) = slow();
+    let scan = start_slow(&source);
+    let mut found = None;
+    poll_until("100 matches of the slow source", || {
+        let matches = scan.matches();
+        let enough = matches.len() >= 100;
+        if enough {
+            found = Some(matches);
+        }
+        enough
+    });
+    let matches = found.expect("polled until found");
+    assert!(
+        matches.scanned() < SLOW_LINES,
+        "the first snapshot with 100 matches covers the whole source"
+    );
+    assert!(!scan.is_finished());
+    assert_slow_snapshot(&matches);
+    drop(scan);
+}
+
+#[test]
+fn ac21_cancel_a_scan_of_few_slow_lines() {
+    let (source, _hurry) = slow();
+    let scan = start_slow(&source);
+    poll_until("lines to be read", || source.reads() >= 100);
+    let before = scan.matches();
+    scan.cancel();
+    wait_until_finished(&scan);
+    let after = scan.matches();
+    assert_cancelled(wait(scan));
+    assert_not_all_read(&source, "the cancel");
+    assert_slow_snapshot(&before);
+    assert_slow_snapshot(&after);
+}
+
+#[test]
+fn ac23_dropping_a_scan_of_few_slow_lines_lets_go_of_the_source() {
+    let (source, _hurry) = slow();
+    let scan = start_slow(&source);
+    poll_until("lines to be read", || source.reads() >= 100);
+    let early = scan.matches();
+    let seen = Seen::of(&early);
+    drop(scan);
+    assert_eq!(Seen::of(&early), seen);
+    assert_slow_snapshot(&early);
+    drop(early);
+    poll_until("the slow source to be let go", || {
+        Arc::strong_count(&source) == 1
+    });
+    assert_not_all_read(&source, "the drop");
+}
+
 /// Whether this process has the file `(ino, len)` open, through any entry
 /// of `/dev/fd`. Opens no handle to the file itself. On macOS an entry of
 /// `/dev/fd` has the inode of its file but the device of `/dev`, so the
@@ -1156,5 +1300,75 @@ fn ac29_earlier_that_covers_the_whole_log_ends_the_scan_at_once() {
         let result = wait(scan).expect("the matches of earlier");
         assert_eq!(result, Matches::new([0, 3, 99], 100));
         assert_eq!(result.scanned(), 100);
+    }
+}
+
+// AC-34, for sets that a scan made while it ran
+
+/// The rule of AC-32 and AC-33, line by line.
+fn combine_by_line(sets: &[(Role, &Matches)], lines: u64) -> Matches {
+    let scanned = sets
+        .iter()
+        .map(|(_, set)| set.scanned())
+        .fold(lines, u64::min);
+    let any_include = sets.iter().any(|(role, _)| *role == Role::Include);
+    let kept = (0..scanned).filter(|&line| {
+        let included = !any_include
+            || sets
+                .iter()
+                .any(|(role, set)| *role == Role::Include && set.contains(line));
+        let excluded = sets
+            .iter()
+            .any(|(role, set)| *role == Role::Exclude && set.contains(line));
+        included && !excluded
+    });
+    Matches::new(kept.collect::<Vec<_>>(), scanned)
+}
+
+#[test]
+fn ac34_combine_of_snapshots_of_a_running_scan_is_the_rule_applied_line_by_line() {
+    let scan = start_endless();
+    poll_until("a snapshot of many lines", || {
+        scan.matches().scanned() > 300_000
+    });
+    let early = scan.matches();
+    poll_until("a later snapshot", || {
+        scan.matches().scanned() > early.scanned() + 100_000
+    });
+    let later = scan.matches();
+    scan.cancel();
+    assert_cancelled(wait(scan));
+
+    let covered = later.scanned();
+    let every_third = Matches::new((0..covered + 10).step_by(3), covered + 10);
+    let few = Matches::new([1, 7, early.scanned() - 1, covered - 1], covered);
+    use Role::{Exclude, Include};
+    let cases: [Vec<(Role, &Matches)>; 7] = [
+        vec![(Include, &later)],
+        vec![(Exclude, &later)],
+        vec![(Include, &early), (Include, &few)],
+        vec![(Include, &every_third), (Exclude, &later)],
+        vec![(Include, &later), (Exclude, &early)],
+        vec![(Exclude, &early), (Exclude, &few)],
+        vec![
+            (Include, &every_third),
+            (Include, &early),
+            (Exclude, &later),
+            (Exclude, &few),
+        ],
+    ];
+    for sets in &cases {
+        for lines in [covered + 1_000, covered, early.scanned() - 12_345, 1_000] {
+            let result = combine(sets, lines);
+            let expected = combine_by_line(sets, lines);
+            let what = format!(
+                "{} sets, lines {lines}, snapshots of {} and {covered} lines",
+                sets.len(),
+                early.scanned()
+            );
+            assert_eq!(result.scanned(), expected.scanned(), "{what}");
+            assert_eq!(result.len(), expected.len(), "{what}");
+            assert_eq!(result, expected, "{what}");
+        }
     }
 }

@@ -179,6 +179,9 @@ fn ac6_the_empty_pattern_is_refused_as_text_and_regex() {
 fn ac6_regexes_that_cannot_be_used_are_refused_with_a_reason_of_one_line() {
     let rows = [
         ("(", "unclosed group"),
+        // The crate repeats the pattern in its message: a pattern that looks
+        // like the reason must not be taken for it.
+        ("error: (", "unclosed group"),
         ("(?=a)", "look-around"),
         (r"(a)\1", "backreferences"),
         ("a{1000}{1000}", "size limit"),
