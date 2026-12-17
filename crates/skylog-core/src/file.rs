@@ -16,10 +16,10 @@ use std::io;
 use std::num::NonZeroUsize;
 use std::ops::{ControlFlow, Range};
 use std::path::Path;
-use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-use crate::columns::{self, Counter, Decoder, Drawing, Unit};
-use crate::source::{LinePart, LineSource};
+use crate::columns::{self, Collector, Counter, Decoder, Drawing, Unit};
+use crate::source::{Character, LinePart, LineSource};
 use cache::{Block, BlockCache};
 use index::Index;
 use indexing::Task;
@@ -27,6 +27,9 @@ pub use indexing::{IndexError, Indexing, Progress};
 use line_maps::{LONG_LINE, LineMap, LineMaps, MAX_CHECKPOINTS, SPACING};
 
 const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
+/// Bytes of a long line read at a time when it is read only as far as
+/// needed.
+const READ_AT_ONCE: usize = 64 * 1024;
 
 /// A log file, indexed when opened, or the lines of it found so far: a
 /// snapshot of an `Indexing`. It never changes.
@@ -48,6 +51,11 @@ struct Shared {
     cache: BlockCache,
     /// Of the long lines read last.
     line_maps: LineMaps,
+    /// Where the line after the one read last starts, so that reading lines
+    /// one after another needs no lookup.
+    next_line: Mutex<Option<index::Checkpoint>>,
+    /// The long line read last only as far as needed, to read on from there.
+    reading: Mutex<Option<Reading>>,
 }
 
 impl FileLog {
@@ -136,6 +144,8 @@ impl Shared {
             index: RwLock::new(Index::new(start)),
             cache: BlockCache::new(chunk_size as usize),
             line_maps: LineMaps::default(),
+            next_line: Mutex::default(),
+            reading: Mutex::default(),
         };
         Ok((Arc::new(shared), start))
     }
@@ -222,6 +232,14 @@ impl FileLog {
 
     /// Where line `index` starts. Below `line_count`.
     fn line_start(&self, index: u64) -> Option<u64> {
+        let next = *self
+            .shared
+            .next_line
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(next) = next.filter(|next| next.line == index) {
+            return Some(next.offset);
+        }
         let checkpoint = self.shared.read_index().checkpoint_before(index);
         if checkpoint.line == index {
             return Some(checkpoint.offset);
@@ -234,61 +252,158 @@ impl FileLog {
         start
     }
 
-    /// The part of a line of no more than `LONG_LINE` bytes, or else the map
-    /// of the line, learnt by reading all of it.
-    fn read_line(&self, start: u64, columns: Range<u64>) -> Option<Read> {
-        let mut text = Vec::new();
-        let mut long: Option<LongLine> = None;
+    /// Line `index`, which starts at `start`: its text if it has no more than
+    /// `LONG_LINE` bytes, or else its map. With `columns`, a long line is read
+    /// only as far as needed for the characters in them, and a map of what
+    /// was read is enough. With where the next line starts, once known.
+    fn read_line(&self, start: u64, columns: Option<&Range<u64>>) -> Option<(Read, Option<u64>)> {
+        // Another line leaves it as it is, so that reading on in it does not
+        // start over.
+        let resumed = {
+            let mut stored = self
+                .shared
+                .reading
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if stored
+                .as_ref()
+                .is_some_and(|reading| reading.start == start)
+            {
+                stored.take()
+            } else {
+                None
+            }
+        };
+        let mut reading = match resumed {
+            Some(reading) => reading,
+            None => match self.read_start(start)? {
+                Started::Short(text, next) => return Some((Read::Short(text), next)),
+                Started::Long(reading) => reading,
+            },
+        };
+        let until = columns.map_or(u64::MAX, |columns| columns.end);
         let mut newline = false;
-        self.walk(start, self.end, |at, data| {
-            let (piece, found) = match memchr::memchr(b'\n', data) {
+        self.walk(reading.next, self.end, |at, data| {
+            let (text, found) = match memchr::memchr(b'\n', data) {
                 Some(end) => (&data[..end], true),
                 None => (data, false),
             };
-            newline = found;
-            match &mut long {
-                Some(long) => long.feed(at, piece, found),
-                None => {
-                    text.extend_from_slice(piece);
-                    // Also a line that ends in the first block: else it
-                    // would be read whole on every call.
-                    if text.len() as u64 > LONG_LINE {
-                        let mut line = LongLine::new(start);
-                        line.feed(start, &text, found);
-                        long = Some(line);
-                    }
+            let mut fed = 0;
+            loop {
+                if reading.reached(until) {
+                    return ControlFlow::Break(());
+                }
+                let piece = &text[fed..text.len().min(fed + READ_AT_ONCE)];
+                fed += piece.len();
+                let last = fed == text.len();
+                reading.feed(at + (fed - piece.len()) as u64, piece, found && last);
+                if last {
+                    break;
                 }
             }
             if found {
+                newline = true;
+                reading.next += 1;
                 ControlFlow::Break(())
             } else {
                 ControlFlow::Continue(())
             }
         })?;
-        Some(match long {
-            Some(long) => Read::Long(long.finish(newline)),
-            None => {
-                if newline && text.last() == Some(&b'\r') {
-                    text.pop();
-                }
-                Read::Part(columns::part_of_line(&into_string(text), columns))
-            }
-        })
+        if let Some(columns) = columns.filter(|_| !newline && reading.next < self.end) {
+            let map = reading.map_from(columns.start);
+            *self
+                .shared
+                .reading
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(reading);
+            return Some((Read::Long(Arc::new(map)), None));
+        }
+        let next = newline.then_some(reading.next);
+        let map = Arc::new(reading.line.finish(newline));
+        self.shared.line_maps.insert(start, Arc::clone(&map));
+        Some((Read::Long(map), next))
     }
 
-    /// Draws a part of a long line from the checkpoint before it.
-    fn part_of_long_line(&self, map: &LineMap, columns: Range<u64>) -> Option<LinePart> {
-        let line_columns = Some(map.columns);
-        if columns.start >= columns.end.min(map.columns) {
-            return Some(Drawing::new(columns, map.columns, line_columns).finish());
+    /// Reads a line from its start, until it ends or turns out to be long.
+    fn read_start(&self, start: u64) -> Option<Started> {
+        let mut text = Vec::new();
+        let mut next = None;
+        let mut long = None;
+        self.walk(start, self.end, |at, data| {
+            let (piece, found) = match memchr::memchr(b'\n', data) {
+                Some(end) => (&data[..end], true),
+                None => (data, false),
+            };
+            // Up to one byte more than a short line has.
+            let room = (LONG_LINE as usize + 1) - text.len();
+            if piece.len() >= room {
+                text.extend_from_slice(&piece[..room]);
+                let mut line = LongLine::new(start);
+                line.feed(start, &text, false);
+                long = Some(Reading {
+                    start,
+                    line,
+                    next: at + room as u64,
+                    before: 0,
+                });
+                return ControlFlow::Break(());
+            }
+            text.extend_from_slice(piece);
+            if found {
+                next = Some(at + piece.len() as u64 + 1);
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })?;
+        if let Some(reading) = long {
+            return Some(Started::Long(reading));
         }
-        let checkpoint = map.checkpoint_before(columns.start);
-        let mut drawing = Drawing::new(columns, checkpoint.column, line_columns);
+        if next.is_some() && text.last() == Some(&b'\r') {
+            text.pop();
+        }
+        Some(Started::Short(into_string(text), next))
+    }
+
+    /// The map of line `index` if it is long, learnt now if it was not
+    /// before, or else its text. With `columns`, as `read_line`.
+    fn long_or_short(&self, index: u64, columns: Option<&Range<u64>>) -> Option<Read> {
+        let start = self.line_start(index)?;
+        if let Some(map) = self.shared.line_maps.get(start) {
+            return Some(Read::Long(map));
+        }
+        let (read, next) = self.read_line(start, columns)?;
+        if let Some(offset) = next {
+            *self
+                .shared
+                .next_line
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(index::Checkpoint {
+                line: index + 1,
+                offset,
+            });
+        }
+        Some(read)
+    }
+
+    /// Goes through a long line from the checkpoint before `column`, until
+    /// `text` or `char` break. Calls `start` with the column of the
+    /// checkpoint first.
+    fn decode_long_line<T>(
+        &self,
+        map: &LineMap,
+        column: u64,
+        start: impl FnOnce(u64) -> T,
+        mut text: impl FnMut(&mut T, &str) -> ControlFlow<()>,
+        mut char: impl FnMut(&mut T, char),
+    ) -> Option<T> {
+        let checkpoint = map.checkpoint_before(column);
+        let mut state = start(checkpoint.column);
         let mut decoder = Decoder::default();
         let mut visit = |_, unit: Unit<'_>| match unit {
-            Unit::Text(text) => drawing.text(text),
+            Unit::Text(piece) => text(&mut state, piece),
             Unit::Invalid => {
-                drawing.char(char::REPLACEMENT_CHARACTER);
+                char(&mut state, char::REPLACEMENT_CHARACTER);
                 ControlFlow::Continue(())
             }
         };
@@ -301,14 +416,102 @@ impl FileLog {
         if !stopped {
             let _ = decoder.finish(&mut visit);
         }
+        Some(state)
+    }
+
+    /// Draws a part of a long line from the checkpoint before it.
+    fn part_of_long_line(&self, map: &LineMap, columns: Range<u64>) -> Option<LinePart> {
+        let line_columns = Some(map.columns);
+        if columns.start >= columns.end.min(map.columns) {
+            return Some(Drawing::new(columns, map.columns, line_columns).finish());
+        }
+        let drawing = self.decode_long_line(
+            map,
+            columns.start,
+            |column| Drawing::new(columns.clone(), column, line_columns),
+            |drawing, text| drawing.text(text),
+            |drawing, c| drawing.char(c),
+        )?;
         Some(drawing.finish())
+    }
+
+    /// The characters of a long line in `columns`, from the checkpoint before
+    /// them.
+    fn characters_of_long_line(
+        &self,
+        map: &LineMap,
+        columns: Range<u64>,
+    ) -> Option<Vec<Character>> {
+        if columns.start >= columns.end.min(map.columns) {
+            // Nothing there, also not characters without a width at the
+            // start of a line that has others.
+            if map.columns > 0 || columns.start > 0 || columns.is_empty() {
+                return Some(Vec::new());
+            }
+        }
+        let collector = self.decode_long_line(
+            map,
+            columns.start,
+            |column| Collector::new(columns.clone(), column),
+            |collector, text| collector.text(text),
+            |collector, c| collector.char(c),
+        )?;
+        Some(collector.finish())
     }
 }
 
 /// What reading a line from its start gave.
 enum Read {
-    Part(LinePart),
-    Long(LineMap),
+    Short(String),
+    /// The map of a long line, or of as much of it as was asked for.
+    Long(Arc<LineMap>),
+}
+
+/// How reading a line from its start began.
+enum Started {
+    /// The text of a short line, and where the next line starts, if there is
+    /// one.
+    Short(String, Option<u64>),
+    Long(Reading),
+}
+
+/// A long line read from its start as far as was needed.
+struct Reading {
+    /// Where the line starts.
+    start: u64,
+    line: LongLine,
+    /// Where the bytes not read yet start.
+    next: u64,
+    /// The columns before the bytes read last.
+    before: u64,
+}
+
+impl Reading {
+    /// Feeds the bytes at `next`. `newline` tells that a `\n` follows them.
+    fn feed(&mut self, at: u64, bytes: &[u8], newline: bool) {
+        self.before = self.line.counter.column;
+        self.line.feed(at, bytes, newline);
+        self.next = at + bytes.len() as u64;
+    }
+
+    /// Whether every character that starts before `column` was read, and a
+    /// character with a width after them, so that those without a width
+    /// that follow them were read too.
+    fn reached(&self, column: u64) -> bool {
+        self.before >= column && self.line.counter.column > self.before
+    }
+
+    /// A map of the part read so far, enough for the characters from
+    /// `column` up to where `reached` is true.
+    fn map_from(&self, column: u64) -> LineMap {
+        let checkpoints = &self.line.counter.checkpoints;
+        let after = checkpoints.partition_point(|point| point.column <= column);
+        LineMap {
+            end: self.line.end,
+            columns: self.line.counter.column,
+            checkpoints: vec![checkpoints[after.max(1) - 1]],
+        }
+    }
 }
 
 /// A long line read from its start, a piece at a time.
@@ -413,17 +616,19 @@ impl LineSource for FileLog {
         if index >= self.line_count {
             return None;
         }
-        let start = self.line_start(index)?;
-        if let Some(map) = self.shared.line_maps.get(start) {
-            return self.part_of_long_line(&map, columns);
+        match self.long_or_short(index, None)? {
+            Read::Short(text) => Some(columns::part_of_line(&text, columns)),
+            Read::Long(map) => self.part_of_long_line(&map, columns),
         }
-        match self.read_line(start, columns.clone())? {
-            Read::Part(part) => Some(part),
-            Read::Long(map) => {
-                let map = Arc::new(map);
-                self.shared.line_maps.insert(start, Arc::clone(&map));
-                self.part_of_long_line(&map, columns)
-            }
+    }
+
+    fn characters(&self, index: u64, columns: Range<u64>) -> Option<Vec<Character>> {
+        if index >= self.line_count {
+            return None;
+        }
+        match self.long_or_short(index, Some(&columns))? {
+            Read::Short(text) => Some(columns::characters_of_line(&text, columns)),
+            Read::Long(map) => self.characters_of_long_line(&map, columns),
         }
     }
 }

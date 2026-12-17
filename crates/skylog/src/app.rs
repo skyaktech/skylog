@@ -52,6 +52,10 @@ pub fn init(cx: &mut App) {
     cx.set_menus([
         Menu::new("skylog").items([MenuItem::action("Quit skylog", Quit)]),
         Menu::new("File").items([MenuItem::action("Open…", Open)]),
+        Menu::new("Edit").items([
+            MenuItem::action("Copy", log_view::Copy),
+            MenuItem::action("Select All", log_view::SelectAll),
+        ]),
     ]);
     cx.on_window_closed(|cx, _| {
         if cx.windows().is_empty() {
@@ -136,5 +140,6 @@ fn log_style(cx: &App) -> LogStyle {
         text: theme.foreground,
         line_number: theme.muted_foreground,
         thumb: theme.muted_foreground.opacity(0.5),
+        selection: theme.selection,
     }
 }

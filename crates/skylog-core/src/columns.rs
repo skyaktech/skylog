@@ -6,7 +6,7 @@ use std::ops::{ControlFlow, Range};
 
 use unicode_width::UnicodeWidthChar as _;
 
-use crate::source::LinePart;
+use crate::source::{Character, LinePart};
 
 /// A tab goes up to the next multiple of this.
 const TAB_STOP: u64 = 8;
@@ -188,6 +188,125 @@ impl Drawing {
             text: self.text,
             line_columns: self.line_columns.unwrap_or(self.column),
         }
+    }
+}
+
+/// The characters of a whole line that lie at least partly in `columns`.
+pub(crate) fn characters_of_line(line: &str, columns: Range<u64>) -> Vec<Character> {
+    let mut collector = Collector::new(columns, 0);
+    let _ = collector.text(line);
+    collector.finish()
+}
+
+/// Goes through the characters of a line one after another, and keeps those
+/// that lie at least partly in a range of columns, as they are in the file.
+pub(crate) struct Collector {
+    range: Range<u64>,
+    /// The column of the next character.
+    column: u64,
+    characters: Vec<Character>,
+    /// Whether the characters without a width that come next are kept: those
+    /// after a character kept, or at the start of a line that the range
+    /// starts at.
+    keeping: bool,
+    /// Set by the first character at or after the end of the range.
+    done: bool,
+}
+
+impl Collector {
+    /// Starts at `column`, before a character that has a width. Column 0 is
+    /// the start of the line.
+    pub fn new(range: Range<u64>, column: u64) -> Self {
+        Self {
+            keeping: column == 0 && range.start == 0 && range.end > 0,
+            range,
+            column,
+            characters: Vec::new(),
+            done: false,
+        }
+    }
+
+    /// Goes through text, until done.
+    pub fn text(&mut self, text: &str) -> ControlFlow<()> {
+        let bytes = text.as_bytes();
+        let mut at = 0;
+        while at < bytes.len() && !self.done {
+            let plain = plain_len(&bytes[at..]);
+            if plain > 0 {
+                self.cells(&bytes[at..at + plain]);
+                at += plain;
+            } else if let Some(c) = text[at..].chars().next() {
+                self.char(c);
+                at += c.len_utf8();
+            }
+        }
+        if self.done {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    }
+
+    /// Goes through one character.
+    pub fn char(&mut self, c: char) {
+        let width = match drawn(c) {
+            Drawn::Tab => TAB_STOP - self.column % TAB_STOP,
+            Drawn::Char(_, width) => width,
+        };
+        if width == 0 {
+            if self.keeping && !self.done {
+                self.characters.push(Character {
+                    char: c,
+                    column: self.column,
+                    width: 0,
+                });
+            }
+            return;
+        }
+        let start = self.column;
+        let end = start + width;
+        self.column = end;
+        if self.done {
+            return;
+        }
+        if start.max(self.range.start) < end.min(self.range.end) {
+            self.characters.push(Character {
+                char: c,
+                column: start,
+                width,
+            });
+            self.keeping = true;
+        } else {
+            self.keeping = false;
+            self.done = start >= self.range.end;
+        }
+    }
+
+    /// Goes through printable ASCII, one column each.
+    fn cells(&mut self, cells: &[u8]) {
+        let start = self.column;
+        let end = start + cells.len() as u64;
+        self.column = end;
+        if self.done {
+            return;
+        }
+        let from = start.max(self.range.start);
+        let to = end.min(self.range.end);
+        if from < to {
+            let kept = &cells[(from - start) as usize..(to - start) as usize];
+            self.characters
+                .extend(kept.iter().zip(from..).map(|(&byte, column)| Character {
+                    char: char::from(byte),
+                    column,
+                    width: 1,
+                }));
+        }
+        self.keeping = from < to && to == end;
+        self.done = end > self.range.end;
+    }
+
+    pub fn finish(self) -> Vec<Character> {
+        self.characters
     }
 }
 

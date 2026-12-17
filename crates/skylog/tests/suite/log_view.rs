@@ -62,6 +62,7 @@ impl<'a> Pane<'a> {
             text: black(),
             line_number: black(),
             thumb: black(),
+            selection: black(),
         };
         let mut view = None;
         let window = cx.open_window(

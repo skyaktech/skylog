@@ -3,20 +3,25 @@
 //! and knows nothing about where lines come from.
 
 use std::{
+    future,
+    ops::Range,
     rc::Rc,
+    task::Poll,
     time::{Duration, Instant},
 };
 
 use gpui_kit::{
-    App, Bounds, ContentMask, Context, DispatchPhase, Element, ElementId, Entity, FocusHandle,
-    Focusable, Font, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId,
-    IntoElement, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Point, Render, ScrollEvent, ShapedLine, SharedString, Style, TestSupportExt as _,
-    TextAlign, TextRun, Window, actions, div, fill, point, prelude::*, px, relative, size,
+    App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, DispatchPhase, Element,
+    ElementId, Entity, EventEmitter, FocusHandle, Focusable, Font, Global, GlobalElementId, Hitbox,
+    HitboxBehavior, Hsla, InspectorElementId, IntoElement, KeyBinding, LayoutId, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, ScrollEvent, ShapedLine,
+    SharedString, Style, TestSupportExt as _, TextAlign, TextRun, Window, actions, div, fill,
+    point, prelude::*, px, relative, size,
 };
 use skylog_core::{
     columns,
     scroll::{ColumnPosition, ScrollPosition, Viewport},
+    selection::{self, COPY_LIMIT, CopyError, Copying, TextPosition},
     source::{LinePart, LineSource},
 };
 
@@ -34,7 +39,9 @@ actions!(
         PageLeft,
         PageRight,
         GoToLeftEnd,
-        GoToRightEnd
+        GoToRightEnd,
+        Copy,
+        SelectAll
     ]
 );
 
@@ -50,6 +57,15 @@ const ARROW_COLUMNS: i64 = 10;
 /// How far a character may be from its column and still share a piece with
 /// the characters around it.
 const ALIGNED: f32 = 0.1;
+/// How fast the log scrolls by itself while text is selected outside the
+/// rows: pixels a second for each pixel the pointer is away, and more the
+/// further it is.
+const AUTO_SCROLL_SPEED: f32 = 10.;
+const AUTO_SCROLL_GROWTH: f32 = 0.1;
+/// The longest step of scrolling by itself, for frames that come late.
+const AUTO_SCROLL_MAX_STEP: f32 = 0.1;
+/// How long copying works at a time before the window gets to draw.
+const COPY_SLICE: Duration = Duration::from_millis(4);
 
 /// Registers the pane's keys. Call once at startup.
 pub fn bind_keys(cx: &mut App) {
@@ -69,6 +85,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-right", PageRight, context),
         KeyBinding::new("cmd-left", GoToLeftEnd, context),
         KeyBinding::new("cmd-right", GoToRightEnd, context),
+        KeyBinding::new("cmd-a", SelectAll, context),
+        KeyBinding::new("cmd-c", Copy, context),
     ]);
 }
 
@@ -82,6 +100,8 @@ pub struct LogStyle {
     pub text: Hsla,
     pub line_number: Hsla,
     pub thumb: Hsla,
+    /// Behind selected text.
+    pub selection: Hsla,
 }
 
 pub struct LogView {
@@ -98,7 +118,59 @@ pub struct LogView {
     sideways: Sideways,
     frame: Option<Rc<Frame>>,
     draw_time: Duration,
+    /// Since the first click. Kept also while it selects nothing, so that a
+    /// shift-click can start at the last click.
+    selecting: Option<Selecting>,
+    /// While the left button is held after a press on the text or on a line
+    /// number.
+    selection_drag: Option<SelectionDrag>,
+    /// While the log scrolls by itself: when it last did.
+    auto_scroll: Option<Instant>,
 }
+
+/// A selection as it is made: from what the first press selected to what
+/// the pointer selects now, by characters, words or lines.
+#[derive(Clone, Debug)]
+struct Selecting {
+    anchor: Range<TextPosition>,
+    head: Range<TextPosition>,
+    unit: Unit,
+}
+
+impl Selecting {
+    fn new(range: Range<TextPosition>, unit: Unit) -> Self {
+        Self {
+            anchor: range.clone(),
+            head: range,
+            unit,
+        }
+    }
+
+    fn range(&self) -> Range<TextPosition> {
+        self.anchor.start.min(self.head.start)..self.anchor.end.max(self.head.end)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unit {
+    Characters,
+    Words,
+    Lines,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct SelectionDrag {
+    pointer: Point<Pixels>,
+    /// Pressed on the text, not on a line number: the log scrolls sideways
+    /// too.
+    on_text: bool,
+}
+
+/// Which Cmd-C was pressed last, in the whole app. Only that one copies.
+#[derive(Default)]
+struct LatestCopy(u64);
+
+impl Global for LatestCopy {}
 
 #[derive(Clone, Copy, Debug)]
 enum Grab {
@@ -155,6 +227,8 @@ pub struct Row {
     pub number: ShapedLine,
     /// From left to right, together the visible part of the line.
     pub text: Vec<Piece>,
+    /// Where the selection color is, within the text area.
+    pub selected: Option<Bounds<Pixels>>,
 }
 
 /// Characters shaped together.
@@ -184,7 +258,17 @@ impl LogView {
             sideways: Sideways::default(),
             frame: None,
             draw_time: Duration::ZERO,
+            selecting: None,
+            selection_drag: None,
+            auto_scroll: None,
         }
+    }
+
+    /// From the earlier to the later place. `None` if nothing is selected. For
+    /// whole lines, the end is at or past the end of the last line.
+    pub fn selection(&self) -> Option<Range<TextPosition>> {
+        let range = self.selecting.as_ref()?.range();
+        (range.start < range.end).then_some(range)
     }
 
     pub fn position(&self) -> ScrollPosition {
@@ -383,11 +467,11 @@ impl LogView {
         self.drag_bottom_scrollbar(x, cx);
     }
 
-    fn drag(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+    fn drag(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         match self.grabbed {
             Some(Grab::Right(_)) => self.drag_scrollbar(at.y, cx),
             Some(Grab::Bottom(_)) => self.drag_bottom_scrollbar(at.x, cx),
-            None => {}
+            None => self.drag_selection(at, window, cx),
         }
     }
 
@@ -452,8 +536,261 @@ impl LogView {
         self.scroll_to(position, cx);
     }
 
-    fn release_scrollbar(&mut self) {
+    /// The left button is up.
+    fn release(&mut self) {
         self.grabbed = None;
+        self.selection_drag = None;
+    }
+
+    /// The line and the column under the pointer, held within the rows and
+    /// the text. The column has parts, and counts from the left end of the
+    /// line. The line may be past the last one.
+    fn under(&self, at: Point<Pixels>) -> Option<(u64, f64)> {
+        let frame = self.frame.as_ref()?;
+        let rows = frame.bounds;
+        let y = at.y.clamp(rows.top(), rows.bottom());
+        let below_top = f64::from(f32::from(y - rows.top())) + f64::from(self.position.offset);
+        let lines = (below_top / f64::from(f32::from(self.style.line_height))).floor();
+        let line = self.position.line.saturating_add(lines.max(0.) as u64);
+        let text = frame.text;
+        let x = at.x.clamp(text.left(), text.right().max(text.left()));
+        let pixels = self.pixels(self.column) + f64::from(f32::from(x - text.left()));
+        let width = self.sideways.column_width;
+        let column = if width > 0. { pixels / width } else { 0. };
+        Some((line, column))
+    }
+
+    /// The place nearest to the pointer. Below the last line, the end of
+    /// the last line. `None` in an empty log.
+    fn place_at(&self, at: Point<Pixels>) -> Option<TextPosition> {
+        let last = self.source.line_count().checked_sub(1)?;
+        let (line, column) = self.under(at)?;
+        let source = self.source.as_ref();
+        Some(if line > last {
+            selection::end_of_line(source, last)
+        } else {
+            selection::nearest_place(source, line, column)
+        })
+    }
+
+    /// What the pointer selects, by `unit`.
+    fn unit_at(&self, unit: Unit, at: Point<Pixels>) -> Option<Range<TextPosition>> {
+        let last = self.source.line_count().checked_sub(1)?;
+        let (line, column) = self.under(at)?;
+        let word = || {
+            let column = column.max(0.).floor() as u64;
+            (line <= last)
+                .then(|| selection::word(self.source.as_ref(), line, column))
+                .flatten()
+        };
+        match unit {
+            Unit::Characters => self.place_at(at).map(|place| place..place),
+            Unit::Words => word().or_else(|| self.place_at(at).map(|place| place..place)),
+            Unit::Lines => Some(TextPosition::whole_line(line.min(last))),
+        }
+    }
+
+    /// A press of the left button on the text.
+    fn press_text(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
+        let at = event.position;
+        if event.modifiers.shift
+            && let Some(unit) = self.selecting.as_ref().map(|selecting| selecting.unit)
+        {
+            let head = self.unit_at(unit, at);
+            if let (Some(selecting), Some(head)) = (&mut self.selecting, head) {
+                selecting.head = head;
+            }
+        } else {
+            let unit = match event.click_count {
+                0 | 1 => Unit::Characters,
+                2 => Unit::Words,
+                _ => Unit::Lines,
+            };
+            let Some(range) = self.unit_at(unit, at) else {
+                return;
+            };
+            self.selecting = Some(Selecting::new(range, unit));
+        }
+        self.selection_drag = Some(SelectionDrag {
+            pointer: at,
+            on_text: true,
+        });
+        cx.notify();
+    }
+
+    /// A press of the left button on a line number. Below the last line
+    /// there is none, and nothing happens.
+    fn press_number(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
+        let at = event.position;
+        let Some(line) = self
+            .under(at)
+            .filter(|&(line, _)| line < self.source.line_count())
+            .map(|(line, _)| TextPosition::whole_line(line))
+        else {
+            return;
+        };
+        match &mut self.selecting {
+            Some(selecting) if event.modifiers.shift => {
+                // From the line of the first press.
+                selecting.anchor = TextPosition::whole_line(selecting.anchor.start.line);
+                selecting.head = line;
+                selecting.unit = Unit::Lines;
+            }
+            _ => self.selecting = Some(Selecting::new(line, Unit::Lines)),
+        }
+        self.selection_drag = Some(SelectionDrag {
+            pointer: at,
+            on_text: false,
+        });
+        cx.notify();
+    }
+
+    fn drag_selection(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(drag) = &mut self.selection_drag else {
+            return;
+        };
+        drag.pointer = at;
+        self.follow_pointer(cx);
+        if self.outside() != (0., 0.) && self.auto_scroll.is_none() {
+            self.auto_scroll = Some(cx.background_executor().now());
+            self.auto_scroll_next_frame(window, cx);
+        }
+    }
+
+    /// Moves the end of the selection to what the pointer selects.
+    fn follow_pointer(&mut self, cx: &mut Context<Self>) {
+        let (Some(drag), Some(selecting)) = (self.selection_drag, &self.selecting) else {
+            return;
+        };
+        let Some(head) = self.unit_at(selecting.unit, drag.pointer) else {
+            return;
+        };
+        if let Some(selecting) = &mut self.selecting
+            && selecting.head != head
+        {
+            selecting.head = head;
+            cx.notify();
+        }
+    }
+
+    /// How far the pointer of a selection is outside the rows, in pixels:
+    /// sideways, then up or down. Negative is left or up. Sideways only for
+    /// a press on the text.
+    fn outside(&self) -> (f32, f32) {
+        let (Some(drag), Some(frame)) = (self.selection_drag, self.frame.as_ref()) else {
+            return (0., 0.);
+        };
+        let beyond = |at: Pixels, low: Pixels, high: Pixels| {
+            f32::from(if at < low {
+                at - low
+            } else if at > high {
+                at - high
+            } else {
+                px(0.)
+            })
+        };
+        let at = drag.pointer;
+        let rows = frame.bounds;
+        let x = if drag.on_text {
+            beyond(at.x, frame.text.left(), frame.text.right())
+        } else {
+            0.
+        };
+        (x, beyond(at.y, rows.top(), rows.bottom()))
+    }
+
+    fn auto_scroll_next_frame(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.weak_entity();
+        window.on_next_frame(move |window, cx| {
+            let _ = view.update(cx, |view, cx| view.auto_scroll_step(window, cx));
+        });
+    }
+
+    /// Scrolls by itself while the pointer of a selection is outside the
+    /// rows, and the selection goes along. Ends when the pointer is back,
+    /// the button is up, or the log cannot go further.
+    fn auto_scroll_step(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(last) = self.auto_scroll.take() else {
+            return;
+        };
+        let (x, y) = self.outside();
+        if (x, y) == (0., 0.) {
+            return;
+        }
+        let now = cx.background_executor().now();
+        let seconds = (now - last).as_secs_f32().min(AUTO_SCROLL_MAX_STEP);
+        let speed = |distance: f32| {
+            distance * (AUTO_SCROLL_SPEED + AUTO_SCROLL_GROWTH * distance.abs()) * seconds
+        };
+        let before = (self.position, self.column);
+        if y != 0. {
+            self.scroll_by(px(speed(y)), cx);
+        }
+        if x != 0. {
+            self.scroll_sideways(px(speed(x)), cx);
+        }
+        if seconds > 0. && (self.position, self.column) == before {
+            return;
+        }
+        self.follow_pointer(cx);
+        self.auto_scroll = Some(now);
+        self.auto_scroll_next_frame(window, cx);
+    }
+
+    fn select_all(&mut self, cx: &mut Context<Self>) {
+        let Some(last) = self.source.line_count().checked_sub(1) else {
+            return;
+        };
+        // From the first line, as if it was pressed, to the last.
+        self.selecting = Some(Selecting {
+            anchor: TextPosition::whole_line(0),
+            head: TextPosition::whole_line(last),
+            unit: Unit::Lines,
+        });
+        cx.notify();
+    }
+
+    /// Puts the selected text on the clipboard. It is taken a piece at a
+    /// time, and only if no other Cmd-C came meanwhile.
+    fn copy(&mut self, cx: &mut Context<Self>) {
+        let Some(range) = self.selection() else {
+            return;
+        };
+        let source = self.source.clone();
+        let latest = cx.default_global::<LatestCopy>();
+        latest.0 += 1;
+        let this_copy = latest.0;
+        let is_latest = move |cx: &App| cx.global::<LatestCopy>().0 == this_copy;
+        // Kept until copying is done, so that a failure is still told when
+        // another log is shown meanwhile.
+        let view = cx.entity();
+        cx.spawn(async move |_, cx| {
+            let mut copying = Copying::new(range, COPY_LIMIT);
+            let outcome = loop {
+                let started = Instant::now();
+                let mut outcome = None;
+                while outcome.is_none() && started.elapsed() < COPY_SLICE {
+                    outcome = copying.step(source.as_ref());
+                }
+                if let Some(outcome) = outcome {
+                    break outcome;
+                }
+                if !cx.update(|cx| is_latest(cx)) {
+                    return;
+                }
+                yield_now().await;
+            };
+            cx.update(|cx| {
+                if !is_latest(cx) {
+                    return;
+                }
+                match outcome {
+                    Ok(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+                    Err(error) => view.update(cx, |_, cx| cx.emit(error)),
+                }
+            });
+        })
+        .detach();
     }
 
     /// Fits the scroll position to `bounds` and shapes the visible part of
@@ -508,11 +845,14 @@ impl LogView {
             0
         };
         let columns = first.column..first.column.saturating_add(visible);
+        let text_area = text;
         let left_of = |column: u64| {
             let columns = (i128::from(column) - i128::from(first.column)) as f32;
             text.left() + px(columns * width - first.offset)
         };
 
+        let selection = self.selection();
+        let line_height = style.line_height;
         let mut top = pane.top() - px(self.position.offset);
         let mut longest = 0;
         let visible_lines = self.viewport.visible_lines(self.position);
@@ -532,11 +872,15 @@ impl LogView {
                 } else {
                     pieces(part.column, shape(part.text, style.text), width, left_of)
                 };
+                let selected = selection.as_ref().and_then(|range| {
+                    selected_bounds(range, line, top, line_height, text_area, left_of)
+                });
                 let row = Row {
                     line,
                     top,
                     number: shape((line + 1).to_string(), style.line_number),
                     text,
+                    selected,
                 };
                 top += style.line_height;
                 row
@@ -776,6 +1120,50 @@ fn pieces(
     }
 }
 
+/// Where the selection color goes in the row of `line`, whose top edge is at
+/// `top`: from the left edge of its first selected character to the right
+/// edge of its last one, or to the right edge of the text if the selection
+/// goes on in the next line or is of whole lines. Within the text area.
+fn selected_bounds(
+    range: &Range<TextPosition>,
+    line: u64,
+    top: Pixels,
+    line_height: Pixels,
+    text: Bounds<Pixels>,
+    left_of: impl Fn(u64) -> Pixels,
+) -> Option<Bounds<Pixels>> {
+    if !(range.start.line..=range.end.line).contains(&line) {
+        return None;
+    }
+    let first = if line == range.start.line {
+        range.start.column
+    } else {
+        0
+    };
+    let left = left_of(first).max(text.left());
+    let right = if line == range.end.line && range.end.column != u64::MAX {
+        left_of(range.end.column).min(text.right())
+    } else {
+        text.right()
+    };
+    (left < right).then(|| Bounds::from_corners(point(left, top), point(right, top + line_height)))
+}
+
+/// Lets the app do other work, such as drawing a frame, and then goes on.
+async fn yield_now() {
+    let mut yielded = false;
+    future::poll_fn(|cx| {
+        if yielded {
+            Poll::Ready(())
+        } else {
+            yielded = true;
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        }
+    })
+    .await;
+}
+
 fn is_right_of(position: ColumnPosition, other: ColumnPosition) -> bool {
     (position.column, position.offset) > (other.column, other.offset)
 }
@@ -793,6 +1181,9 @@ fn as_columns(position: ScrollPosition) -> ColumnPosition {
         offset: position.offset,
     }
 }
+
+/// Sent when copying failed.
+impl EventEmitter<CopyError> for LogView {}
 
 impl Focusable for LogView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -832,6 +1223,8 @@ impl Render for LogView {
             .on_action(cx.listener(|this, _: &GoToRightEnd, _, cx| {
                 this.set_column(this.right_end(), cx);
             }))
+            .on_action(cx.listener(|this, _: &SelectAll, _, cx| this.select_all(cx)))
+            .on_action(cx.listener(|this, _: &Copy, _, cx| this.copy(cx)))
             .child(LogElement { view: cx.entity() })
     }
 }
@@ -845,6 +1238,7 @@ struct Prepainted {
     started: Instant,
     frame: Rc<Frame>,
     pane: Hitbox,
+    text: Hitbox,
     scrollbar: Hitbox,
     bottom_scrollbar: Hitbox,
 }
@@ -888,6 +1282,7 @@ impl Element for LogElement {
         Prepainted {
             started,
             pane: window.insert_hitbox(bounds, HitboxBehavior::Normal),
+            text: window.insert_hitbox(frame.text, HitboxBehavior::Normal),
             scrollbar: window.insert_hitbox(frame.track, HitboxBehavior::Normal),
             bottom_scrollbar: window.insert_hitbox(frame.bottom_track, HitboxBehavior::Normal),
             frame,
@@ -929,6 +1324,9 @@ impl Element for LogElement {
             });
             let mask = Some(ContentMask { bounds: frame.text });
             window.with_content_mask(mask, |window| {
+                for selected in frame.rows.iter().filter_map(|row| row.selected) {
+                    window.paint_quad(fill(selected, style.selection));
+                }
                 for row in &frame.rows {
                     for piece in &row.text {
                         paint(&piece.text, piece.left, row.top, window);
@@ -944,6 +1342,7 @@ impl Element for LogElement {
                 window.paint_quad(fill(thumb, style.thumb).corner_radii(thumb.size.height / 2.));
             }
         });
+        window.set_cursor_style(CursorStyle::IBeam, &prepainted.text);
         self.handle_mouse(prepainted, window);
         self.view.update(cx, |view, _| {
             view.draw_time = prepainted.started.elapsed();
@@ -972,33 +1371,50 @@ impl LogElement {
         });
 
         let view = self.view.clone();
+        let pane = prepainted.pane.clone();
         let scrollbar = prepainted.scrollbar.clone();
         let bottom_scrollbar = prepainted.bottom_scrollbar.clone();
+        let frame = prepainted.frame.clone();
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
             if phase != DispatchPhase::Bubble || event.button != MouseButton::Left {
                 return;
             }
+            let at = event.position;
             if scrollbar.is_hovered(window) {
-                view.update(cx, |view, cx| view.press_scrollbar(event.position.y, cx));
+                view.update(cx, |view, cx| view.press_scrollbar(at.y, cx));
                 cx.stop_propagation();
             } else if bottom_scrollbar.is_hovered(window) {
                 view.update(cx, |view, cx| {
-                    view.press_bottom_scrollbar(event.position.x, cx);
+                    view.press_bottom_scrollbar(at.x, cx);
                 });
                 cx.stop_propagation();
+            } else if !event.first_mouse
+                && pane.is_hovered(window)
+                && frame.bounds.contains(&at)
+                && at.x < frame.text.right()
+            {
+                // The click that brings the window to the front selects
+                // nothing.
+                view.update(cx, |view, cx| {
+                    if at.x < frame.text.left() {
+                        view.press_number(event, cx);
+                    } else {
+                        view.press_text(event, cx);
+                    }
+                });
             }
         });
 
-        // A drag goes on when the pointer leaves the scrollbar, so these two
-        // look at no hitbox.
+        // A drag goes on when the pointer leaves the scrollbar or the rows,
+        // so these two look at no hitbox.
         let view = self.view.clone();
-        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
             if phase == DispatchPhase::Capture {
                 view.update(cx, |view, cx| {
                     if event.pressed_button == Some(MouseButton::Left) {
-                        view.drag(event.position, cx);
+                        view.drag(event.position, window, cx);
                     } else {
-                        view.release_scrollbar();
+                        view.release();
                     }
                 });
             }
@@ -1006,7 +1422,7 @@ impl LogElement {
         let view = self.view.clone();
         window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
             if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
-                view.update(cx, |view, _| view.release_scrollbar());
+                view.update(cx, |view, _| view.release());
             }
         });
     }
