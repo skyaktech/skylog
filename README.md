@@ -19,6 +19,7 @@ Without a file, the window offers to open one. `--lines` shows a generated log i
 | Keys | Do |
 |---|---|
 | Cmd-O | Open a file |
+| Cmd-L | Go to a line by its number, and select it |
 | Up, Down | One line |
 | Page Up, Page Down | One screen |
 | Home, End or Cmd-Up, Cmd-Down | Start, end |
@@ -38,7 +39,9 @@ The wheel, the trackpad and the scrollbars work too.
 | Click or drag on line numbers | Whole lines |
 | Shift-click | Up to there, from the first press |
 
-Dragging above, below or beside the text scrolls the log, faster the further away the pointer is. Copy and Select All are in the Edit menu, too.
+Dragging above, below or beside the text scrolls the log, faster the further away the pointer is. Copy and Select All are in the Edit menu, too, and Go to Line in the Go menu.
+
+The window follows the light and dark mode of macOS, also when it changes while skylog runs.
 
 ## Develop
 

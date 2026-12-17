@@ -1,17 +1,22 @@
 //! What is in the window: the log, or an offer to open one, and the status
 //! bar. Opens files in the background and explains why one cannot be opened.
 
-use std::{io, path::PathBuf, rc::Rc};
+use std::{cell::Cell, io, path::PathBuf, rc::Rc};
 
 use gpui_kit::{
-    AppContext as _, Context, Entity, FocusHandle, Focusable, IntoElement, PathPromptOptions,
+    App, AppContext as _, Context, Entity, FocusHandle, Focusable, IntoElement, PathPromptOptions,
     Render, SharedString, Subscription, Task, WeakEntity, Window,
     component::{
-        ActiveTheme as _, WindowExt as _, button::Button, label::Label, status_bar::StatusBar,
+        ActiveTheme as _, Theme, WindowExt as _,
+        button::{Button, ButtonVariants as _},
+        dialog::{DialogAction, DialogClose, DialogFooter, DialogId},
+        label::Label,
+        status_bar::StatusBar,
         v_flex,
     },
-    div,
+    div, font,
     prelude::*,
+    px,
 };
 use skylog_core::{
     file::{FileLog, Indexing, OpenError, Progress},
@@ -20,7 +25,8 @@ use skylog_core::{
 };
 
 use crate::{
-    app::Open,
+    app::{GoToLine, Open},
+    go_to_line::{self, Form},
     log_view::{LogStyle, LogView},
     status,
 };
@@ -47,6 +53,10 @@ pub struct MainView {
     /// Logs no longer on screen, with what shows why copying failed. One
     /// lives on while it copies.
     replaced: Vec<(WeakEntity<LogView>, Subscription)>,
+    /// The dialog `Go to Line` shown last. It may be closed.
+    go_to_line: Option<DialogId>,
+    /// Follows the light or dark appearance of the window, and the theme.
+    _appearance: [Subscription; 2],
 }
 
 /// The log on screen.
@@ -65,18 +75,26 @@ struct Log {
 
 impl MainView {
     /// A window without a file. It takes the keys.
-    pub fn new(style: LogStyle, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
         window.set_window_title(TITLE);
+        let appearance = [
+            window.observe_window_appearance(|window, cx| {
+                Theme::sync_system_appearance(Some(window), cx);
+            }),
+            cx.observe_global_in::<Theme>(window, |this, _, cx| this.restyle(cx)),
+        ];
         Self {
-            style,
+            style: log_style(cx),
             focus_handle,
             log: None,
             opening: None,
             choosing: false,
             watching: false,
             replaced: Vec::new(),
+            go_to_line: None,
+            _appearance: appearance,
         }
     }
 
@@ -106,6 +124,79 @@ impl MainView {
                 this.opened(path, opened, window, cx);
             });
         }));
+    }
+
+    /// Takes the colors and fonts of the theme, for the log on screen and the
+    /// logs shown later.
+    fn restyle(&mut self, cx: &mut Context<Self>) {
+        self.style = log_style(cx);
+        if let Some(log) = &self.log {
+            let style = self.style.clone();
+            log.view.update(cx, |view, cx| view.set_style(style, cx));
+        }
+        cx.notify();
+    }
+
+    /// Asks for a line to go to, if a log is on screen and no dialog is
+    /// shown.
+    fn ask_for_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.log.is_none() || window.has_active_dialog(cx) {
+            return;
+        }
+        let form = cx.new(|cx| Form::new(window, cx));
+        let main = cx.weak_entity();
+        let first = Cell::new(true);
+        let id = window.open_dialog(cx, move |dialog, window, cx| {
+            if first.replace(false) {
+                form.focus_handle(cx).focus(window, cx);
+            }
+            let (main, ok_form) = (main.clone(), form.clone());
+            dialog
+                .title(go_to_line::TITLE)
+                .w(px(360.))
+                .close_button(false)
+                .child(form.clone())
+                .footer(
+                    DialogFooter::new()
+                        .child(DialogClose::new().trigger(|button| button.label("Cancel")))
+                        .child(DialogAction::new().child(Button::new("go").primary().label("Go"))),
+                )
+                .on_ok(move |_, window, cx| {
+                    let typed = ok_form.read(cx).text(cx);
+                    let went = main.update(cx, |main, cx| main.go_to_line(&typed, window, cx));
+                    match went {
+                        Ok(Err(message)) => {
+                            ok_form.update(cx, |form, cx| form.refuse(message, cx));
+                            false
+                        }
+                        // Gone to the line, or the window is gone.
+                        Ok(Ok(())) | Err(_) => true,
+                    }
+                })
+        });
+        self.go_to_line = Some(id);
+    }
+
+    /// Goes to the line in `typed`, with the lines found by now, or tells
+    /// why not.
+    fn go_to_line(
+        &mut self,
+        typed: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.update_log(window, cx);
+        let Some(log) = &self.log else {
+            return Ok(());
+        };
+        let line = go_to_line::parse(typed).ok_or(go_to_line::INVALID)?;
+        if line > log.line_count {
+            let indexing = log.indexing.is_some();
+            return Err(go_to_line::past_the_end(log.line_count, indexing));
+        }
+        log.view
+            .update(cx, |view, cx| view.go_to_line(line - 1, cx));
+        Ok(())
     }
 
     /// Shows the file dialog, unless it is shown already.
@@ -177,6 +268,10 @@ impl MainView {
         let style = self.style.clone();
         let line_count = source.line_count();
         let view = cx.new(|cx| LogView::new(source, style, cx));
+        // The line asked for was one of the log that goes.
+        if let Some(id) = self.go_to_line.take() {
+            window.close_dialog_by_id(id, cx);
+        }
         view.focus_handle(cx).focus(window, cx);
         let copy_failed = cx.subscribe_in(&view, window, |_, _, error: &CopyError, window, cx| {
             let reason = match error {
@@ -266,7 +361,7 @@ impl MainView {
 
 impl Log {
     /// Shows the lines of `file` indexed up to `progress`.
-    fn show(&mut self, file: FileLog, progress: Progress, cx: &mut gpui_kit::App) {
+    fn show(&mut self, file: FileLog, progress: Progress, cx: &mut App) {
         self.shown = progress;
         self.line_count = file.line_count();
         self.view
@@ -275,7 +370,7 @@ impl Log {
 }
 
 /// Shows a dialog of the app.
-fn alert(title: String, text: String, window: &mut Window, cx: &mut gpui_kit::App) {
+fn alert(title: String, text: String, window: &mut Window, cx: &mut App) {
     let title = SharedString::from(title);
     let text = SharedString::from(text);
     window.open_alert_dialog(cx, move |alert, _, _| {
@@ -334,11 +429,27 @@ impl Render for MainView {
             .size_full()
             .bg(cx.theme().background)
             .on_action(cx.listener(|this, _: &Open, window, cx| this.choose_file(window, cx)))
+            .on_action(cx.listener(|this, _: &GoToLine, window, cx| this.ask_for_line(window, cx)))
             .child(content)
             .child(
                 StatusBar::new()
                     .left(div().id(STATUS_LEFT).child(Label::new(left)))
                     .right(div().id(STATUS_RIGHT).child(Label::new(right))),
             )
+    }
+}
+
+/// The fonts and colors of the log, from the theme.
+fn log_style(cx: &App) -> LogStyle {
+    let theme = cx.theme();
+    LogStyle {
+        font: font(theme.mono_font_family.clone()),
+        font_size: px(12.),
+        line_height: px(18.),
+        background: theme.background,
+        text: theme.foreground,
+        line_number: theme.muted_foreground,
+        thumb: theme.muted_foreground.opacity(0.5),
+        selection: theme.selection,
     }
 }

@@ -5,19 +5,18 @@ use std::time::Duration;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Bounds, Entity, KeyBinding, Menu, MenuItem, Result,
     SharedString, Task, TitlebarOptions, Window, WindowBounds, WindowOptions, actions,
-    component::{ActiveTheme as _, Theme},
-    font, px, size,
+    component::Theme, px, size,
 };
 use skylog_core::scroll::ScrollPosition;
 
 use crate::{
     args::{Options, Start},
     bench,
-    log_view::{self, LogStyle, LogView},
+    log_view::{self, LogView},
     main_view::MainView,
 };
 
-actions!(skylog, [Open, Quit]);
+actions!(skylog, [Open, Quit, GoToLine]);
 
 const BENCH_GRACE: Duration = Duration::from_secs(3);
 
@@ -47,6 +46,7 @@ pub fn init(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("cmd-o", Open, None),
         KeyBinding::new("cmd-q", Quit, None),
+        KeyBinding::new("cmd-l", GoToLine, None),
     ]);
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.set_menus([
@@ -56,6 +56,7 @@ pub fn init(cx: &mut App) {
             MenuItem::action("Copy", log_view::Copy),
             MenuItem::action("Select All", log_view::SelectAll),
         ]),
+        Menu::new("Go").items([MenuItem::action("Go to Line…", GoToLine)]),
     ]);
     cx.on_window_closed(|cx, _| {
         if cx.windows().is_empty() {
@@ -81,8 +82,7 @@ pub fn open(options: Options, cx: &mut App) -> Task<Result<(AnyWindowHandle, Ent
         ..Default::default()
     };
     gpui_kit::open_window(window_options, cx, move |window, cx| {
-        let style = log_style(cx);
-        let main = cx.new(|cx| MainView::new(style, window, cx));
+        let main = cx.new(|cx| MainView::new(window, cx));
         match options.start {
             Start::Empty => {}
             Start::File(path) => main.update(cx, |main, cx| main.open_file(path, window, cx)),
@@ -128,18 +128,4 @@ fn start_bench(
         std::process::exit(1);
     })
     .detach();
-}
-
-fn log_style(cx: &App) -> LogStyle {
-    let theme = cx.theme();
-    LogStyle {
-        font: font(theme.mono_font_family.clone()),
-        font_size: px(12.),
-        line_height: px(18.),
-        background: theme.background,
-        text: theme.foreground,
-        line_number: theme.muted_foreground,
-        thumb: theme.muted_foreground.opacity(0.5),
-        selection: theme.selection,
-    }
 }
