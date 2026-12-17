@@ -5,7 +5,7 @@ use std::{io, path::PathBuf, rc::Rc};
 
 use gpui_kit::{
     AppContext as _, Context, Entity, FocusHandle, Focusable, IntoElement, PathPromptOptions,
-    Render, SharedString, Subscription, Task, Window,
+    Render, SharedString, Subscription, Task, WeakEntity, Window,
     component::{
         ActiveTheme as _, WindowExt as _, button::Button, label::Label, status_bar::StatusBar,
         v_flex,
@@ -44,6 +44,9 @@ pub struct MainView {
     choosing: bool,
     /// Whether the next frame looks for progress of indexing.
     watching: bool,
+    /// Logs no longer on screen, with what shows why copying failed. One
+    /// lives on while it copies.
+    replaced: Vec<(WeakEntity<LogView>, Subscription)>,
 }
 
 /// The log on screen.
@@ -57,7 +60,7 @@ struct Log {
     /// The progress the log on screen was taken at.
     shown: Progress,
     /// Shows why copying failed.
-    _copy_failed: Subscription,
+    copy_failed: Subscription,
 }
 
 impl MainView {
@@ -73,6 +76,7 @@ impl MainView {
             opening: None,
             choosing: false,
             watching: false,
+            replaced: Vec::new(),
         }
     }
 
@@ -182,6 +186,10 @@ impl MainView {
             alert("Cannot copy".into(), reason.into(), window, cx);
         });
         window.set_window_title(title);
+        self.replaced.retain(|(view, _)| view.upgrade().is_some());
+        if let Some(old) = self.log.take() {
+            self.replaced.push((old.view.downgrade(), old.copy_failed));
+        }
         self.log = Some(Log {
             view,
             line_count,
@@ -191,7 +199,7 @@ impl MainView {
                 indexed: 0,
                 total: 0,
             },
-            _copy_failed: copy_failed,
+            copy_failed,
         });
         cx.notify();
     }

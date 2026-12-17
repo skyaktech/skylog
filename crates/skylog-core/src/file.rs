@@ -257,13 +257,23 @@ impl FileLog {
     /// only as far as needed for the characters in them, and a map of what
     /// was read is enough. With where the next line starts, once known.
     fn read_line(&self, start: u64, columns: Option<&Range<u64>>) -> Option<(Read, Option<u64>)> {
-        let resumed = self
-            .shared
-            .reading
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
-            .filter(|reading| reading.start == start);
+        // Another line leaves it as it is, so that reading on in it does not
+        // start over.
+        let resumed = {
+            let mut stored = self
+                .shared
+                .reading
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if stored
+                .as_ref()
+                .is_some_and(|reading| reading.start == start)
+            {
+                stored.take()
+            } else {
+                None
+            }
+        };
         let mut reading = match resumed {
             Some(reading) => reading,
             None => match self.read_start(start)? {

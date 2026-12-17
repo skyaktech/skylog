@@ -618,12 +618,14 @@ impl LogView {
         cx.notify();
     }
 
-    /// A press of the left button on a line number.
+    /// A press of the left button on a line number. Below the last line
+    /// there is none, and nothing happens.
     fn press_number(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
         let at = event.position;
         let Some(line) = self
-            .unit_at(Unit::Lines, at)
-            .map(|range| TextPosition::whole_line(range.start.line))
+            .under(at)
+            .filter(|&(line, _)| line < self.source.line_count())
+            .map(|(line, _)| TextPosition::whole_line(line))
         else {
             return;
         };
@@ -739,8 +741,12 @@ impl LogView {
         let Some(last) = self.source.line_count().checked_sub(1) else {
             return;
         };
-        let all = TextPosition { line: 0, column: 0 }..TextPosition::whole_line(last).end;
-        self.selecting = Some(Selecting::new(all, Unit::Lines));
+        // From the first line, as if it was pressed, to the last.
+        self.selecting = Some(Selecting {
+            anchor: TextPosition::whole_line(0),
+            head: TextPosition::whole_line(last),
+            unit: Unit::Lines,
+        });
         cx.notify();
     }
 
@@ -755,7 +761,10 @@ impl LogView {
         latest.0 += 1;
         let this_copy = latest.0;
         let is_latest = move |cx: &App| cx.global::<LatestCopy>().0 == this_copy;
-        cx.spawn(async move |view, cx| {
+        // Kept until copying is done, so that a failure is still told when
+        // another log is shown meanwhile.
+        let view = cx.entity();
+        cx.spawn(async move |_, cx| {
             let mut copying = Copying::new(range, COPY_LIMIT);
             let outcome = loop {
                 let started = Instant::now();
@@ -777,9 +786,7 @@ impl LogView {
                 }
                 match outcome {
                     Ok(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
-                    Err(error) => {
-                        let _ = view.update(cx, |_, cx| cx.emit(error));
-                    }
+                    Err(error) => view.update(cx, |_, cx| cx.emit(error)),
                 }
             });
         })
