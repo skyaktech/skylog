@@ -793,11 +793,12 @@ fn ac4_spaces_and_tabs(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn ac4_a_word_is_cut_4096_columns_from_the_pointer(cx: &mut TestAppContext) {
     let mut pane = Pane::owned(vec!["x".repeat(10_000), "end".to_string()], cx);
-    pane.click(pane.at(0, 100.5), 2);
+    // Column 50 is in sight without scrolling.
+    pane.click(pane.at(0, 50.5), 2);
     let ((_, start), (_, end)) = pane.selected().expect("a word near the start");
     assert_eq!(start, 0, "the word starts within the limit");
     assert!(
-        (4_195..=4_198).contains(&end),
+        (4_145..=4_148).contains(&end),
         "near the start the word ends at {end}"
     );
 
