@@ -1,7 +1,7 @@
 ---
 id: M3-2
 title: Filter the log with chips
-status: approved     # draft | approved | implemented
+status: implemented  # draft | approved | implemented
 ui: false            # true = user-facing change, QA step runs
 risk: medium         # low | medium | high (informs who merges, and how carefully)
 source: https://github.com/skyaktech/skylog/issues/3
