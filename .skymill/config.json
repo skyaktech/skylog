@@ -9,9 +9,9 @@
       "efficient": "sonnet"
     },
     "opencode": {
-      "frontier": "opencode/claude-fable-5-2",
-      "advanced": "opencode/claude-opus-5-5",
-      "efficient": "opencode/claude-sonnet-5-5"
+      "frontier": "claude-agent/claude-fable-5-2",
+      "advanced": "claude-agent/opus",
+      "efficient": "claude-agent/sonnet"
     },
     "codex": {
       "frontier": "gpt-6.2-astra",
