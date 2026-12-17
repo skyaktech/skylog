@@ -25,8 +25,20 @@ Without a file, the window offers to open one. `--lines` shows a generated log i
 | Left, Right | Ten columns sideways |
 | Option-Left, Option-Right | One screen sideways |
 | Cmd-Left, Cmd-Right | Left end, end of the longest line on screen |
+| Cmd-A | Select all lines found so far |
+| Cmd-C | Copy the selection as it is in the file, up to 100 MB |
 
 The wheel, the trackpad and the scrollbars work too.
+
+| Mouse | Selects |
+|---|---|
+| Drag over the text | Characters |
+| Double-click, and drag after it | A word, then word by word |
+| Triple-click, and drag after it | A line, then line by line |
+| Click or drag on line numbers | Whole lines |
+| Shift-click | Up to there, from the first press |
+
+Dragging above, below or beside the text scrolls the log, faster the further away the pointer is. Copy and Select All are in the Edit menu, too.
 
 ## Develop
 

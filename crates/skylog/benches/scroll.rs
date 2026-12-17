@@ -67,6 +67,7 @@ fn style() -> LogStyle {
         text: black(),
         line_number: black().opacity(0.5),
         thumb: black().opacity(0.3),
+        selection: black().opacity(0.2),
     }
 }
 

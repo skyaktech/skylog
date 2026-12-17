@@ -4,4 +4,5 @@
 pub mod columns;
 pub mod file;
 pub mod scroll;
+pub mod selection;
 pub mod source;

@@ -24,6 +24,30 @@ pub trait LineSource {
         let line = self.line(index)?;
         Some(columns::part_of_line(&line, columns))
     }
+
+    /// The characters of line `index` that lie at least partly in `columns`,
+    /// as they are in the file, with those without a width that follow them.
+    /// The default takes them from `line`.
+    ///
+    /// Characters without a width at the start of the line are at column 0,
+    /// and are there if `columns` starts at 0 and is not empty. `None` past
+    /// the last line, or if the line can no longer be read.
+    fn characters(&self, index: u64, columns: Range<u64>) -> Option<Vec<Character>> {
+        let line = self.line(index)?;
+        Some(columns::characters_of_line(&line, columns))
+    }
+}
+
+/// A character of a line as it is in the file: a tab is a tab, and bytes
+/// that are not UTF-8 are U+FFFD.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Character {
+    pub char: char,
+    /// The column where it starts. For a character without a width, the
+    /// column after the character it follows.
+    pub column: u64,
+    /// How many columns it takes.
+    pub width: u64,
 }
 
 /// Part of a line as it is drawn: no tabs and no control characters. Each

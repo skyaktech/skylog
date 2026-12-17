@@ -5,7 +5,7 @@ use std::{io, path::PathBuf, rc::Rc};
 
 use gpui_kit::{
     AppContext as _, Context, Entity, FocusHandle, Focusable, IntoElement, PathPromptOptions,
-    Render, SharedString, Task, Window,
+    Render, SharedString, Subscription, Task, Window,
     component::{
         ActiveTheme as _, WindowExt as _, button::Button, label::Label, status_bar::StatusBar,
         v_flex,
@@ -15,6 +15,7 @@ use gpui_kit::{
 };
 use skylog_core::{
     file::{FileLog, Indexing, OpenError, Progress},
+    selection::CopyError,
     source::{LineSource, SyntheticLog},
 };
 
@@ -55,6 +56,8 @@ struct Log {
     indexing: Option<Indexing>,
     /// The progress the log on screen was taken at.
     shown: Progress,
+    /// Shows why copying failed.
+    _copy_failed: Subscription,
 }
 
 impl MainView {
@@ -153,11 +156,8 @@ impl MainView {
                 }
             }
             Err(error) => {
-                let title = SharedString::from(format!("Cannot open {name}"));
-                let reason = SharedString::from(reason(&error));
-                window.open_alert_dialog(cx, move |alert, _, _| {
-                    alert.title(title.clone()).description(reason.clone())
-                });
+                let title = format!("Cannot open {name}");
+                alert(title, reason(&error), window, cx);
             }
         }
     }
@@ -174,6 +174,13 @@ impl MainView {
         let line_count = source.line_count();
         let view = cx.new(|cx| LogView::new(source, style, cx));
         view.focus_handle(cx).focus(window, cx);
+        let copy_failed = cx.subscribe_in(&view, window, |_, _, error: &CopyError, window, cx| {
+            let reason = match error {
+                CopyError::TooLarge => "The selection is larger than 100 MB.",
+                CopyError::Unreadable => "Some of the lines can no longer be read.",
+            };
+            alert("Cannot copy".into(), reason.into(), window, cx);
+        });
         window.set_window_title(title);
         self.log = Some(Log {
             view,
@@ -184,6 +191,7 @@ impl MainView {
                 indexed: 0,
                 total: 0,
             },
+            _copy_failed: copy_failed,
         });
         cx.notify();
     }
@@ -256,6 +264,15 @@ impl Log {
         self.view
             .update(cx, |view, cx| view.set_source(Rc::new(file), cx));
     }
+}
+
+/// Shows a dialog of the app.
+fn alert(title: String, text: String, window: &mut Window, cx: &mut gpui_kit::App) {
+    let title = SharedString::from(title);
+    let text = SharedString::from(text);
+    window.open_alert_dialog(cx, move |alert, _, _| {
+        alert.title(title.clone()).description(text.clone())
+    });
 }
 
 /// Why a file cannot be opened, as a sentence.
