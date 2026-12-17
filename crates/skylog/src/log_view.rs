@@ -284,6 +284,34 @@ impl LogView {
         self.frame.as_deref()
     }
 
+    /// The fonts and colors it is drawn with now.
+    pub fn style(&self) -> &LogStyle {
+        &self.style
+    }
+
+    /// Draws with other fonts and colors from the next frame on.
+    pub fn set_style(&mut self, style: LogStyle, cx: &mut Context<Self>) {
+        self.viewport.line_height = style.line_height.into();
+        self.style = style;
+        self.position = self.viewport.clamp(self.position);
+        cx.notify();
+    }
+
+    /// Selects `line`, counted from 0, as a click on its number does, and
+    /// scrolls its middle to the middle of the rows, or as far as scrolling
+    /// goes. Does nothing past the last line.
+    pub fn go_to_line(&mut self, line: u64, cx: &mut Context<Self>) {
+        if line >= self.source.line_count() {
+            return;
+        }
+        self.selecting = Some(Selecting::new(TextPosition::whole_line(line), Unit::Lines));
+        let viewport = self.viewport;
+        let top = ScrollPosition { line, offset: 0. };
+        let position = viewport.scroll_by(top, (viewport.line_height - viewport.height) / 2.);
+        self.scroll_to(position, cx);
+        cx.notify();
+    }
+
     /// How long the last frame took to lay out and paint, on the CPU.
     pub fn draw_time(&self) -> Duration {
         self.draw_time
