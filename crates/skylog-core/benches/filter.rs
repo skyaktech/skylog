@@ -1,0 +1,172 @@
+//! Filtering the 8 GB log of 64M lines of the bench `file`, in the RAM
+//! cache: scans to their end, the first matches of a scan, combining
+//! results, and reading the matching lines as a log.
+//!
+//! Run with `cargo bench -p skylog-core --bench filter`. The file is what
+//! `generate-log` writes without options, made if it is missing or of
+//! another size.
+
+use std::hint::black_box;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+use std::{fs, io, thread};
+
+use criterion::{Criterion, SamplingMode, criterion_group, criterion_main};
+use skylog_core::file::FileLog;
+use skylog_core::filter::{Case, Filtered, Matches, Pattern, Role, Scan, combine};
+use skylog_core::source::LineSource;
+
+const LINES: u64 = 64_000_000;
+const FILE_BYTES: u64 = 8_000_000_000;
+/// Lines on one screen.
+const SCREEN: u64 = 100;
+/// How many places `jump` goes to before it starts over.
+const PLACES: usize = 4096;
+
+/// The default file of `generate-log`, made if it is missing or wrong.
+fn log_file() -> PathBuf {
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("generate-log-default.log");
+    match fs::metadata(&path) {
+        Ok(metadata) if metadata.len() == FILE_BYTES => return path,
+        Ok(_) => fs::remove_file(&path).expect("remove the log of the wrong size"),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => panic!("cannot read {}: {error}", path.display()),
+    }
+    eprintln!("Writing {} ({FILE_BYTES} bytes)...", path.display());
+    let status = Command::new(env!("CARGO_BIN_EXE_generate-log"))
+        .arg(&path)
+        .status()
+        .expect("run generate-log");
+    assert!(status.success(), "generate-log failed: {status}");
+    path
+}
+
+/// `PLACES` numbers below `below`, spread evenly, the same in every run.
+fn places(below: u64) -> Vec<u64> {
+    // SplitMix64 from a fixed seed.
+    let mut state: u64 = 0x5eed;
+    (0..PLACES)
+        .map(|_| {
+            state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            (z ^ (z >> 31)) % below
+        })
+        .collect()
+}
+
+fn text(text: &str, case: Case) -> Pattern {
+    Pattern::text(text, case).expect("a valid text")
+}
+
+fn regex(pattern: &str) -> Pattern {
+    Pattern::regex(pattern, Case::Sensitive).expect("a valid regex")
+}
+
+fn scan(log: &FileLog, pattern: &Pattern) -> Matches {
+    Scan::file(log, pattern).wait().expect("the scan completes")
+}
+
+/// Reads `SCREEN` lines from `first` on.
+fn read_screen(log: &impl LineSource, first: u64) -> usize {
+    (first..first + SCREEN)
+        .map(|index| log.line(index).expect("line exists").len())
+        .sum()
+}
+
+fn filter(c: &mut Criterion) {
+    let path = log_file();
+    let log = FileLog::open(&path).expect("open the log");
+    assert_eq!(log.line_count(), LINES, "lines in {}", path.display());
+    let mut group = c.benchmark_group("filter");
+
+    // Up to about a second each: a few runs per sample are enough.
+    group.sampling_mode(SamplingMode::Flat);
+    group.sample_size(10);
+    group.measurement_time(Duration::from_secs(20));
+    let middle = log.line(LINES / 2).expect("the middle line");
+    let one_line = text(&middle, Case::Sensitive);
+    assert_eq!(scan(&log, &one_line).len(), 1, "{middle:?} is in one line");
+    let info = text("INFO", Case::Sensitive);
+    let worker = regex(r"worker-0\d.*user=7");
+    for (name, pattern) in [
+        ("scan to the end, a text of one line", &one_line),
+        ("scan to the end, INFO", &info),
+        (
+            "scan to the end, info in any case",
+            &text("info", Case::Insensitive),
+        ),
+        ("scan to the end, worker regex", &worker),
+    ] {
+        group.bench_function(name, |b| b.iter(|| scan(&log, black_box(pattern))));
+    }
+
+    group.sampling_mode(SamplingMode::Auto);
+    group.sample_size(100);
+    group.measurement_time(Duration::from_secs(5));
+    group.bench_function("INFO until 100 matches, then read them", |b| {
+        b.iter(|| {
+            let scan = Scan::file(&log, black_box(&info));
+            let matches = loop {
+                let matches = scan.matches();
+                if matches.len() >= SCREEN {
+                    break matches;
+                }
+                thread::yield_now();
+            };
+            read_screen(&Filtered::new(log.clone(), matches), 0)
+        });
+    });
+
+    let info_matches = scan(&log, &info);
+    let worker_matches = scan(&log, &worker);
+    let took_matches = scan(&log, &regex(r"took 4\d{3}ms"));
+    group.bench_function("combine INFO and worker, without took 4xxx", |b| {
+        b.iter(|| {
+            combine(
+                black_box(&[
+                    (Role::Include, &info_matches),
+                    (Role::Include, &worker_matches),
+                    (Role::Exclude, &took_matches),
+                ]),
+                LINES,
+            )
+        });
+    });
+    group.bench_function("combine without INFO", |b| {
+        b.iter(|| combine(black_box(&[(Role::Exclude, &info_matches)]), LINES));
+    });
+
+    let complete = Scan::file(&log, &info);
+    while !complete.is_finished() {
+        thread::sleep(Duration::from_millis(1));
+    }
+    group.bench_function("snapshot of the complete scan of INFO", |b| {
+        b.iter(|| black_box(&complete).matches());
+    });
+    drop(complete);
+
+    let filtered = Filtered::new(log.clone(), info_matches.clone());
+    let places = places(filtered.line_count() - SCREEN);
+    let mut next = 0;
+    group.bench_function("100 lines of INFO from a random place", |b| {
+        b.iter(|| {
+            let first = places[next % places.len()];
+            next += 1;
+            read_screen(&filtered, black_box(first))
+        });
+    });
+
+    let first = filtered.line_count() / 2;
+    read_screen(&filtered, first);
+    group.bench_function("the same 100 lines of INFO again", |b| {
+        b.iter(|| read_screen(&filtered, black_box(first)));
+    });
+
+    group.finish();
+}
+
+criterion_group!(benches, filter);
+criterion_main!(benches);

@@ -20,6 +20,8 @@ criterion = { version = "0.8", default-features = false, features = ["cargo_benc
 memchr = "2"
 proptest = "1"
 rayon = "1"
+regex = "1"
+roaring = "0.11"
 tempfile = "3"
 unicode-width = "0.2"
 

@@ -21,6 +21,8 @@ bench = false
 [dependencies]
 memchr.workspace = true
 rayon.workspace = true
+regex.workspace = true
+roaring.workspace = true
 unicode-width.workspace = true
 
 [dev-dependencies]
@@ -30,6 +32,10 @@ tempfile.workspace = true
 
 [[bench]]
 name = "file"
+harness = false
+
+[[bench]]
+name = "filter"
 harness = false
 
 [lints]
