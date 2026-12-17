@@ -14,6 +14,7 @@
 //! and fail after `GUARD`: a guard against a hang, not a speed limit.
 
 use std::{
+    cell::Cell,
     fmt::Write as _,
     fs::{self, OpenOptions},
     ops::Range,
@@ -42,7 +43,7 @@ use skylog::{
 use skylog_core::{
     file::FileLog,
     scroll::{ColumnPosition, ScrollPosition},
-    selection::TextPosition,
+    selection::{CopyError, TextPosition},
     source::{LineSource, SyntheticLog},
 };
 
@@ -851,6 +852,23 @@ fn ac5_a_click_on_a_line_number_selects_the_whole_line(cx: &mut TestAppContext) 
     assert_eq!(pane.copy(), "alpha beta");
 }
 
+#[gpui_kit::test]
+fn ac5_a_click_on_the_line_numbers_below_the_last_line_changes_nothing(cx: &mut TestAppContext) {
+    let mut pane = Pane::lines(&["alpha beta", "second line", "x"], cx);
+    // In the column of the line numbers, in the row of line 7, which the log
+    // does not have.
+    let below = point(pane.on_number(2).x, pane.in_pane(7.5 * LINE, 0.0).y);
+
+    pane.click(below, 1);
+    assert_eq!(pane.selection(), None, "without a selection");
+
+    pane.drag(pane.at(1, 1.4), pane.at(1, 5.4));
+    pane.assert_selected(Some(((1, 1), (1, 5))), "after the drag");
+    pane.click(below, 1);
+    pane.assert_selected(Some(((1, 1), (1, 5))), "with a selection");
+    assert_eq!(pane.copy(), "econ");
+}
+
 // AC-6
 
 #[gpui_kit::test]
@@ -988,6 +1006,20 @@ fn ac7_a_shift_click_after_scrolling_far_away(cx: &mut TestAppContext) {
         Some(((2, 4), (900_003, 7))),
         "from the last click, far below",
     );
+}
+
+#[gpui_kit::test]
+fn ac7_ac8_a_shift_click_after_cmd_a_moves_the_end(cx: &mut TestAppContext) {
+    // More lines than fit, so that all of them differ from those on screen.
+    let lines = numbered_lines(30);
+    let mut pane = Pane::owned(lines.clone(), cx);
+    pane.press("cmd-a");
+    pane.assert_selected(pane.whole(0, 29), "after Cmd-A");
+    pane.shift_click(pane.at(3, 2.4));
+    pane.assert_selected(pane.whole(0, 3), "after the shift-click");
+    pane.shift_click(pane.at(1, 4.4));
+    pane.assert_selected(pane.whole(0, 1), "after another shift-click");
+    assert_eq!(pane.copy(), joined(&lines[..=1]));
 }
 
 // AC-8
@@ -1829,6 +1861,56 @@ async fn ac16_lines_that_can_no_longer_be_read_are_not_copied(cx: &mut TestAppCo
     let (title, text) = ui.wait_for_alert().await;
     assert_eq!(title, "Cannot copy");
     assert_eq!(text, "Some of the lines can no longer be read.");
+    ui.idle(30).await;
+    assert_eq!(ui.clipboard().as_deref(), Some(SENTINEL));
+}
+
+#[gpui_kit::test]
+async fn ac15_ac17_a_copy_that_fails_after_another_file_was_opened(cx: &mut TestAppContext) {
+    let dir = temp_dir();
+    let second = write_file(&dir, "second.log", &numbered("second", 10));
+    // More than 100 MB: copying takes many slices before it fails.
+    let mut ui = Ui::start(generated(2_000_000), cx).await;
+    ui.wait_for_status("2,000,000 lines").await;
+
+    // Whether copying failed while the generated log was still on screen,
+    // once it has failed. Neither of these keeps that log alive.
+    let first = ui.log().expect("a log is open");
+    let first_id = first.entity_id();
+    let first_alive = first.downgrade();
+    let failed_on_screen = Rc::new(Cell::new(None));
+    let _watch = cx.update(|cx| {
+        let main = ui.main.clone();
+        let failed_on_screen = failed_on_screen.clone();
+        cx.subscribe(&first, move |_, _: &CopyError, cx| {
+            let shown = main.read(cx).log_view().map(Entity::entity_id);
+            failed_on_screen.set(Some(shown == Some(first_id)));
+        })
+    });
+    drop(first);
+
+    ui.set_clipboard(SENTINEL);
+    ui.press("cmd-a");
+    ui.press("cmd-c");
+    // Nothing has run since Cmd-C: copying has only just started.
+    ui.choose(Some(&second));
+    ui.wait_until_indexed("10 lines", &second).await;
+    // The generated log is kept only for as long as it is being copied.
+    ui.wait(move |_, _| first_alive.upgrade().is_none()).await;
+
+    assert_ne!(
+        failed_on_screen.get(),
+        Some(true),
+        "copying failed before the other file was opened, so this proves nothing"
+    );
+    assert_eq!(
+        ui.alert(),
+        Some((
+            "Cannot copy".to_string(),
+            "The selection is larger than 100 MB.".to_string()
+        )),
+        "the dialog after copying failed"
+    );
     ui.idle(30).await;
     assert_eq!(ui.clipboard().as_deref(), Some(SENTINEL));
 }
