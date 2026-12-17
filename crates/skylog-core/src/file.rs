@@ -633,6 +633,43 @@ impl LineSource for FileLog {
     }
 }
 
+/// A clone is the same snapshot, and shares the file, the index and the
+/// cache.
+impl Clone for FileLog {
+    fn clone(&self) -> Self {
+        Self {
+            shared: Arc::clone(&self.shared),
+            line_count: self.line_count,
+            end: self.end,
+        }
+    }
+}
+
+/// What a scan of the file needs, past the block cache.
+impl FileLog {
+    pub(crate) fn chunk_size(&self) -> u64 {
+        self.shared.chunk_size
+    }
+
+    /// Where the bytes of this log end.
+    pub(crate) fn end(&self) -> u64 {
+        self.end
+    }
+
+    /// The last line at or before `line` whose start is known, and that
+    /// start.
+    pub(crate) fn known_start_before(&self, line: u64) -> (u64, u64) {
+        let checkpoint = self.shared.read_index().checkpoint_before(line);
+        (checkpoint.line, checkpoint.offset)
+    }
+
+    /// Reads at `offset` until `buf` is full or the file ends. Returns how
+    /// many bytes were read.
+    pub(crate) fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<usize> {
+        sys::read_at(&self.shared.file, buf, offset)
+    }
+}
+
 impl fmt::Debug for FileLog {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("FileLog")

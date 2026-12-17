@@ -1,0 +1,42 @@
+//! The matching lines of a log, as a log.
+
+use std::ops::Range;
+
+use super::Matches;
+use crate::source::{Character, LinePart, LineSource};
+
+/// The matching lines of a log, as a log: its line `n` is line
+/// `matches.nth(n)` of the log behind it.
+#[derive(Clone, Debug)]
+pub struct Filtered<S> {
+    source: S,
+    matches: Matches,
+}
+
+impl<S: LineSource> Filtered<S> {
+    pub fn new(source: S, matches: Matches) -> Self {
+        Self { source, matches }
+    }
+
+    pub fn matches(&self) -> &Matches {
+        &self.matches
+    }
+}
+
+impl<S: LineSource> LineSource for Filtered<S> {
+    fn line_count(&self) -> u64 {
+        self.matches.len()
+    }
+
+    fn line(&self, index: u64) -> Option<String> {
+        self.source.line(self.matches.nth(index)?)
+    }
+
+    fn part(&self, index: u64, columns: Range<u64>) -> Option<LinePart> {
+        self.source.part(self.matches.nth(index)?, columns)
+    }
+
+    fn characters(&self, index: u64, columns: Range<u64>) -> Option<Vec<Character>> {
+        self.source.characters(self.matches.nth(index)?, columns)
+    }
+}

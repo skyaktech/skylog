@@ -84,6 +84,23 @@ The scrolls down a billion lines got up to 10 % slower with M2-2, by these media
 | 2560x1440 | 3.5 px | 0.42 ms | 0.45 ms |
 | 2560x1440 | Full page | 0.87 ms | 0.87 ms |
 
+Filtering (M3-1, `cargo bench -p skylog-core --bench filter`, M4 Max, 16 threads, release build). The 8 GB file of 64M lines, in the RAM cache. Median, line numbers and the bitmap included:
+
+| Operation | Time | Limit |
+|---|---|---|
+| New scan to its end, a text that one line has | 0.12 s | 1 s |
+| The same, `INFO`, 24M matching lines | 0.52 s | 1 s |
+| The same, `info` in any case | 0.58 s | 1 s |
+| The same, regex `worker-0\d.*user=7` | 0.24 s | 1 s |
+| New scan of `INFO` until a snapshot has 100 matches, then those 100 lines through `Filtered` | 6.3 ms | 100 ms |
+| `combine`: `INFO` and the regex as includes, `took 4\d{3}ms` as exclude | 1.3 ms | 50 ms |
+| `combine`: `INFO` as the only exclude | 0.41 ms | 50 ms |
+| A snapshot of the complete scan of `INFO` | 7 ns | |
+| 100 lines of `INFO` from a random place of `Filtered` | 0.31 ms | |
+| The same 100 lines again | 0.12 ms | |
+
+The 24M matches of `INFO` take about 8 MB as a `roaring` bitmap. The bench process took at most 149 MB while it scanned for `INFO` (`/usr/bin/time -l`), the index of the log included. The benches of `file` stayed within 5 % of the baseline `before-m3-1`.
+
 ## Targets (8 GB file, M4 Max, cached)
 
 - First screen: < 100 ms, before indexing ends
@@ -102,7 +119,7 @@ Two crates: `skylog-core` (no UI, fully testable) and `skylog` (app).
 - **Reading**: `pread` in 4 MiB chunks. Not `mmap`: a log truncated while mapped crashes the app (SIGBUS), and it is no faster.
 - **Line index**: parallel newline scan. Stores one line number and offset per 128 lines: ~8 MB for 64M lines, versus 512 MB for one offset per line. Accepted: the whole app may take 200 MB. Published progressively.
 - **Filter**: each chip scans once and caches its matching lines as a compressed bitmap (`roaring`). Result = any include matches, minus all excludes. No includes = all lines. Toggling only recombines bitmaps.
-- **Regex**: `grep-regex` (ripgrep's matcher), which stops `\s` or `[^x]` from matching across lines when scanning whole chunks. No lookaround or backreferences.
+- **Matching**: line by line with `regex::bytes`, a matcher of its own per job, on the bytes of the line without its line ending. Exact where `grep-regex` over whole chunks is not (`\A`, `\z`, `\r`, `$` before `\r\n`), and as fast. Each chunk of 4 MiB is a job on the pool and holds the lines that start in it; matches are merged in file order, so they grow from the start. No lookaround or backreferences.
 - **Find**: separate from filter. Searches forward/back from the cursor, stops at first hit.
 - **Follow**: file events + polling fallback. Append: index and filter only the new bytes, redo the last partial line. Shrunk or replaced file: reload.
 - **Threads**: work on a `rayon` pool, every job cancellable. UI receives immutable snapshots, at most one per frame.
@@ -141,12 +158,13 @@ Riskiest first. Each ends in something runnable. From M1 on, built with skymill,
 
 - UTF-8 only, invalid bytes shown as replacement characters. UTF-16 gets a clear error.
 - No lookaround in regex.
+- A filter looks at the first 4 MiB of a line.
 
 ## Risks
 
 - **gpui is pre-1.0**: pin exact versions, commit `Cargo.lock`, upgrade deliberately.
 - **gpui-kit is days old at 1.0**: LogView uses only plain gpui, so the kit stays replaceable.
-- **Common-word filters**: mapping millions of hits to line numbers is unmeasured. Benchmark in M3.
+- **Common-word filters**: measured in M3-1 with line numbers: 24M hits of `INFO` in 0.52 s, within the 1 s target.
 
 ## Open
 
