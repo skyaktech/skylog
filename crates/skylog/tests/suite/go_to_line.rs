@@ -709,7 +709,7 @@ fn field(window: &Window) -> Option<(String, String)> {
     window
         .find_all_by_role(Role::TextInput)
         .into_iter()
-        .next()
+        .find(|field| field.label() == Some(FIELD))
         .map(|field| {
             (
                 field.label().unwrap_or_default().to_string(),
