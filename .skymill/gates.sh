@@ -2,11 +2,14 @@
 # skymill gates: the single answer to "does this change pass?"
 #
 # Usage: .skymill/gates.sh [all|build|lint|types|test|e2e]
+#        .skymill/gates.sh focus <test file>...
+#        .skymill/gates.sh retry <stage>
 # Exit 0 = pass. Anything else = fail. No model overrides this result.
 #
 # Fill in each stage with the command your project already uses (ideally the
 # same ones CI runs). Leave a stage as ":" to skip it. Order is cheapest first;
-# "all" stops at the first failing stage.
+# "all" stops at the first failing stage. Keep "all" to these five stages in
+# this order: a skymill run relies on it.
 #
 # Each stage runs in its own subshell from the repository root, so a "cd" in
 # one stage does not leak into the next. A stage stops at its first failing
@@ -26,13 +29,26 @@ stage_types() { cargo clippy --workspace --locked -- -D warnings; }
 stage_test()  { cargo test --workspace --locked; }
 stage_e2e()   { :; }
 
+# The spec's own tests, given as file paths, so a run can check them without
+# the whole e2e stage. Only tests that stage_test does not run belong here:
+# usually the end-to-end ones. Ignore files of any other kind, and pass when
+# none is left, for example: npx playwright test --pass-with-no-tests "$@"
+# Leave it as ":" when stage_test already runs every test.
+stage_focus() { :; }
+
+# A second chance for a test stage that just failed ("$1": test or e2e).
+# Running the whole stage again is always right. When that takes long, run only
+# the tests that failed, plus everything the failure kept from running.
+stage_retry() { "stage_$1"; }
+
 # Keep the calls to run_stage plain statements. Called from "if", "&&" or
 # "||", bash would ignore "set -e" inside the stage, and a failing command in
 # the middle of a stage would pass.
 run_stage() {
   local name="$1" rc
+  shift
   echo "=== skymill gate: ${name} ==="
-  ( set -e; "stage_${name}" )
+  ( set -e; "stage_${name}" "$@" )
   rc=$?
   echo "=== ${name} exit=${rc} ==="
   return "$rc"
@@ -50,8 +66,21 @@ case "${1:-all}" in
     run_stage "$1"
     exit $?
     ;;
+  focus)
+    shift
+    run_stage focus "$@"
+    exit $?
+    ;;
+  retry)
+    case "${2:-}" in
+      test|e2e) ;;
+      *) echo "usage: $0 retry test|e2e" >&2; exit 64 ;;
+    esac
+    run_stage retry "$2"
+    exit $?
+    ;;
   *)
-    echo "usage: $0 [all|build|lint|types|test|e2e]" >&2
+    echo "usage: $0 [all|build|lint|types|test|e2e] | focus <test file>... | retry test|e2e" >&2
     exit 64
     ;;
 esac
