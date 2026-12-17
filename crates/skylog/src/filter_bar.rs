@@ -1,0 +1,545 @@
+//! The bar above the log: a field for a text or a regular expression, and the
+//! chips made from it. Each chip includes or excludes lines, and can be
+//! switched off and on, changed and removed. Which lines pass is up to
+//! `MainView`, which tells each chip what to show as its number.
+
+use std::collections::HashMap;
+
+use gpui_kit::{
+    App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
+    IntoElement, Render, SharedString, Subscription, TestSupportExt as _, Window,
+    base::Toggle as BaseToggle,
+    component::{
+        ActiveTheme as _, IconName, Sizable as _,
+        button::{Button, ButtonVariants as _, Toggle, ToggleVariants as _},
+        h_flex,
+        input::{Escape, Input, InputEvent, InputState},
+        label::Label,
+        v_flex,
+    },
+    div, hsla,
+    prelude::*,
+    px, relative,
+};
+use skylog_core::filter::{Case, Pattern, PatternError, Role};
+
+/// The element ids.
+pub const BAR: &str = "filter-bar";
+pub const FIELD: &str = "filter-field";
+pub const REGEX: &str = "filter-regex";
+pub const MATCH_CASE: &str = "filter-match-case";
+pub const INCLUDE: &str = "filter-include";
+pub const EXCLUDE: &str = "filter-exclude";
+/// Chip `n`, counted from 0 in the order on screen, is `(CHIP, n)`.
+pub const CHIP: &str = "filter-chip";
+/// Within a chip: what a click switches, with the accessible label and
+/// `checked`, the number, and the button that removes the chip.
+pub const SWITCH: &str = "switch";
+pub const COUNT: &str = "count";
+pub const REMOVE: &str = "remove";
+
+/// The label of the field.
+const FIELD_LABEL: &str = "Filter";
+/// The chips area is at most this part of the window high.
+const MAX_HEIGHT: f32 = 0.4;
+const CHIP_MAX_WIDTH: f32 = 280.;
+
+/// The colors of chips, as hues. Eight that are told apart easily.
+const HUES: [f32; 8] = [210., 30., 130., 0., 270., 180., 320., 55.];
+
+/// What the bar tells `MainView`.
+pub enum BarEvent {
+    /// Chips were added, switched, changed or removed.
+    Changed,
+    /// The field gave up the keys: they go to the log.
+    Done,
+}
+
+/// A chip: what it looks for, and whether it is on.
+#[derive(Clone, Debug)]
+pub struct Chip {
+    /// New whenever what it looks for changes, so that a changed chip is
+    /// scanned anew.
+    pub version: u64,
+    pub text: String,
+    pub role: Role,
+    pub regex: bool,
+    pub case: bool,
+    pub on: bool,
+    /// An index into the colors.
+    color: usize,
+    pub pattern: Pattern,
+}
+
+impl Chip {
+    fn is_same(&self, text: &str, role: Role, regex: bool, case: bool) -> bool {
+        self.text == text && self.role == role && self.regex == regex && self.case == case
+    }
+
+    /// The accessible label: `Exclude regex a.b, match case`.
+    fn label(&self) -> String {
+        let kind = match self.role {
+            Role::Include => "Include",
+            Role::Exclude => "Exclude",
+        };
+        let regex = if self.regex { " regex" } else { "" };
+        let case = if self.case { ", match case" } else { "" };
+        format!("{kind}{regex} {}{case}", self.text)
+    }
+}
+
+/// A chip being changed, with the toggles of before the change.
+struct Editing {
+    version: u64,
+    toggles: (bool, bool),
+}
+
+pub struct FilterBar {
+    input: Entity<InputState>,
+    regex: bool,
+    case: bool,
+    /// Why the text in the field makes no chip.
+    message: Option<SharedString>,
+    chips: Vec<Chip>,
+    editing: Option<Editing>,
+    next_version: u64,
+    /// What each chip shows as its number, by version.
+    counts: HashMap<u64, SharedString>,
+    _subscriptions: [Subscription; 1],
+}
+
+impl EventEmitter<BarEvent> for FilterBar {}
+
+impl FilterBar {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let input = cx.new(|cx| InputState::new(window, cx));
+        let subscription =
+            cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
+                InputEvent::Change => {
+                    if this.message.take().is_some() {
+                        cx.notify();
+                    }
+                }
+                InputEvent::PressEnter { shift, .. } => {
+                    let role = if *shift { Role::Exclude } else { Role::Include };
+                    this.submit(role, window, cx);
+                }
+                InputEvent::Focus | InputEvent::Blur => {}
+            });
+        Self {
+            input,
+            regex: false,
+            case: false,
+            message: None,
+            chips: Vec::new(),
+            editing: None,
+            next_version: 0,
+            counts: HashMap::new(),
+            _subscriptions: [subscription],
+        }
+    }
+
+    pub fn chips(&self) -> &[Chip] {
+        &self.chips
+    }
+
+    /// The color of chip `n`.
+    pub fn chip_color(&self, n: usize) -> Option<Hsla> {
+        self.chips.get(n).map(|chip| color(chip.color))
+    }
+
+    /// What each chip shows as its number, by version. Shown from the next
+    /// frame on.
+    pub fn set_counts(&mut self, counts: HashMap<u64, SharedString>) {
+        self.counts = counts;
+    }
+
+    /// Gives the keys to the field.
+    pub fn focus_field(&self, window: &mut Window, cx: &mut App) {
+        self.input.update(cx, |input, cx| input.focus(window, cx));
+    }
+
+    fn version(&mut self) -> u64 {
+        self.next_version += 1;
+        self.next_version
+    }
+
+    /// Makes a chip of the text in the field, or changes the chip being
+    /// changed.
+    fn submit(&mut self, role: Role, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.input.read(cx).value().to_string();
+        if text.is_empty() {
+            return;
+        }
+        let case = if self.case {
+            Case::Sensitive
+        } else {
+            Case::Insensitive
+        };
+        let pattern = if self.regex {
+            Pattern::regex(&text, case)
+        } else {
+            Pattern::text(&text, case)
+        };
+        let pattern = match pattern {
+            Ok(pattern) => pattern,
+            Err(error) => {
+                let reason = match error {
+                    PatternError::Invalid(reason) => reason,
+                    PatternError::Empty => error.to_string(),
+                };
+                self.message = Some(format!("Invalid regex: {reason}").into());
+                cx.notify();
+                return;
+            }
+        };
+        let (regex, case) = (self.regex, self.case);
+        let editing = self.editing.as_ref().and_then(|editing| {
+            self.chips
+                .iter()
+                .position(|chip| chip.version == editing.version)
+        });
+        let equal = self
+            .chips
+            .iter()
+            .enumerate()
+            .find(|(index, chip)| Some(*index) != editing && chip.is_same(&text, role, regex, case))
+            .map(|(index, _)| index);
+        match (editing, equal) {
+            (Some(edited), Some(other)) => {
+                self.chips[other].on = true;
+                self.chips.remove(edited);
+            }
+            (Some(edited), None) => {
+                let version = self.version();
+                let chip = &mut self.chips[edited];
+                *chip = Chip {
+                    version,
+                    text,
+                    role,
+                    regex,
+                    case,
+                    on: true,
+                    color: chip.color,
+                    pattern,
+                };
+            }
+            (None, Some(other)) => self.chips[other].on = true,
+            (None, None) => {
+                let version = self.version();
+                let color = self.free_color();
+                self.chips.push(Chip {
+                    version,
+                    text,
+                    role,
+                    regex,
+                    case,
+                    on: true,
+                    color,
+                    pattern,
+                });
+            }
+        }
+        self.end_editing();
+        self.clear_field(window, cx);
+        self.focus_field(window, cx);
+        cx.emit(BarEvent::Changed);
+        cx.notify();
+    }
+
+    /// The color that the fewest chips have, the first of them.
+    fn free_color(&self) -> usize {
+        let mut used = [0usize; HUES.len()];
+        for chip in &self.chips {
+            used[chip.color] += 1;
+        }
+        let fewest = used.iter().copied().min().unwrap_or(0);
+        used.iter().position(|&count| count == fewest).unwrap_or(0)
+    }
+
+    /// Ends a change, and puts the toggles back as they were before it.
+    fn end_editing(&mut self) {
+        if let Some(editing) = self.editing.take() {
+            (self.regex, self.case) = editing.toggles;
+        }
+    }
+
+    fn clear_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.message = None;
+        self.input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+    }
+
+    /// Escape in the field.
+    fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_editing();
+        self.clear_field(window, cx);
+        cx.emit(BarEvent::Done);
+        cx.notify();
+    }
+
+    fn set_toggles(&mut self, regex: bool, case: bool, cx: &mut Context<Self>) {
+        self.regex = regex;
+        self.case = case;
+        self.message = None;
+        cx.notify();
+    }
+
+    /// A click on chip `version`: a first one switches it, a second one
+    /// switches it back and starts to change it.
+    fn click_chip(
+        &mut self,
+        version: u64,
+        event: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.chips.iter().position(|chip| chip.version == version) else {
+            return;
+        };
+        let chip = &mut self.chips[index];
+        chip.on = !chip.on;
+        if event.click_count() == 2 {
+            let (text, regex, case) = (chip.text.clone(), chip.regex, chip.case);
+            let toggles = match self.editing.take() {
+                Some(editing) => editing.toggles,
+                None => (self.regex, self.case),
+            };
+            self.editing = Some(Editing { version, toggles });
+            self.regex = regex;
+            self.case = case;
+            self.message = None;
+            self.input
+                .update(cx, |input, cx| input.set_value(text, window, cx));
+            self.focus_field(window, cx);
+        }
+        cx.emit(BarEvent::Changed);
+        cx.notify();
+    }
+
+    fn remove_chip(&mut self, version: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.chips.iter().position(|chip| chip.version == version) else {
+            return;
+        };
+        self.chips.remove(index);
+        if self
+            .editing
+            .as_ref()
+            .is_some_and(|editing| editing.version == version)
+        {
+            self.end_editing();
+            self.clear_field(window, cx);
+        }
+        cx.emit(BarEvent::Changed);
+        cx.notify();
+    }
+
+    /// A paste with line breaks at its end leaves them out.
+    fn paste(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let trimmed = text.trim_end_matches(['\r', '\n']);
+        if trimmed.len() == text.len() {
+            return false;
+        }
+        let trimmed = trimmed.replace("\r\n", " ").replace(['\r', '\n'], " ");
+        self.input
+            .update(cx, |input, cx| input.replace(trimmed, window, cx));
+        true
+    }
+
+    fn render_chip(&self, n: usize, chip: &Chip, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let (fg, muted, bg, border, mono) = (
+            theme.foreground,
+            theme.muted_foreground,
+            theme.background,
+            theme.border,
+            theme.mono_font_family.clone(),
+        );
+        let color = color(chip.color);
+        let version = chip.version;
+        let count = self.counts.get(&version).cloned().unwrap_or_default();
+        let editing = self
+            .editing
+            .as_ref()
+            .is_some_and(|editing| editing.version == version);
+        let sign = match chip.role {
+            Role::Include => "+",
+            Role::Exclude => "−",
+        };
+        let (background, foreground) = if chip.on {
+            (color.opacity(0.2), fg)
+        } else {
+            (bg, muted)
+        };
+        let strike = chip.role == Role::Exclude;
+        let switch = BaseToggle::new(SWITCH)
+            .pressed(chip.on)
+            .accessibility_label(chip.label())
+            .on_change({
+                let this = cx.weak_entity();
+                move |_, event, window, cx| {
+                    let _ = this.update(cx, |this, cx| this.click_chip(version, event, window, cx));
+                }
+            })
+            .flex()
+            .items_center()
+            .gap_1()
+            .min_w_0()
+            .pl_2()
+            .py_0p5()
+            .text_color(foreground)
+            .child(Label::new(sign).text_color(color))
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .when(strike, |text| text.line_through())
+                    .when(chip.regex, |text| text.font_family(mono))
+                    .when(chip.case, |text| text.underline())
+                    .child(chip.text.clone()),
+            )
+            .child(
+                div()
+                    .id(COUNT)
+                    .flex_shrink_0()
+                    .text_color(muted)
+                    .child(Label::new(count)),
+            );
+        let remove = Button::new(REMOVE)
+            .ghost()
+            .xsmall()
+            .icon(IconName::Close)
+            .accessibility_label(format!("Remove {}", chip.label()))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.remove_chip(version, window, cx);
+            }));
+        h_flex()
+            .id((CHIP, n))
+            .test_support()
+            // A click keeps the keys where they are.
+            .capture_any_mouse_down(|_, window, _| window.prevent_default())
+            .max_w(px(CHIP_MAX_WIDTH))
+            .min_w_0()
+            .rounded_md()
+            .border_1()
+            .when(editing, |chip| chip.border_2().border_dashed())
+            .border_color(if chip.on { color } else { border })
+            .bg(background)
+            .text_sm()
+            .child(switch)
+            .child(remove)
+    }
+}
+
+/// The color of the `index`-th hue.
+fn color(index: usize) -> Hsla {
+    hsla(HUES[index % HUES.len()] / 360., 0.65, 0.5, 1.)
+}
+
+/// The field.
+impl Focusable for FilterBar {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.input.focus_handle(cx)
+    }
+}
+
+impl Render for FilterBar {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (danger, border, background) = {
+            let theme = cx.theme();
+            (theme.danger, theme.border, theme.background)
+        };
+        let this = cx.weak_entity();
+        let field = Input::new(&self.input)
+            .id(FIELD)
+            .aria_label(FIELD_LABEL)
+            .small()
+            .on_paste(move |clipboard, window, cx| {
+                let Some(text) = clipboard.text() else {
+                    return false;
+                };
+                this.upgrade()
+                    .is_some_and(|bar| bar.update(cx, |bar, cx| bar.paste(&text, window, cx)))
+            });
+        let regex = Toggle::new(REGEX)
+            .outline()
+            .small()
+            .label("Regex")
+            .checked(self.regex)
+            .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                this.set_toggles(*checked, this.case, cx);
+            }));
+        let case = Toggle::new(MATCH_CASE)
+            .outline()
+            .small()
+            .label("Match case")
+            .checked(self.case)
+            .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                this.set_toggles(this.regex, *checked, cx);
+            }));
+        let include = Button::new(INCLUDE)
+            .small()
+            .label("Include")
+            .on_click(cx.listener(|this, _, window, cx| this.submit(Role::Include, window, cx)));
+        let exclude = Button::new(EXCLUDE)
+            .small()
+            .label("Exclude")
+            .on_click(cx.listener(|this, _, window, cx| this.submit(Role::Exclude, window, cx)));
+        let chips: Vec<_> = self
+            .chips
+            .iter()
+            .enumerate()
+            .map(|(n, chip)| self.render_chip(n, chip, cx).into_any_element())
+            .collect();
+        v_flex()
+            .id(BAR)
+            .test_support()
+            .flex_shrink_0()
+            .max_h(relative(MAX_HEIGHT))
+            .overflow_hidden()
+            .gap_1()
+            .p_1()
+            .border_b_1()
+            .border_color(border)
+            .bg(background)
+            .on_action(cx.listener(|this, _: &Escape, window, cx| this.escape(window, cx)))
+            .child(
+                h_flex()
+                    .flex_shrink_0()
+                    .gap_1()
+                    .child(div().flex_1().min_w_0().child(field))
+                    .child(
+                        h_flex()
+                            .id("filter-controls")
+                            // A click keeps the keys where they are.
+                            .capture_any_mouse_down(|_, window, _| window.prevent_default())
+                            .gap_1()
+                            .child(regex)
+                            .child(case)
+                            .child(include)
+                            .child(exclude),
+                    ),
+            )
+            .when_some(self.message.clone(), |bar, message| {
+                bar.child(
+                    div()
+                        .flex_shrink_0()
+                        .px_1()
+                        .text_sm()
+                        .child(Label::new(message).text_color(danger)),
+                )
+            })
+            .when(!chips.is_empty(), |bar| {
+                bar.child(
+                    div()
+                        .id("filter-chips")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .child(h_flex().flex_wrap().gap_1().children(chips)),
+                )
+            })
+    }
+}

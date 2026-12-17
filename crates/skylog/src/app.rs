@@ -16,7 +16,7 @@ use crate::{
     main_view::MainView,
 };
 
-actions!(skylog, [Open, Quit, GoToLine]);
+actions!(skylog, [Open, Quit, GoToLine, AddFilter]);
 
 const BENCH_GRACE: Duration = Duration::from_secs(3);
 
@@ -47,6 +47,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-o", Open, None),
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-l", GoToLine, None),
+        KeyBinding::new("cmd-alt-f", AddFilter, None),
     ]);
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.set_menus([
@@ -56,6 +57,7 @@ pub fn init(cx: &mut App) {
             MenuItem::action("Copy", log_view::Copy),
             MenuItem::action("Select All", log_view::SelectAll),
         ]),
+        Menu::new("Filter").items([MenuItem::action("Add Filter", AddFilter)]),
         Menu::new("Go").items([MenuItem::action("Go to Line…", GoToLine)]),
     ]);
     cx.on_window_closed(|cx, _| {

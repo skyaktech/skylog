@@ -50,6 +50,18 @@ pub fn past_the_end(lines: u64, indexing: bool) -> String {
     }
 }
 
+/// Why `line`, counted from 1, is not shown: the filters looked at it and
+/// left it out.
+pub fn hidden(line: u64) -> String {
+    format!("Line {} is hidden by the filters.", status::grouped(line))
+}
+
+/// Why `line`, counted from 1, is not shown: not every filter has looked at
+/// it yet.
+pub fn not_filtered(line: u64) -> String {
+    format!("Line {} is not filtered yet.", status::grouped(line))
+}
+
 /// What the dialog shows between its title and its buttons: the field, and
 /// why the line cannot be gone to.
 pub struct Form {

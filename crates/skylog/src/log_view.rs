@@ -126,6 +126,9 @@ pub struct LogView {
     selection_drag: Option<SelectionDrag>,
     /// While the log scrolls by itself: when it last did.
     auto_scroll: Option<Instant>,
+    /// How often it was scrolled or its selection changed, other than by
+    /// [`LogView::show_at`] or by fitting the position to a new size.
+    moves: u64,
 }
 
 /// A selection as it is made: from what the first press selected to what
@@ -261,7 +264,43 @@ impl LogView {
             selecting: None,
             selection_drag: None,
             auto_scroll: None,
+            moves: 0,
         }
+    }
+
+    /// The lines it shows.
+    pub fn source(&self) -> &Rc<dyn LineSource> {
+        &self.source
+    }
+
+    /// How often it was scrolled or its selection changed, other than by
+    /// [`LogView::show_at`], by [`LogView::set_source`] or by fitting the
+    /// position to a new size.
+    pub fn moves(&self) -> u64 {
+        self.moves
+    }
+
+    /// Shows other lines at `position`, or the nearest one in range, with
+    /// `selection` selected. Counts as no move.
+    pub fn show_at(
+        &mut self,
+        source: Rc<dyn LineSource>,
+        position: ScrollPosition,
+        selection: Option<Range<TextPosition>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.viewport.line_count = source.line_count();
+        self.source = source;
+        self.position = self.viewport.clamp(position);
+        self.selecting = selection.map(|range| {
+            let unit = if range.start.column == 0 && range.end.column == u64::MAX {
+                Unit::Lines
+            } else {
+                Unit::Characters
+            };
+            Selecting::new(range, unit)
+        });
+        cx.notify();
     }
 
     /// From the earlier to the later place. `None` if nothing is selected. For
@@ -305,6 +344,7 @@ impl LogView {
             return;
         }
         self.selecting = Some(Selecting::new(TextPosition::whole_line(line), Unit::Lines));
+        self.moves += 1;
         let viewport = self.viewport;
         let top = ScrollPosition { line, offset: 0. };
         let position = viewport.scroll_by(top, (viewport.line_height - viewport.height) / 2.);
@@ -330,6 +370,7 @@ impl LogView {
         let position = self.viewport.clamp(position);
         if position != self.position {
             self.position = position;
+            self.moves += 1;
             cx.notify();
         }
     }
@@ -639,6 +680,7 @@ impl LogView {
             };
             self.selecting = Some(Selecting::new(range, unit));
         }
+        self.moves += 1;
         self.selection_drag = Some(SelectionDrag {
             pointer: at,
             on_text: true,
@@ -666,6 +708,7 @@ impl LogView {
             }
             _ => self.selecting = Some(Selecting::new(line, Unit::Lines)),
         }
+        self.moves += 1;
         self.selection_drag = Some(SelectionDrag {
             pointer: at,
             on_text: false,
@@ -697,6 +740,7 @@ impl LogView {
             && selecting.head != head
         {
             selecting.head = head;
+            self.moves += 1;
             cx.notify();
         }
     }
@@ -775,6 +819,7 @@ impl LogView {
             head: TextPosition::whole_line(last),
             unit: Unit::Lines,
         });
+        self.moves += 1;
         cx.notify();
     }
 
@@ -848,8 +893,9 @@ impl LogView {
             text_system.shape_line(SharedString::from(text), style.font_size, &[run], None)
         };
 
-        // As wide as the last line number, so that text does not shift sideways.
-        let last_number = self.viewport.line_count.max(1).to_string();
+        // As wide as the last line number of the whole log, so that text does
+        // not shift sideways.
+        let last_number = self.source.number_count().max(1).to_string();
         let gutter_width = shape(last_number, style.line_number).width();
         let column_width = shape("0".to_string(), style.text).width();
 
@@ -906,7 +952,10 @@ impl LogView {
                 let row = Row {
                     line,
                     top,
-                    number: shape((line + 1).to_string(), style.line_number),
+                    number: shape(
+                        self.source.number(line).saturating_add(1).to_string(),
+                        style.line_number,
+                    ),
                     text,
                     selected,
                 };

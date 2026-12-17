@@ -264,12 +264,15 @@ impl Task {
             None
         };
         let mut state = lock(&self.state);
-        if let Some(matches) = compacted {
-            state.parts = matches.parts().to_vec();
-            state.snapshot = Some(matches);
-        }
+        // The old parts are freed after the lock, which snapshots wait for.
+        let old = compacted.map(|matches| {
+            let parts = std::mem::replace(&mut state.parts, matches.parts().to_vec());
+            (parts, state.snapshot.replace(matches))
+        });
         state.outcome = Some(result);
         self.ended.notify_all();
+        drop(state);
+        drop(old);
     }
 
     /// Starts and merges pieces until the end, a failed read or a stop.

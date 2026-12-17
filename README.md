@@ -20,6 +20,9 @@ Without a file, the window offers to open one. `--lines` shows a generated log i
 |---|---|
 | Cmd-O | Open a file |
 | Cmd-L | Go to a line by its number, and select it |
+| Cmd-Option-F | Type a filter |
+| Enter, Shift-Enter | In the filter field: add a chip that includes, or excludes, the lines it matches |
+| Escape | In the filter field: empty it, end changing a chip, and go back to the log |
 | Up, Down | One line |
 | Page Up, Page Down | One screen |
 | Home, End or Cmd-Up, Cmd-Down | Start, end |
@@ -40,6 +43,16 @@ The wheel, the trackpad and the scrollbars work too.
 | Shift-click | Up to there, from the first press |
 
 Dragging above, below or beside the text scrolls the log, faster the further away the pointer is. Copy and Select All are in the Edit menu, too, and Go to Line in the Go menu.
+
+## Filter
+
+The bar above the log turns a text into a chip. A chip includes the lines it matches, or excludes them. The log shows the lines that match at least one include chip, without those that match an exclude chip, each with its number in the whole file. `Regex` makes the text a regular expression, `Match case` tells upper and lower case apart. Each chip shows how many lines match it, with `…` while it is still looking.
+
+| On a chip | Does |
+|---|---|
+| Click | Switch it off or on |
+| Double-click | Change it: its text goes into the field, and Enter, Shift-Enter or the buttons change it |
+| × | Remove it |
 
 The window follows the light and dark mode of macOS, also when it changes while skylog runs.
 

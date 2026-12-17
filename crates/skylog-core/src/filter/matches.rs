@@ -5,6 +5,7 @@
 //! that a snapshot shares every part with the ones before.
 
 use std::fmt;
+use std::ops::Range;
 use std::sync::Arc;
 
 use roaring::RoaringTreemap;
@@ -140,6 +141,32 @@ impl Matches {
         self.parts.iter().flat_map(|part| part.lines())
     }
 
+    /// The lines in `range`, as offsets from its start. Looks only at the
+    /// parts that hold lines in it, and only at those lines.
+    fn offsets_in(&self, range: Range<u64>) -> RoaringTreemap {
+        let mut offsets = RoaringTreemap::new();
+        let first = self
+            .parts
+            .partition_point(|part| part.from <= range.start)
+            .saturating_sub(1);
+        for part in &self.parts[first..] {
+            if part.from >= range.end {
+                break;
+            }
+            let mut lines = part.offsets.iter();
+            lines.advance_to(range.start.saturating_sub(part.from));
+            let end = range.end - part.from;
+            // `extend`, not `append`: appending to a bitmap container looks
+            // for its largest value each time, through all of it.
+            offsets.extend(
+                lines
+                    .take_while(|&offset| offset < end)
+                    .map(|offset| part.from + offset - range.start),
+            );
+        }
+        offsets
+    }
+
     /// The same lines in one part, which `combine` reads fastest.
     pub(super) fn compacted(&self) -> Self {
         match &*self.parts {
@@ -159,8 +186,9 @@ impl Matches {
                     [first, rest @ ..] if first.from == 0 => (first.offsets.clone(), rest),
                     _ => (RoaringTreemap::new(), parts),
                 };
+                // Not `append`, which is slow on bitmap containers.
                 for part in rest {
-                    lines.append(part.lines()).expect("parts are in line order");
+                    lines.extend(part.lines());
                 }
                 lines
             }
@@ -220,11 +248,53 @@ pub fn combine(sets: &[(Role, &Matches)], lines: u64) -> Matches {
             if part.from == 0 {
                 result -= &part.offsets;
             } else {
-                let mut shifted = RoaringTreemap::new();
-                shifted.append(part.lines()).expect("offsets are in order");
+                let shifted: RoaringTreemap = part.lines().collect();
                 result -= shifted;
             }
         }
     }
     Matches::from_treemap(result, scanned)
+}
+
+/// Like [`combine`], but takes the lines below `earlier.scanned()` from
+/// `earlier`, an earlier result of `combine` or `combine_after` for the same
+/// sets. It looks only at the lines after them, so that sets that grow are
+/// combined in a time that grows with what was found since.
+pub fn combine_after(sets: &[(Role, &Matches)], lines: u64, earlier: &Matches) -> Matches {
+    let scanned = sets
+        .iter()
+        .map(|(_, set)| set.scanned())
+        .fold(lines, u64::min);
+    let from = earlier.scanned();
+    if scanned <= from {
+        return earlier.truncate(scanned);
+    }
+    let range = from..scanned;
+    let mut includes = sets.iter().filter(|(role, _)| *role == Role::Include);
+    let mut offsets = match includes.next() {
+        None => {
+            let mut all = RoaringTreemap::new();
+            all.insert_range(0..scanned - from);
+            all
+        }
+        Some((_, first)) => {
+            let mut offsets = first.offsets_in(range.clone());
+            for (_, set) in includes {
+                offsets |= set.offsets_in(range.clone());
+            }
+            offsets
+        }
+    };
+    for (_, set) in sets.iter().filter(|(role, _)| *role == Role::Exclude) {
+        offsets -= set.offsets_in(range.clone());
+    }
+    let mut parts = earlier.parts().to_vec();
+    if !offsets.is_empty() {
+        parts.push(Arc::new(Part {
+            from,
+            before: earlier.len(),
+            offsets,
+        }));
+    }
+    Matches::from_parts(parts, scanned)
 }

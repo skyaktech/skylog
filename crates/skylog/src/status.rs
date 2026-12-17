@@ -40,7 +40,14 @@ pub fn indexing(progress: Progress) -> String {
     format!("Indexing {percent}%")
 }
 
-fn grouped(number: u64) -> String {
+/// The lines shown by the filters, of the lines of the whole log found so
+/// far: `1,234 of 64,000,000 lines`.
+pub fn filtered(shown: u64, lines: u64) -> String {
+    format!("{} of {}", grouped(shown), self::lines(lines))
+}
+
+/// A number with a comma every three digits: `1,234`.
+pub fn grouped(number: u64) -> String {
     let digits = number.to_string();
     let mut text = String::with_capacity(digits.len() * 4 / 3);
     for (index, digit) in digits.chars().enumerate() {
