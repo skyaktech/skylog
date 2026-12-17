@@ -23,6 +23,8 @@ const LINE: f32 = 20.0;
 const HEIGHT: f32 = 210.0;
 const WIDTH: f32 = 600.0;
 const ABOVE: f32 = 50.0;
+/// Height of the scrollbar at the bottom, below the rows.
+const BOTTOM: f32 = 12.0;
 
 /// The pane below a 50 px strip that belongs to nobody.
 struct Host {
@@ -62,13 +64,16 @@ impl<'a> Pane<'a> {
             thumb: black(),
         };
         let mut view = None;
-        let window = cx.open_window(size(px(WIDTH), px(ABOVE + HEIGHT)), |window, cx| {
-            let log = cx.new(|cx| LogView::new(Rc::new(source), style, cx));
-            log.focus_handle(cx).focus(window, cx);
-            view = Some(log.clone());
-            let host = cx.new(|_| Host { view: log });
-            Root::new(host, window, cx)
-        });
+        let window = cx.open_window(
+            size(px(WIDTH), px(ABOVE + HEIGHT + BOTTOM)),
+            |window, cx| {
+                let log = cx.new(|cx| LogView::new(Rc::new(source), style, cx));
+                log.focus_handle(cx).focus(window, cx);
+                view = Some(log.clone());
+                let host = cx.new(|_| Host { view: log });
+                Root::new(host, window, cx)
+            },
+        );
         let mut pane = Self {
             cx,
             window: window.into(),
@@ -154,11 +159,22 @@ impl<'a> Pane<'a> {
                     (
                         row.number.text.to_string(),
                         (row.top - frame.bounds.top()).into(),
-                        row.text.text.to_string(),
+                        row.text
+                            .iter()
+                            .map(|piece| piece.text.text.to_string())
+                            .collect(),
                     )
                 })
                 .collect()
         })
+    }
+
+    /// The part of a line of ASCII that is visible at column 0.
+    fn visible(&self, line: String) -> String {
+        let columns = self.frame(|frame| {
+            (f32::from(frame.text.size.width) / f32::from(frame.column_width)).ceil() as usize
+        });
+        line.chars().take(columns).collect()
     }
 
     /// Center of the scrollbar, `y` pixels below the top of the pane.
@@ -211,7 +227,7 @@ fn the_first_frame_shows_the_first_lines(cx: &mut TestAppContext) {
             (
                 (line + 1).to_string(),
                 line as f32 * LINE,
-                log.line(line).unwrap(),
+                pane.visible(log.line(line).unwrap()),
             )
         })
         .collect();
@@ -231,10 +247,8 @@ fn the_last_line_ends_on_the_bottom_edge(cx: &mut TestAppContext) {
     let (number, top, text) = rows.last().unwrap();
     assert_eq!(number, "1000000000");
     assert_eq!(top + LINE, HEIGHT);
-    assert_eq!(
-        Some(text),
-        SyntheticLog::new(BILLION).line(BILLION - 1).as_ref()
-    );
+    let line = SyntheticLog::new(BILLION).line(BILLION - 1).unwrap();
+    assert_eq!(*text, pane.visible(line));
 }
 
 #[gpui_kit::test]
@@ -471,7 +485,7 @@ fn text_stays_between_line_numbers_and_scrollbar(cx: &mut TestAppContext) {
 fn a_window_narrower_than_the_line_numbers_still_draws(cx: &mut TestAppContext) {
     let mut pane = Pane::billion(cx);
     pane.cx
-        .simulate_window_resize(pane.window, size(px(30.), px(ABOVE + HEIGHT)));
+        .simulate_window_resize(pane.window, size(px(30.), px(ABOVE + HEIGHT + BOTTOM)));
     pane.act(|_, _| {});
     assert_eq!(pane.frame(|frame| frame.text.size.width), px(0.));
     assert_eq!(pane.rows().len(), 11);
@@ -482,7 +496,7 @@ fn a_taller_window_stays_at_the_end(cx: &mut TestAppContext) {
     let mut pane = Pane::billion(cx);
     pane.press("end");
     pane.cx
-        .simulate_window_resize(pane.window, size(px(WIDTH), px(ABOVE + 400.)));
+        .simulate_window_resize(pane.window, size(px(WIDTH), px(ABOVE + 400. + BOTTOM)));
     pane.act(|_, _| {});
     assert_eq!(pane.position(), (BILLION - 20, 0.0));
     assert_eq!(pane.rows().last().unwrap().0, "1000000000");
@@ -493,7 +507,7 @@ fn a_shorter_window_keeps_its_first_line(cx: &mut TestAppContext) {
     let mut pane = Pane::billion(cx);
     pane.scroll_to(500, 3.0);
     pane.cx
-        .simulate_window_resize(pane.window, size(px(WIDTH), px(ABOVE + 60.)));
+        .simulate_window_resize(pane.window, size(px(WIDTH), px(ABOVE + 60. + BOTTOM)));
     pane.act(|_, _| {});
     assert_eq!(pane.position(), (500, 3.0));
     assert_eq!(pane.rows().len(), 4);

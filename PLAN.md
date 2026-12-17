@@ -57,6 +57,33 @@ Reading a file (M1, `cargo bench -p skylog-core`, M4 Max, release build). 8 GB o
 
 M1-2 left `open` as it was: 0.10 s, and the same for reading lines.
 
+Scrolling sideways and lines of 100 MB (M2-2, M4 Max). `cargo bench -p skylog-core`, a line of 100 MB written by `generate-log --lines 1 --line-bytes 100000000`, in the RAM cache. Median:
+
+| Operation | Time | Limit |
+|---|---|---|
+| 400 columns, the first `part` of a newly opened log: reads the whole line | 36 ms | 50 ms |
+| 400 columns from a random place after that | 0.071 ms | 1 ms |
+
+The 100 lines from a random place took 0.28 ms after M2-2, the same 100 lines again 0.056 ms: 1 % and 6 % more than before it.
+
+`cargo bench -p skylog` at 2560x1440, 3.5 px sideways per frame. Median per frame:
+
+| Log | CPU | GPU |
+|---|---|---|
+| Generated lines of 2,000 bytes | 1.79 ms | 0.30 ms |
+| A line of 100 MB in a `FileLog` | 0.034 ms | 0.10 ms |
+
+The bench sends the frames of the line of 100 MB faster than the GPU ends them, and so reports 1.06 ms of GPU time per frame. With a wait of 0.1 ms added to each frame, by hand, it reports 0.10 ms.
+
+The scrolls down a billion lines got up to 10 % slower with M2-2, by these medians. Criterion's time per frame against the baseline `before-m2-2`: from 4 % less to 6 % more. CPU per frame, before and after:
+
+| Window | Scroll per frame | Before | After |
+|---|---|---|---|
+| 1100x760 | 3.5 px | 0.22 ms | 0.24 ms |
+| 1100x760 | Full page | 0.46 ms | 0.47 ms |
+| 2560x1440 | 3.5 px | 0.42 ms | 0.45 ms |
+| 2560x1440 | Full page | 0.87 ms | 0.87 ms |
+
 ## Targets (8 GB file, M4 Max, cached)
 
 - First screen: < 100 ms, before indexing ends

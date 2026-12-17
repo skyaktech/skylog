@@ -1,0 +1,429 @@
+//! Lines as they are drawn: a row of characters that each take whole columns.
+//! Tabs become spaces and control characters their pictures, so that every
+//! character can be put in its place by its column alone.
+
+use std::ops::{ControlFlow, Range};
+
+use unicode_width::UnicodeWidthChar as _;
+
+use crate::source::LinePart;
+
+/// A tab goes up to the next multiple of this.
+const TAB_STOP: u64 = 8;
+const SPACES: &str = "        ";
+
+/// How a character of a line is drawn.
+enum Drawn {
+    /// Spaces up to the next tab stop.
+    Tab,
+    /// A character and how many columns it takes.
+    Char(char, u64),
+}
+
+fn drawn(c: char) -> Drawn {
+    match c {
+        '\t' => Drawn::Tab,
+        // The pictures of the control characters, U+2400 to U+241F.
+        '\0'..='\x1f' => Drawn::Char(
+            char::from_u32(0x2400 + c as u32).expect("U+2400 to U+241F are characters"),
+            1,
+        ),
+        '\x7f' => Drawn::Char('\u{2421}', 1),
+        '\u{80}'..='\u{9f}' => Drawn::Char('\u{FFFD}', 1),
+        _ => Drawn::Char(c, c.width().map_or(1, |width| width as u64)),
+    }
+}
+
+/// How many columns a character of [`LinePart::text`] takes: mostly 0, 1 or
+/// 2, as `unicode-width` tells.
+pub fn width(c: char) -> u64 {
+    match drawn(c) {
+        Drawn::Tab => 1,
+        Drawn::Char(_, width) => width,
+    }
+}
+
+/// Printable ASCII: one column each, drawn as itself.
+fn is_plain(byte: u8) -> bool {
+    byte.wrapping_sub(0x20) < 0x5f
+}
+
+/// How many bytes at the start of `bytes` are printable ASCII.
+fn plain_len(bytes: &[u8]) -> usize {
+    // Whole blocks first, which the compiler can check many bytes at a time.
+    let (blocks, _) = bytes.as_chunks::<32>();
+    let mut len = 0;
+    for block in blocks {
+        if !block.iter().fold(true, |all, &byte| all & is_plain(byte)) {
+            break;
+        }
+        len += block.len();
+    }
+    len + bytes[len..]
+        .iter()
+        .position(|&byte| !is_plain(byte))
+        .unwrap_or(bytes.len() - len)
+}
+
+/// A whole line drawn and cut to `columns`.
+pub(crate) fn part_of_line(line: &str, columns: Range<u64>) -> LinePart {
+    let mut drawing = Drawing::new(columns, 0, None);
+    let _ = drawing.text(line);
+    drawing.finish()
+}
+
+/// Draws the characters of a line one after another, and keeps those that lie
+/// at least partly in a range of columns.
+pub(crate) struct Drawing {
+    range: Range<u64>,
+    /// The column of the next character.
+    column: u64,
+    /// The column of the first character kept.
+    first: Option<u64>,
+    text: String,
+    /// Whether the last character drawn was kept, and with it the characters
+    /// without a width that follow.
+    keeping: bool,
+    /// Set by the first character at or after the end of the range.
+    done: bool,
+    /// The columns of the whole line, if known. Drawing then stops when done;
+    /// else it goes on to count them.
+    line_columns: Option<u64>,
+}
+
+impl Drawing {
+    /// Starts at `column`, before a character that has a width.
+    pub fn new(range: Range<u64>, column: u64, line_columns: Option<u64>) -> Self {
+        Self {
+            range,
+            column,
+            first: None,
+            text: String::new(),
+            keeping: false,
+            done: false,
+            line_columns,
+        }
+    }
+
+    /// Whether every character that can be kept has been drawn, and the
+    /// columns of the line are known.
+    pub fn is_finished(&self) -> bool {
+        self.done && self.line_columns.is_some()
+    }
+
+    /// Draws text, until finished.
+    pub fn text(&mut self, text: &str) -> ControlFlow<()> {
+        let bytes = text.as_bytes();
+        let mut at = 0;
+        while at < bytes.len() && !self.is_finished() {
+            let plain = plain_len(&bytes[at..]);
+            if plain > 0 {
+                self.cells(&text[at..at + plain]);
+                at += plain;
+            } else if let Some(c) = text[at..].chars().next() {
+                self.char(c);
+                at += c.len_utf8();
+            }
+        }
+        if self.is_finished() {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    }
+
+    /// Draws one character.
+    pub fn char(&mut self, c: char) {
+        match drawn(c) {
+            Drawn::Tab => {
+                let spaces = TAB_STOP - self.column % TAB_STOP;
+                self.cells(&SPACES[..spaces as usize]);
+            }
+            Drawn::Char(c, 0) => {
+                if self.keeping {
+                    self.text.push(c);
+                }
+            }
+            Drawn::Char(c, width) => {
+                let start = self.column;
+                self.column += width;
+                if self.done {
+                    return;
+                }
+                let end = start + width;
+                if start.max(self.range.start) < end.min(self.range.end) {
+                    self.text.push(c);
+                    self.first.get_or_insert(start);
+                    self.keeping = true;
+                } else {
+                    self.keeping = false;
+                    self.done = start >= self.range.end;
+                }
+            }
+        }
+    }
+
+    /// Draws characters of one column each, as they are.
+    fn cells(&mut self, cells: &str) {
+        let start = self.column;
+        let end = start + cells.len() as u64;
+        self.column = end;
+        if self.done {
+            return;
+        }
+        let from = start.max(self.range.start);
+        let to = end.min(self.range.end);
+        if from < to {
+            self.text
+                .push_str(&cells[(from - start) as usize..(to - start) as usize]);
+            self.first.get_or_insert(from);
+        }
+        self.keeping = from < to && to == end;
+        self.done = end > self.range.end;
+    }
+
+    pub fn finish(self) -> LinePart {
+        LinePart {
+            column: self.first.unwrap_or(self.range.start),
+            text: self.text,
+            line_columns: self.line_columns.unwrap_or(self.column),
+        }
+    }
+}
+
+/// Text decoded from bytes, as [`String::from_utf8_lossy`] decodes it.
+pub(crate) enum Unit<'a> {
+    Text(&'a str),
+    /// Bytes that are not UTF-8: one U+FFFD.
+    Invalid,
+}
+
+/// Bytes decoded at a time. `utf8_chunks` checks all the bytes it gets
+/// before it gives the first text, and a part of a line needs only a few
+/// columns of them.
+const DECODED_AT_ONCE: usize = 4 * 1024;
+
+/// Decodes bytes that come in pieces as if they came all at once. A
+/// character split between two pieces is kept until the next one.
+#[derive(Default)]
+pub(crate) struct Decoder {
+    kept: [u8; 4],
+    kept_len: usize,
+    /// Where the bytes kept start.
+    kept_at: u64,
+}
+
+impl Decoder {
+    /// Decodes `bytes`, which start at offset `at`, right after the bytes of
+    /// the call before. `visit` gets each unit with its offset, and can stop.
+    pub fn feed(
+        &mut self,
+        at: u64,
+        bytes: &[u8],
+        visit: &mut impl FnMut(u64, Unit<'_>) -> ControlFlow<()>,
+    ) -> ControlFlow<()> {
+        let mut at = at;
+        for piece in bytes.chunks(DECODED_AT_ONCE) {
+            self.feed_piece(at, piece, visit)?;
+            at += piece.len() as u64;
+        }
+        ControlFlow::Continue(())
+    }
+
+    fn feed_piece(
+        &mut self,
+        at: u64,
+        bytes: &[u8],
+        visit: &mut impl FnMut(u64, Unit<'_>) -> ControlFlow<()>,
+    ) -> ControlFlow<()> {
+        let (mut at, mut bytes) = (at, bytes);
+        if self.kept_len > 0 {
+            let skip = self.feed_kept(bytes, visit)?;
+            if self.kept_len > 0 {
+                return ControlFlow::Continue(());
+            }
+            at += skip as u64;
+            bytes = &bytes[skip..];
+        }
+        let mut offset = 0;
+        for chunk in bytes.utf8_chunks() {
+            let valid = chunk.valid();
+            if !valid.is_empty() {
+                visit(at + offset as u64, Unit::Text(valid))?;
+                offset += valid.len();
+            }
+            let invalid = chunk.invalid();
+            if invalid.is_empty() {
+                continue;
+            }
+            if offset + invalid.len() == bytes.len() {
+                // It may be the start of a character that the next bytes end.
+                self.keep(at + offset as u64, invalid);
+                break;
+            }
+            visit(at + offset as u64, Unit::Invalid)?;
+            offset += invalid.len();
+        }
+        ControlFlow::Continue(())
+    }
+
+    /// Decodes the units that start in the bytes kept, with the first bytes of
+    /// `bytes`. Returns how many bytes of `bytes` they took.
+    fn feed_kept(
+        &mut self,
+        bytes: &[u8],
+        visit: &mut impl FnMut(u64, Unit<'_>) -> ControlFlow<()>,
+    ) -> ControlFlow<(), usize> {
+        // A unit is at most 4 bytes: these are enough to end every unit that
+        // starts in the bytes kept.
+        let kept = self.kept_len;
+        let taken = bytes.len().min(4);
+        let mut joined = [0; 8];
+        joined[..kept].copy_from_slice(&self.kept[..kept]);
+        joined[kept..kept + taken].copy_from_slice(&bytes[..taken]);
+        let joined = &joined[..kept + taken];
+        let at = self.kept_at;
+        self.kept_len = 0;
+
+        let mut offset = 0;
+        for chunk in joined.utf8_chunks() {
+            let valid = chunk.valid();
+            for (index, c) in valid.char_indices() {
+                if offset + index >= kept {
+                    return ControlFlow::Continue(offset + index - kept);
+                }
+                let unit = &valid[index..index + c.len_utf8()];
+                if let ControlFlow::Break(()) =
+                    visit(at + (offset + index) as u64, Unit::Text(unit))
+                {
+                    return ControlFlow::Break(());
+                }
+            }
+            offset += valid.len();
+            let invalid = chunk.invalid();
+            if invalid.is_empty() {
+                continue;
+            }
+            if offset >= kept {
+                return ControlFlow::Continue(offset - kept);
+            }
+            if offset + invalid.len() == joined.len() && taken == bytes.len() {
+                self.keep(at + offset as u64, invalid);
+                return ControlFlow::Continue(bytes.len());
+            }
+            if let ControlFlow::Break(()) = visit(at + offset as u64, Unit::Invalid) {
+                return ControlFlow::Break(());
+            }
+            offset += invalid.len();
+        }
+        ControlFlow::Continue(offset.max(kept) - kept)
+    }
+
+    fn keep(&mut self, at: u64, bytes: &[u8]) {
+        self.kept[..bytes.len()].copy_from_slice(bytes);
+        self.kept_len = bytes.len();
+        self.kept_at = at;
+    }
+
+    /// Ends the bytes: a character that was not ended becomes U+FFFD.
+    pub fn finish(
+        &mut self,
+        visit: &mut impl FnMut(u64, Unit<'_>) -> ControlFlow<()>,
+    ) -> ControlFlow<()> {
+        if self.kept_len == 0 {
+            return ControlFlow::Continue(());
+        }
+        self.kept_len = 0;
+        visit(self.kept_at, Unit::Invalid)
+    }
+}
+
+/// A place in a line to start drawing from: before a character, with nothing
+/// of a character kept by the decoder.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Checkpoint {
+    pub offset: u64,
+    pub column: u64,
+}
+
+/// Counts the columns of a line and keeps checkpoints about every `spacing`
+/// bytes, at most `max` of them.
+pub(crate) struct Counter {
+    pub column: u64,
+    pub checkpoints: Vec<Checkpoint>,
+    spacing: u64,
+    max: usize,
+    /// Where the next checkpoint goes, at the earliest.
+    next: u64,
+}
+
+impl Counter {
+    /// A line that starts at `start`.
+    pub fn new(start: u64, spacing: u64, max: usize) -> Self {
+        Self {
+            column: 0,
+            checkpoints: vec![Checkpoint {
+                offset: start,
+                column: 0,
+            }],
+            spacing,
+            max: max.max(2),
+            next: start + spacing,
+        }
+    }
+
+    pub fn unit(&mut self, at: u64, unit: Unit<'_>) {
+        match unit {
+            Unit::Text(text) => self.text(at, text),
+            Unit::Invalid => {
+                self.checkpoint(at, self.column);
+                self.column += 1;
+            }
+        }
+    }
+
+    fn text(&mut self, at: u64, text: &str) {
+        let bytes = text.as_bytes();
+        let mut index = 0;
+        while index < bytes.len() {
+            let plain = plain_len(&bytes[index..]);
+            if plain > 0 {
+                let start = at + index as u64;
+                let end = start + plain as u64;
+                while self.next < end {
+                    let offset = self.next.max(start);
+                    self.checkpoint(offset, self.column + (offset - start));
+                }
+                self.column += plain as u64;
+                index += plain;
+            }
+            let Some(c) = text[index..].chars().next() else {
+                break;
+            };
+            self.checkpoint(at + index as u64, self.column);
+            self.column += match drawn(c) {
+                Drawn::Tab => TAB_STOP - self.column % TAB_STOP,
+                Drawn::Char(_, width) => width,
+            };
+            index += c.len_utf8();
+        }
+    }
+
+    /// Keeps a checkpoint at `offset` if it is time for one.
+    fn checkpoint(&mut self, offset: u64, column: u64) {
+        if offset < self.next {
+            return;
+        }
+        if self.checkpoints.len() >= self.max {
+            // Keep every other one, and twice as far apart from now on.
+            let mut index = 0;
+            self.checkpoints.retain(|_| {
+                index += 1;
+                index % 2 == 1
+            });
+            self.spacing *= 2;
+        }
+        self.checkpoints.push(Checkpoint { offset, column });
+        self.next = offset + self.spacing;
+    }
+}

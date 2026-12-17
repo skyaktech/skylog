@@ -1,12 +1,13 @@
 //! The window of the app: no file, a generated log, files opened from the
 //! command line or the file dialog, the status bar and the error dialog.
-//! Spec M2-1.
+//! Spec M2-1, and the parts of spec M2-2 that need the whole app.
 //!
 //! Files are indexed on real threads while the clock of the tests is
 //! simulated. Every wait polls for up to 600 seconds of test time and sleeps
 //! 1 ms of real time on each try.
 
 use std::{
+    fmt::Write as _,
     fs,
     path::{Path, PathBuf},
     thread,
@@ -14,10 +15,11 @@ use std::{
 };
 
 use gpui_kit::{
-    Action, AnyWindowHandle, App, AppContext as _, ElementId, Entity, Focusable as _,
+    Action, AnyWindowHandle, App, AppContext as _, ElementId, Entity, Focusable as _, MouseButton,
     OwnedMenuItem, Role, TestAppContext, VisualTestContext, Window,
     base::test_support::texts,
-    test::{TestAppContextExt as _, TestQueryExt as _, TestWindowExt as _},
+    point,
+    test::{TestAppContextExt as _, TestEventExt as _, TestQueryExt as _, TestWindowExt as _},
 };
 use skylog::{
     app,
@@ -26,6 +28,7 @@ use skylog::{
     main_view::{MainView, OPEN_BUTTON, STATUS_LEFT, STATUS_RIGHT},
     status,
 };
+use skylog_core::scroll::ColumnPosition;
 
 use crate::files::{
     GUARD, file_id, huge_file, huge_line, is_open, numbered, surely_open, temp_dir, write_file,
@@ -248,6 +251,20 @@ impl Ui {
         })
     }
 
+    /// Where the log is sideways, and how many columns are at least partly
+    /// visible.
+    fn columns(&mut self) -> (ColumnPosition, usize) {
+        let log = self.log().expect("a log is open");
+        self.read(|_, cx| {
+            let view = log.read(cx);
+            let position = view.column_position();
+            let frame = view.frame().expect("no frame yet");
+            let visible = (position.offset + f32::from(frame.text.size.width))
+                / f32::from(frame.column_width);
+            (position, visible.ceil() as usize)
+        })
+    }
+
     /// Line, line number and text of every row drawn.
     fn rows(&mut self) -> Vec<(u64, String, String)> {
         let main = self.main.clone();
@@ -333,7 +350,10 @@ fn rows(main: &Entity<MainView>, cx: &App) -> Vec<(u64, String, String)> {
                     (
                         row.line,
                         row.number.text.to_string(),
-                        row.text.text.to_string(),
+                        row.text
+                            .iter()
+                            .map(|piece| piece.text.text.to_string())
+                            .collect(),
                     )
                 })
                 .collect()
@@ -790,4 +810,130 @@ async fn ac21_a_failure_leaves_the_window_without_a_file(cx: &mut TestAppContext
     assert_eq!(ui.state(), before, "after the error was closed");
     assert_eq!(ui.title().as_deref(), Some("skylog"));
     assert!(ui.log().is_none());
+}
+
+// Spec M2-2
+
+#[gpui_kit::test]
+async fn ac11_a_newly_opened_file_starts_at_column_0(cx: &mut TestAppContext) {
+    let dir = temp_dir();
+    let wide = |count: usize| -> Vec<u8> {
+        (0..count)
+            .flat_map(|index| format!("{index} {}\n", "x".repeat(500)).into_bytes())
+            .collect()
+    };
+    let first = write_file(&dir, "first.log", &wide(50));
+    let second = write_file(&dir, "second.log", &wide(60));
+    let mut ui = Ui::start(file(&first), cx).await;
+    ui.wait_until_indexed("50 lines", &first).await;
+    ui.press("cmd-right");
+    assert_ne!(ui.columns().0, ColumnPosition::default());
+
+    ui.choose(&second);
+    ui.wait_until_indexed("60 lines", &second).await;
+    assert_eq!(ui.title().as_deref(), Some("second.log"));
+    assert_eq!(ui.columns().0, ColumnPosition::default());
+}
+
+/// A line of more than 10 MiB: `000000000:000000001:…`, then `|END`.
+fn ten_mib_line() -> String {
+    let mut line = String::with_capacity(10 * 1024 * 1024 + 16);
+    let mut index = 0;
+    while line.len() < 10 * 1024 * 1024 {
+        write!(line, "{index:09}:").unwrap();
+        index += 1;
+    }
+    line.push_str("|END");
+    line
+}
+
+/// Asserts that a row shows `line` from column `start`, as many columns as
+/// are visible. One more or less is allowed for where the last one is cut.
+#[track_caller]
+fn assert_shows_from(text: &str, line: &str, start: usize, visible: usize) {
+    assert!(
+        line[start..].starts_with(text),
+        "the row does not show the line from column {start}: {text:?}"
+    );
+    let shown = text.len();
+    assert!(
+        shown == line.len() - start || shown.abs_diff(visible) <= 1,
+        "the row shows {shown} columns of {visible} visible"
+    );
+}
+
+#[gpui_kit::test]
+async fn ac15_a_line_of_10_mb_between_two_short_ones(cx: &mut TestAppContext) {
+    let long = ten_mib_line();
+    let dir = temp_dir();
+    let path = write_file(
+        &dir,
+        "long.log",
+        format!("first\n{long}\nlast\n").as_bytes(),
+    );
+    let mut ui = Ui::start(file(&path), cx).await;
+    ui.wait_until_indexed("3 lines", &path).await;
+
+    let rows = ui.rows();
+    assert_eq!(
+        rows.len(),
+        3,
+        "rows {:?}",
+        rows.iter().map(|row| &row.1).collect::<Vec<_>>()
+    );
+    assert_eq!(rows[0], (0, "1".to_string(), "first".to_string()));
+    assert_eq!(rows[2], (2, "3".to_string(), "last".to_string()));
+    assert_eq!((rows[1].0, rows[1].1.as_str()), (1, "2"));
+    let (position, visible) = ui.columns();
+    assert_eq!(position, ColumnPosition::default());
+    assert_shows_from(&rows[1].2, &long, 0, visible);
+
+    // Cmd-Right shows the last characters.
+    ui.press("cmd-right");
+    let (position, _) = ui.columns();
+    let start = position.column as usize;
+    assert!(start > 0 && start < long.len(), "at {position:?}");
+    let rows = ui.rows();
+    assert_eq!(rows[1].2, long[start..], "at {position:?}");
+    assert!(rows[1].2.ends_with("|END"));
+
+    // Dragging the thumb to the middle shows what is there.
+    let log = ui.log().expect("a log is open");
+    let (thumb, track) = ui.read(|_, cx| {
+        let frame = log.read(cx).frame().expect("no frame yet");
+        (frame.bottom_thumb.expect("no thumb"), frame.bottom_track)
+    });
+    let middle = point(track.center().x, thumb.center().y);
+    ui.act(|window, cx| window.pointer_down(thumb.center(), MouseButton::Left, cx));
+    ui.act(|window, cx| window.pointer_move(middle, Some(MouseButton::Left), cx));
+    ui.act(|window, cx| window.pointer_up(middle, MouseButton::Left, cx));
+    let (position, visible) = ui.columns();
+    let start = position.column as usize;
+    assert!(
+        start.abs_diff(long.len() / 2) < long.len() / 100,
+        "at {position:?} of {} columns",
+        long.len()
+    );
+    let rows = ui.rows();
+    assert_eq!(rows.len(), 3);
+    assert_shows_from(&rows[1].2, &long, start, visible);
+}
+
+#[gpui_kit::test]
+async fn ac16_after_a_click_on_the_status_bar_the_keys_of_the_log_work(cx: &mut TestAppContext) {
+    let mut ui = Ui::start(generated(1_000), cx).await;
+    ui.wait_for_status("1,000 lines").await;
+    let id = ElementId::from(STATUS_LEFT);
+    let at = ui.read(|window, _| {
+        texts(window)
+            .iter()
+            .find(|text| text.path().contains(&id))
+            .expect("no text in the status bar")
+            .bounds()
+            .center()
+    });
+    ui.act(|window, cx| window.pointer_down(at, MouseButton::Left, cx));
+    ui.act(|window, cx| window.pointer_up(at, MouseButton::Left, cx));
+    ui.press("down");
+    assert_eq!(ui.position(), (1, 0.0));
 }

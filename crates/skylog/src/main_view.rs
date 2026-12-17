@@ -300,9 +300,12 @@ impl Render for MainView {
                 )
                 .into_any_element(),
         };
+        // With a log on screen, a click outside it must not take the keys
+        // from it: only the window without a log takes the focus.
+        let focus = self.log.is_none().then(|| self.focus_handle.clone());
         v_flex()
             .id("main")
-            .track_focus(&self.focus_handle)
+            .when_some(focus, |main, focus| main.track_focus(&focus))
             .size_full()
             .bg(cx.theme().background)
             .on_action(cx.listener(|this, _: &Open, window, cx| this.choose_file(window, cx)))
