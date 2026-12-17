@@ -9,7 +9,7 @@ use gpui_kit::{
     component::{
         ActiveTheme as _, Theme, WindowExt as _,
         button::{Button, ButtonVariants as _},
-        dialog::{DialogAction, DialogClose, DialogFooter, DialogId},
+        dialog::{Confirm, DialogClose, DialogFooter, DialogId},
         label::Label,
         status_bar::StatusBar,
         v_flex,
@@ -146,11 +146,26 @@ impl MainView {
         let form = cx.new(|cx| Form::new(window, cx));
         let main = cx.weak_entity();
         let first = Cell::new(true);
+        let go_focus = cx.focus_handle();
         let id = window.open_dialog(cx, move |dialog, window, cx| {
             if first.replace(false) {
                 form.focus_handle(cx).focus(window, cx);
             }
             let (main, ok_form) = (main.clone(), form.clone());
+            // Not a `DialogAction`: that handles clicks around the button, so
+            // neither Space nor a screen reader can click the button itself.
+            let go = Button::new("go")
+                .primary()
+                .label("Go")
+                .track_focus(&go_focus)
+                .on_click({
+                    let go_focus = go_focus.clone();
+                    // From the button, so that it reaches this dialog
+                    // whatever has the keys.
+                    move |_, window, cx| {
+                        go_focus.dispatch_action(&Confirm { secondary: false }, window, cx);
+                    }
+                });
             dialog
                 .title(go_to_line::TITLE)
                 .w(px(360.))
@@ -159,7 +174,8 @@ impl MainView {
                 .footer(
                     DialogFooter::new()
                         .child(DialogClose::new().trigger(|button| button.label("Cancel")))
-                        .child(DialogAction::new().child(Button::new("go").primary().label("Go"))),
+                        // As wide as `Cancel`.
+                        .child(div().size_full().child(go)),
                 )
                 .on_ok(move |_, window, cx| {
                     let typed = ok_form.read(cx).text(cx);

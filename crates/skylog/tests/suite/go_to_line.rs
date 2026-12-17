@@ -441,6 +441,40 @@ impl Ui {
         self.act(|window, cx| window.pointer_up(at, MouseButton::Left, cx));
     }
 
+    /// Presses Tab until the button has the keys.
+    #[track_caller]
+    fn tab_to(&mut self, label: &str) {
+        for _ in 0..5 {
+            self.press("tab");
+            let focused = self.read(|window, _| {
+                window
+                    .find_all_by_role(Role::Button)
+                    .into_iter()
+                    .any(|button| button.label() == Some(label) && button.focused() == Some(true))
+            });
+            if focused {
+                return;
+            }
+        }
+        panic!("Tab does not reach the button '{label}'");
+    }
+
+    /// What a screen reader is told about the button.
+    #[track_caller]
+    fn accessible_button(&mut self, label: &str) -> String {
+        VisualTestContext::from_window(self.window, &self.cx).simulate_accessibility_activation();
+        self.settle();
+        let tree = self
+            .read(|window, _| window.debug_a11y_tree_json())
+            .expect("no accessibility tree");
+        let label = format!("\"label\": \"{label}\"");
+        // The nodes of the tree are indented by four spaces.
+        tree.split("\n    }")
+            .find(|node| node.contains("\"role\": \"Button\"") && node.contains(&label))
+            .unwrap_or_else(|| panic!("no button with {label} in {tree}"))
+            .to_string()
+    }
+
     fn submit(&mut self, way: Submit) {
         match way {
             Submit::Enter => self.press("enter"),
@@ -837,6 +871,47 @@ async fn ac3_enter_and_go_go_to_a_line_or_say_why_not(cx: &mut TestAppContext) {
         ui.dismiss(Dismiss::Escape);
         ui.wait_until_dialog_is_gone().await;
         ui.wait_for_log_focus().await;
+    }
+}
+
+#[gpui_kit::test]
+async fn ac3_space_on_go_goes_to_a_line_or_says_why_not(cx: &mut TestAppContext) {
+    let mut ui = Ui::start(generated(1_000), cx).await;
+    ui.wait_for_status("1,000 lines").await;
+    ui.open_dialog(Ask::Keys);
+    ui.type_text("1001");
+    ui.tab_to("Go");
+    ui.press("space");
+    ui.settle();
+    assert_eq!(ui.dialogs(), 1, "the dialog was closed");
+    assert_eq!(ui.value(), "1001", "the text changed");
+    assert!(ui.shows("There are only 1,000 lines."), "no message");
+    ui.dismiss(Dismiss::Escape);
+    ui.wait_until_dialog_is_gone().await;
+    ui.wait_for_log_focus().await;
+
+    ui.open_dialog(Ask::Keys);
+    ui.type_text("700");
+    ui.tab_to("Go");
+    ui.press("space");
+    ui.settle();
+    ui.wait_until_dialog_is_gone().await;
+    ui.assert_went_to(700);
+    ui.assert_centered(700);
+    ui.wait_for_log_focus().await;
+}
+
+#[gpui_kit::test]
+async fn ac3_a_screen_reader_can_click_the_buttons(cx: &mut TestAppContext) {
+    let mut ui = Ui::start(generated(1_000), cx).await;
+    ui.wait_for_status("1,000 lines").await;
+    ui.open_dialog(Ask::Keys);
+    for label in ["Go", "Cancel"] {
+        let button = ui.accessible_button(label);
+        assert!(
+            button.contains("\"Click\""),
+            "'{label}' offers no click: {button}"
+        );
     }
 }
 
