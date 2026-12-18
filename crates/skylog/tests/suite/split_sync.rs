@@ -6,7 +6,7 @@
 //! those on screen, counted from 1.
 
 use gpui_kit::{Modifiers, MouseButton, TestAppContext, point, px, test::TestEventExt as _};
-use skylog_core::selection::TextPosition;
+use skylog_core::{scroll::ScrollPosition, selection::TextPosition};
 
 use crate::filter_ui::{Chip, TABLE, Ui, file, grouped, lines_file};
 use crate::split_ui::{
@@ -400,9 +400,25 @@ async fn ac20_cmd_l_goes_to_any_line_above_and_the_lower_pane_follows(cx: &mut T
 
 #[gpui_kit::test]
 async fn ac20_cmd_l_to_a_line_not_filtered_yet(cx: &mut TestAppContext) {
-    let mut ui = endless(10, cx).await;
+    let mut ui = endless(200, cx).await;
     let line = u64::MAX - 5;
-    ui.go_to(&line.to_string());
+    ui.press("cmd-l");
+    ui.settle();
+    ui.press("cmd-a");
+    ui.press("backspace");
+    ui.type_text(&line.to_string());
+    // The lines the lower pane has at the press: lines found later do not
+    // move it (AC-19), so its last line then is where it goes.
+    let lower = ui.pane(Pane::Lower);
+    let at_press = ui.read(|_, cx| lower.read(cx).viewport());
+    let expected = at_press.end();
+    assert_ne!(
+        expected,
+        ScrollPosition::TOP,
+        "the lower pane has too few lines to tell"
+    );
+    ui.press("enter");
+    ui.settle();
     assert_eq!(ui.dialogs(), 0, "the dialog stayed");
     let message = format!("Line {} is not filtered yet.", grouped(line));
     assert!(!ui.shows(&message), "'{message}' is shown");
@@ -411,7 +427,12 @@ async fn ac20_cmd_l_to_a_line_not_filtered_yet(cx: &mut TestAppContext) {
         ui.selection_in(Pane::Upper),
         Some(TextPosition::whole_line(line - 1))
     );
-    assert_eq!(ui.position_in(Pane::Lower), ui.end_in(Pane::Lower), "below");
+    assert_eq!(
+        ui.position_in(Pane::Lower),
+        (expected.line, expected.offset),
+        "not at the last line the lower pane had at the press, of {}",
+        at_press.line_count
+    );
     ui.close();
 }
 

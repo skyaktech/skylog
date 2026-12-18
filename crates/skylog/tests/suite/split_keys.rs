@@ -26,11 +26,13 @@ fn drawn(ui: &mut Ui, pane: Pane) -> u64 {
     numbers[3]
 }
 
-/// Gives the keys to `pane` with a press of the left button on its text.
+/// Gives the keys to `pane` with a press of the left button on its text,
+/// two columns right of the first one it shows.
 #[track_caller]
 fn press_in(ui: &mut Ui, pane: Pane) {
     let number = drawn(ui, pane);
-    ui.click_text_in(pane, number, 2);
+    let column = ui.column_in(pane).column + 2;
+    ui.click_text_in(pane, number, column);
     assert!(
         ui.focused(pane),
         "a press did not give the keys to the {pane:?} pane"
