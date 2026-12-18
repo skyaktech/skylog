@@ -1,7 +1,8 @@
 //! What is in the window: the filter bar and the log, or an offer to open
 //! one, and the status bar. Opens files in the background and explains why
 //! one cannot be opened. Scans the log for the chips of the bar, and shows
-//! the lines that pass them.
+//! the lines that pass them: split, in a pane below the whole log, or in
+//! place of it.
 
 use std::{
     cell::Cell,
@@ -14,13 +15,15 @@ use std::{
 };
 
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, FocusHandle, Focusable, Hsla, IntoElement,
-    PathPromptOptions, Render, SharedString, Subscription, Task, WeakEntity, Window,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, Hsla, IntoElement,
+    PathPromptOptions, Render, SharedString, Subscription, Task, TestSupportExt as _, WeakEntity,
+    Window,
     component::{
         ActiveTheme as _, Theme, WindowExt as _,
         button::{Button, ButtonVariants as _},
         dialog::{Confirm, DialogClose, DialogFooter, DialogId},
         label::Label,
+        resizable::{ResizableState, resizable_panel, v_resizable},
         status_bar::StatusBar,
         v_flex,
     },
@@ -31,16 +34,16 @@ use gpui_kit::{
 use skylog_core::{
     file::{FileLog, Indexing, OpenError, Progress},
     filter::{Matches, Pattern, Role, Scan, ScanError, combine, combine_after},
-    scroll::{ScrollPosition, Viewport},
+    scroll::{ColumnPosition, ScrollPosition, Viewport},
     selection::{CopyError, TextPosition},
     source::{Character, LinePart, LineSource, SyntheticLog},
 };
 
 use crate::{
-    app::{AddFilter, GoToLine, Open},
+    app::{self, AddFilter, FilterInPlace, FocusLogPane, FocusMatchesPane, GoToLine, Open},
     filter_bar::{BarEvent, Chip, FilterBar},
     go_to_line::{self, Form},
-    log_view::{LogStyle, LogView},
+    log_view::{LogStyle, LogView, Pressed},
     status,
 };
 
@@ -50,6 +53,13 @@ pub const OPEN_BUTTON: &str = "open-file";
 pub const STATUS_LEFT: &str = "status-left";
 /// The element around the right text of the status bar.
 pub const STATUS_RIGHT: &str = "status-right";
+/// The element around the upper pane, or the only pane. Always there with a
+/// log.
+pub const LOG_PANE: &str = "log-pane";
+/// The element around the lower pane.
+pub const MATCHES_PANE: &str = "matches-pane";
+/// The two panes, one above the other.
+const PANES: &str = "panes";
 
 const TITLE: &str = "skylog";
 /// Shown when no line passes the chips.
@@ -73,9 +83,26 @@ pub struct MainView {
     bar: Entity<FilterBar>,
     /// Tells each log apart from the one before.
     logs: u64,
+    /// Whether the lines that pass are shown in place of the whole log, not
+    /// in a pane below it.
+    in_place: bool,
+    /// Where the border between the panes is. It stays while the window is
+    /// open.
+    panes: Entity<ResizableState>,
+    /// The pane that had the keys last.
+    last_pane: Pane,
     /// Follows the light or dark appearance of the window, and the theme,
     /// and the bar.
     _subscriptions: [Subscription; 3],
+}
+
+/// One of the two panes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pane {
+    /// The upper pane, or the only one.
+    Log,
+    /// The lower pane, with the lines that pass.
+    Matches,
 }
 
 /// The log on screen.
@@ -91,8 +118,14 @@ struct Log {
     indexing: Option<Indexing>,
     /// The progress the log on screen was taken at.
     shown: Progress,
-    /// Shows why copying failed.
+    /// Shows why copying failed, and follows presses on lines.
     copy_failed: Subscription,
+    /// Follows presses on lines.
+    _pressed: Subscription,
+    /// Whether the view shows the lines that pass, in place of all lines.
+    in_place: bool,
+    /// The pane below, once it was on screen.
+    lower: Option<Lower>,
     /// The scan of each chip that was on while it was shown, by version.
     scans: HashMap<u64, ChipScan>,
     /// The versions of the chips that are on, sorted.
@@ -101,6 +134,30 @@ struct Log {
     applied: Applied,
     combining: Option<Combining>,
     fixed: Option<Fixed>,
+}
+
+/// The pane below the whole log, with the lines that pass. Kept while it is
+/// not on screen, so that it can come back as it was.
+struct Lower {
+    view: Entity<LogView>,
+    /// The lines it shows.
+    matches: Matches,
+    fixed: Option<Fixed>,
+    /// Whether it is on screen.
+    shown: bool,
+    /// While it is not on screen: where it comes back.
+    gone: Option<Gone>,
+    /// Shows why copying failed.
+    copy_failed: Subscription,
+    _pressed: Subscription,
+}
+
+/// How a pane that went comes back as if it had been on screen all the
+/// time, unless the upper pane moved since.
+struct Gone {
+    fixed: Fixed,
+    /// `LogView::moves` of the upper pane when it went.
+    upper_moves: u64,
 }
 
 /// The lines of a log, without filters.
@@ -230,11 +287,7 @@ impl MainView {
             cx.observe_global_in::<Theme>(window, |this, _, cx| this.restyle(cx)),
             cx.subscribe_in(&bar, window, |this, _, event, window, cx| match event {
                 BarEvent::Changed => cx.notify(),
-                BarEvent::Done => {
-                    if let Some(log) = &this.log {
-                        log.view.focus_handle(cx).focus(window, cx);
-                    }
-                }
+                BarEvent::Done => this.focus_last_pane(window, cx),
             }),
         ];
         Self {
@@ -248,13 +301,195 @@ impl MainView {
             go_to_line: None,
             bar,
             logs: 0,
+            in_place: false,
+            panes: cx.new(|_| ResizableState::default()),
+            last_pane: Pane::Log,
             _subscriptions: subscriptions,
         }
     }
 
-    /// `None` while no file is open.
+    /// The upper pane, or the only pane. `None` while no file is open.
     pub fn log_view(&self) -> Option<&Entity<LogView>> {
         self.log.as_ref().map(|log| &log.view)
+    }
+
+    /// The lower pane. `None` unless the window is split and a chip is on.
+    pub fn matches_view(&self) -> Option<&Entity<LogView>> {
+        self.log.as_ref()?.shown_lower().map(|lower| &lower.view)
+    }
+
+    /// Whether the lines that pass are shown in place of the whole log.
+    pub fn is_in_place(&self) -> bool {
+        self.in_place
+    }
+
+    /// Switches between split and in place, unless a dialog is shown.
+    fn switch_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        self.in_place = !self.in_place;
+        app::set_menus(self.in_place, cx);
+        let Some(log) = &mut self.log else { return };
+        log.in_place = self.in_place;
+        // Without chips both modes show the same.
+        if !log.key.is_empty() {
+            if self.in_place {
+                self.hide_lower(window, cx);
+            }
+            if let Some(log) = &mut self.log {
+                log.push_upper(true, cx);
+            }
+        }
+        // After a switch, the lower pane comes where the upper pane is.
+        if let Some(lower) = self.log.as_mut().and_then(|log| log.lower.as_mut()) {
+            lower.gone = None;
+        }
+        self.sync_lower(window, cx);
+        cx.notify();
+    }
+
+    /// Shows the lower pane, or hides it, as the mode and the chips ask.
+    fn sync_lower(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(log) = &self.log else { return };
+        let wanted = !log.in_place && !log.key.is_empty();
+        let shown = log.shown_lower().is_some();
+        if wanted && !shown {
+            self.bring_lower(window, cx);
+        } else if !wanted && shown {
+            self.hide_lower(window, cx);
+        }
+    }
+
+    /// Puts the lower pane on screen: as it was if it went for the chips
+    /// only, else at the first line that passes at or after the fixed line
+    /// of the upper pane.
+    fn bring_lower(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(log) = &mut self.log else { return };
+        let upper = log.view.read(cx);
+        let anchor = Fixed::of(upper).line;
+        let upper_moves = upper.moves();
+        if log.lower.is_none() {
+            let style = self.style.clone();
+            let view = cx.new(|cx| LogView::new(Rc::new(SyntheticLog::new(0)), style, cx));
+            let copy_failed = subscribe_copy_failed(&view, window, cx);
+            let pressed = follow_pane(Pane::Matches, &view, cx);
+            log.lower = Some(Lower {
+                view,
+                matches: Matches::new([], 0),
+                fixed: None,
+                shown: false,
+                gone: None,
+                copy_failed,
+                _pressed: pressed,
+            });
+        }
+        let Some(lower) = &mut log.lower else { return };
+        let moves = lower.view.read(cx).moves();
+        let back = lower
+            .gone
+            .take()
+            .filter(|gone| gone.upper_moves == upper_moves);
+        lower.fixed = Some(match back {
+            Some(gone) => Fixed {
+                moves,
+                ..gone.fixed
+            },
+            None => {
+                lower.view.update(cx, |view, cx| {
+                    view.scroll_to_column(ColumnPosition::default(), cx);
+                });
+                Fixed {
+                    line: anchor,
+                    height: 0.,
+                    selection: None,
+                    moves,
+                }
+            }
+        });
+        lower.shown = true;
+        log.push_lower(false, cx);
+        cx.notify();
+    }
+
+    /// Takes the lower pane off screen, and gives its keys to the upper pane.
+    fn hide_lower(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(log) = &mut self.log else { return };
+        let upper_moves = log.view.read(cx).moves();
+        let Some(lower) = log.lower.as_mut().filter(|lower| lower.shown) else {
+            return;
+        };
+        let view = lower.view.read(cx);
+        let fixed = lower
+            .fixed
+            .take()
+            .filter(|fixed| fixed.moves == view.moves())
+            .unwrap_or_else(|| Fixed::of(view));
+        let focused = view.focus_handle(cx).is_focused(window);
+        lower.gone = Some(Gone { fixed, upper_moves });
+        lower.shown = false;
+        lower.matches = Matches::new([], 0);
+        // It lets go of its lines. Copying holds them as long as it needs.
+        lower.view.update(cx, |view, cx| {
+            view.set_source(Rc::new(SyntheticLog::new(0)), cx);
+        });
+        if focused {
+            log.view.focus_handle(cx).focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// A press on `line` of `pane` shows the line in the other pane, while
+    /// split.
+    fn pressed(&mut self, pane: Pane, line: u64, cx: &mut Context<Self>) {
+        let Some(log) = &self.log else { return };
+        let Some(lower) = log.shown_lower() else {
+            return;
+        };
+        match pane {
+            Pane::Log => lower.follow(line, cx),
+            Pane::Matches => {
+                if let Some(number) = lower.matches.nth(line) {
+                    log.view.update(cx, |view, cx| view.go_to_line(number, cx));
+                }
+            }
+        }
+    }
+
+    /// Gives the keys to the pane that had them last, or to the upper pane
+    /// if that one is gone.
+    fn focus_last_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(log) = &self.log else { return };
+        let view = match (self.last_pane, log.shown_lower()) {
+            (Pane::Matches, Some(lower)) => &lower.view,
+            _ => &log.view,
+        };
+        view.focus_handle(cx).focus(window, cx);
+    }
+
+    /// Remembers which pane has the keys, before something else takes them.
+    fn note_focus(&mut self, window: &Window, cx: &App) {
+        let Some(log) = &self.log else { return };
+        if log.view.focus_handle(cx).is_focused(window) {
+            self.last_pane = Pane::Log;
+        } else if log
+            .shown_lower()
+            .is_some_and(|lower| lower.view.focus_handle(cx).is_focused(window))
+        {
+            self.last_pane = Pane::Matches;
+        }
+    }
+
+    /// Gives the keys to `pane`, if it is on screen.
+    fn focus_pane(&mut self, pane: Pane, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(log) = &self.log else { return };
+        let view = match pane {
+            Pane::Log => Some(&log.view),
+            Pane::Matches => log.shown_lower().map(|lower| &lower.view),
+        };
+        if let Some(view) = view {
+            view.focus_handle(cx).focus(window, cx);
+        }
     }
 
     /// The color of chip `n`.
@@ -275,6 +510,7 @@ impl MainView {
         if self.log.is_none() || window.has_active_dialog(cx) {
             return;
         }
+        self.note_focus(window, cx);
         self.bar.update(cx, |bar, cx| bar.focus_field(window, cx));
     }
 
@@ -300,8 +536,11 @@ impl MainView {
     fn restyle(&mut self, cx: &mut Context<Self>) {
         self.style = log_style(cx);
         if let Some(log) = &self.log {
-            let style = self.style.clone();
-            log.view.update(cx, |view, cx| view.set_style(style, cx));
+            let views = log.lower.iter().map(|lower| &lower.view);
+            for view in [&log.view].into_iter().chain(views) {
+                let style = self.style.clone();
+                view.update(cx, |view, cx| view.set_style(style, cx));
+            }
         }
         cx.notify();
     }
@@ -312,6 +551,7 @@ impl MainView {
         if self.log.is_none() || window.has_active_dialog(cx) {
             return;
         }
+        self.note_focus(window, cx);
         let form = cx.new(|cx| Form::new(window, cx));
         let main = cx.weak_entity();
         let first = Cell::new(true);
@@ -346,7 +586,7 @@ impl MainView {
                         // As wide as `Cancel`.
                         .child(div().size_full().child(go)),
                 )
-                .on_ok(move |_, _, cx| {
+                .on_ok(move |_, window, cx| {
                     let typed = ok_form.read(cx).text(cx);
                     let went = main.update(cx, |main, cx| main.go_to_line(&typed, cx));
                     match went {
@@ -355,7 +595,11 @@ impl MainView {
                             false
                         }
                         // Gone to the line, or the window is gone.
-                        Ok(Ok(())) | Err(_) => true,
+                        Ok(Ok(())) | Err(_) => {
+                            // At once, not after the dialog has faded.
+                            let _ = main.update(cx, |main, cx| main.focus_last_pane(window, cx));
+                            true
+                        }
                     }
                 })
         });
@@ -375,6 +619,13 @@ impl MainView {
             return Err(go_to_line::past_the_end(log.line_count, indexing));
         }
         let index = line - 1;
+        if !log.in_place {
+            log.view.update(cx, |view, cx| view.go_to_line(index, cx));
+            if let Some(lower) = log.shown_lower() {
+                lower.follow(index, cx);
+            }
+            return Ok(());
+        }
         let shown = match &log.applied.matches {
             None => index,
             Some(matches) if matches.contains(index) => matches.rank(index),
@@ -454,17 +705,17 @@ impl MainView {
             window.close_dialog_by_id(id, cx);
         }
         view.focus_handle(cx).focus(window, cx);
-        let copy_failed = cx.subscribe_in(&view, window, |_, _, error: &CopyError, window, cx| {
-            let reason = match error {
-                CopyError::TooLarge => "The selection is larger than 100 MB.",
-                CopyError::Unreadable => "Some of the lines can no longer be read.",
-            };
-            alert("Cannot copy".into(), reason.into(), window, cx);
-        });
+        self.last_pane = Pane::Log;
+        let copy_failed = subscribe_copy_failed(&view, window, cx);
+        let pressed = follow_pane(Pane::Log, &view, cx);
         window.set_window_title(title);
         self.replaced.retain(|(view, _)| view.upgrade().is_some());
         if let Some(old) = self.log.take() {
             self.replaced.push((old.view.downgrade(), old.copy_failed));
+            if let Some(lower) = old.lower {
+                self.replaced
+                    .push((lower.view.downgrade(), lower.copy_failed));
+            }
         }
         self.logs += 1;
         self.log = Some(Log {
@@ -479,6 +730,9 @@ impl MainView {
                 total: 0,
             },
             copy_failed,
+            _pressed: pressed,
+            in_place: self.in_place,
+            lower: None,
             scans: HashMap::new(),
             key: Vec::new(),
             applied: Applied::default(),
@@ -517,10 +771,12 @@ impl MainView {
 
     /// Scans the log for the chips that are on, and shows what they found
     /// so far.
-    fn update_filters(&mut self, cx: &mut Context<Self>) {
+    fn update_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let chips = self.bar.read(cx).chips().to_vec();
         let Some(log) = &mut self.log else { return };
         log.follow_chips(&chips);
+        self.sync_lower(window, cx);
+        let Some(log) = &mut self.log else { return };
         log.advance_scans();
         let counts = log.counts(&chips);
         self.bar.update(cx, |bar, _| bar.set_counts(counts));
@@ -789,35 +1045,109 @@ impl Log {
         }
     }
 
-    /// Puts the lines that pass on screen. While a line is fixed, it keeps
-    /// its height; it is fixed when the chips that are on changed.
-    fn push(&mut self, filters_changed: bool, cx: &mut App) {
-        let source = self.source();
-        let view = self.view.read(cx);
-        let fixed = self
-            .fixed
-            .take()
-            .filter(|fixed| fixed.moves == view.moves());
-        let fixed = match fixed {
-            Some(fixed) => fixed,
-            None if filters_changed => Fixed::of(view),
-            None => {
-                self.view.update(cx, |view, cx| view.set_source(source, cx));
-                return;
-            }
-        };
-        let mut fixed = fixed;
-        let viewport = Viewport {
-            line_count: source.line_count(),
-            ..view.viewport()
-        };
-        let (position, selection) = fixed.place(self.applied.matches.as_ref(), viewport);
-        self.view.update(cx, |view, cx| {
-            view.show_at(source, position, selection, cx);
-            fixed.moves = view.moves();
-        });
-        self.fixed = Some(fixed);
+    /// The lower pane, while it is on screen.
+    fn shown_lower(&self) -> Option<&Lower> {
+        self.lower.as_ref().filter(|lower| lower.shown)
     }
+
+    /// Puts the lines on screen: the lines that pass in place, or all lines
+    /// above and the lines that pass below.
+    fn push(&mut self, filters_changed: bool, cx: &mut App) {
+        self.push_upper(filters_changed && self.in_place, cx);
+        self.push_lower(filters_changed, cx);
+    }
+
+    /// Puts the lines of the upper pane on screen. `changed` tells that it
+    /// shows other lines than before: the chips that are on, or the mode.
+    fn push_upper(&mut self, changed: bool, cx: &mut App) {
+        if self.in_place {
+            let source = self.source();
+            let matches = self.applied.matches.as_ref();
+            place(&self.view, &mut self.fixed, source, matches, changed, cx);
+        } else {
+            let source = self.base.source();
+            place(&self.view, &mut self.fixed, source, None, changed, cx);
+        }
+    }
+
+    /// Puts the lines that pass in the lower pane, if it is on screen.
+    fn push_lower(&mut self, filters_changed: bool, cx: &mut App) {
+        let Some(lower) = self.lower.as_mut().filter(|lower| lower.shown) else {
+            return;
+        };
+        let matches = self
+            .applied
+            .matches
+            .clone()
+            .unwrap_or_else(|| Matches::new([], 0));
+        let source = Rc::new(FilteredLog {
+            base: self.base.source(),
+            matches: matches.clone(),
+        });
+        place(
+            &lower.view,
+            &mut lower.fixed,
+            source,
+            Some(&matches),
+            filters_changed,
+            cx,
+        );
+        lower.matches = matches;
+    }
+}
+
+impl Lower {
+    /// Goes to the first line it shows at or after `line` of the whole log,
+    /// and selects it if it is that line. Goes to its last line if none is.
+    fn follow(&self, line: u64, cx: &mut App) {
+        let count = self.matches.len();
+        if count == 0 {
+            return;
+        }
+        let rank = self.matches.rank(line);
+        self.view.update(cx, |view, cx| {
+            if rank >= count {
+                view.show_line(count - 1, cx);
+            } else if self.matches.nth(rank) == Some(line) {
+                view.go_to_line(rank, cx);
+            } else {
+                view.show_line(rank, cx);
+            }
+        });
+    }
+}
+
+/// Shows `source` in `view`, the lines of the whole log that pass `matches`,
+/// or all lines. While a line is fixed, it keeps its height; it is fixed
+/// when `changed` tells that other lines are shown than before.
+fn place(
+    view: &Entity<LogView>,
+    fixed: &mut Option<Fixed>,
+    source: Rc<dyn LineSource>,
+    matches: Option<&Matches>,
+    changed: bool,
+    cx: &mut App,
+) {
+    let read = view.read(cx);
+    let kept = fixed.take().filter(|fixed| fixed.moves == read.moves());
+    let mut kept = match kept {
+        Some(kept) => kept,
+        None if changed => Fixed::of(read),
+        None => {
+            view.update(cx, |view, cx| view.set_source(source, cx));
+            return;
+        }
+    };
+    let viewport = Viewport {
+        line_count: source.line_count(),
+        ..read.viewport()
+    };
+    let (position, selection) = kept.place(matches, viewport);
+    view.update(cx, |view, cx| {
+        view.show_at(source, position, selection, cx);
+        kept.moves = view.moves();
+    });
+    *fixed = Some(kept);
 }
 
 impl Fixed {
@@ -902,6 +1232,28 @@ impl Fixed {
     }
 }
 
+/// Follows presses on the lines of `pane`.
+fn follow_pane(pane: Pane, view: &Entity<LogView>, cx: &mut Context<MainView>) -> Subscription {
+    cx.subscribe(view, move |this, _, event: &Pressed, cx| {
+        this.pressed(pane, event.line, cx);
+    })
+}
+
+/// Shows the dialog `Cannot copy` when copying from `view` fails.
+fn subscribe_copy_failed(
+    view: &Entity<LogView>,
+    window: &mut Window,
+    cx: &mut Context<MainView>,
+) -> Subscription {
+    cx.subscribe_in(view, window, |_, _, error: &CopyError, window, cx| {
+        let reason = match error {
+            CopyError::TooLarge => "The selection is larger than 100 MB.",
+            CopyError::Unreadable => "Some of the lines can no longer be read.",
+        };
+        alert("Cannot copy".into(), reason.into(), window, cx);
+    })
+}
+
 /// Shows a dialog of the app.
 fn alert(title: String, text: String, window: &mut Window, cx: &mut App) {
     let title = SharedString::from(title);
@@ -933,28 +1285,36 @@ impl Focusable for MainView {
 impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.update_log(cx);
-        self.update_filters(cx);
+        self.update_filters(window, cx);
         if self.log.as_ref().and_then(Log::news).is_some() {
             self.watch_next_frame(window, cx);
         }
         let (left, right) = self.status_texts();
         let content = match &self.log {
-            Some(log) => div()
-                .flex_1()
-                .min_h_0()
-                .relative()
-                .child(log.view.clone())
-                .when(log.shows_no_match(), |content| {
-                    content.child(
-                        v_flex()
-                            .absolute()
-                            .inset_0()
-                            .items_center()
-                            .justify_center()
-                            .child(Label::new(NO_MATCH)),
-                    )
-                })
-                .into_any_element(),
+            Some(log) => {
+                let no_match = log.shows_no_match();
+                match log.shown_lower() {
+                    None => pane(LOG_PANE, &log.view, no_match, false).into_any_element(),
+                    Some(lower) => div()
+                        .flex_1()
+                        .min_h_0()
+                        .child(
+                            v_resizable(PANES)
+                                .with_state(&self.panes)
+                                .child(
+                                    resizable_panel().child(pane(LOG_PANE, &log.view, false, true)),
+                                )
+                                // The line of the border lies between the panes.
+                                .child(resizable_panel().pt(px(1.)).child(pane(
+                                    MATCHES_PANE,
+                                    &lower.view,
+                                    no_match,
+                                    true,
+                                ))),
+                        )
+                        .into_any_element(),
+                }
+            }
             None => v_flex()
                 .flex_1()
                 .items_center()
@@ -976,17 +1336,66 @@ impl Render for MainView {
             .when_some(focus, |main, focus| main.track_focus(&focus))
             .size_full()
             .bg(cx.theme().background)
+            // Before a click takes the keys from a pane.
+            .capture_any_mouse_down(cx.listener(|this, _, window, cx| this.note_focus(window, cx)))
             .on_action(cx.listener(|this, _: &Open, window, cx| this.choose_file(window, cx)))
             .on_action(cx.listener(|this, _: &GoToLine, window, cx| this.ask_for_line(window, cx)))
             .on_action(cx.listener(|this, _: &AddFilter, window, cx| this.add_filter(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &FilterInPlace, window, cx| this.switch_mode(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &FocusLogPane, window, cx| {
+                this.focus_pane(Pane::Log, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &FocusMatchesPane, window, cx| {
+                this.focus_pane(Pane::Matches, window, cx);
+            }))
             .when(self.log.is_some(), |main| main.child(self.bar.clone()))
             .child(content)
             .child(
                 StatusBar::new()
-                    .left(div().id(STATUS_LEFT).child(Label::new(left)))
-                    .right(div().id(STATUS_RIGHT).child(Label::new(right))),
+                    .left(div().id(STATUS_LEFT).child(Label::new(left)).test_support())
+                    .right(
+                        div()
+                            .id(STATUS_RIGHT)
+                            .child(Label::new(right))
+                            .test_support(),
+                    ),
             )
     }
+}
+
+/// The element around a pane, with `No matching lines` over it if
+/// `no_match`. It fills the panel of the panes if `in_panel`, else what is
+/// left between the bars.
+fn pane(
+    id: &'static str,
+    view: &Entity<LogView>,
+    no_match: bool,
+    in_panel: bool,
+) -> impl IntoElement {
+    let message: Option<AnyElement> = no_match.then(|| {
+        v_flex()
+            .absolute()
+            .inset_0()
+            .items_center()
+            .justify_center()
+            .child(Label::new(NO_MATCH))
+            .into_any_element()
+    });
+    div()
+        .id(id)
+        .relative()
+        .map(|pane| {
+            if in_panel {
+                pane.size_full()
+            } else {
+                pane.flex_1().min_h_0()
+            }
+        })
+        .child(view.clone())
+        .children(message)
+        .test_support()
 }
 
 /// The fonts and colors of the log, from the theme.
