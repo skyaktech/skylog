@@ -125,15 +125,23 @@ async fn ac2_while_go_to_line_is_open_the_switch_does_nothing(cx: &mut TestAppCo
     ui.settle();
     ui.type_text("4");
     ui.switch();
-    ui.menu(MENU, ITEM);
-    assert_mode(&mut ui, false, "with Go to Line open");
+    assert_mode(&mut ui, false, "Cmd-Option-S with Go to Line open");
+    assert!(ui.has_lower(), "the lower pane went after Cmd-Option-S");
     let line = ui.read(|window, _| text_field(window, "Line"));
     assert_eq!(
         line,
         Some(("4".to_string(), true)),
-        "the dialog lost the keys or its text"
+        "the dialog lost the keys or its text after Cmd-Option-S"
     );
-    assert!(ui.has_lower(), "the lower pane went");
+    ui.menu(MENU, ITEM);
+    assert_mode(&mut ui, false, "the item with Go to Line open");
+    assert!(ui.has_lower(), "the lower pane went after the item");
+    let line = ui.read(|window, _| text_field(window, "Line"));
+    assert_eq!(
+        line,
+        Some(("4".to_string(), true)),
+        "the dialog lost the keys or its text after the item"
+    );
 }
 
 #[gpui_kit::test]
