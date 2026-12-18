@@ -253,7 +253,8 @@ pub struct Ui {
 }
 
 impl Ui {
-    /// Sets the app up and opens its window.
+    /// Sets the app up, opens its window, and switches it to in place: the
+    /// one filtered pane of spec M3-2.
     pub async fn start(options: Options, cx: &mut TestAppContext) -> Self {
         cx.update(app::init);
         let opened = cx.update(|cx| app::open(options, cx));
@@ -264,6 +265,12 @@ impl Ui {
             main,
         };
         ui.act(|_, _| {});
+        ui.press("cmd-alt-s");
+        let main = ui.main.clone();
+        assert!(
+            ui.read(|_, cx| main.read(cx).is_in_place()),
+            "Cmd-Option-S did not switch to in place"
+        );
         ui
     }
 
