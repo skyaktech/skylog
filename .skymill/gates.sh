@@ -4,6 +4,7 @@
 # Usage: .skymill/gates.sh [all|build|lint|types|test|e2e]
 #        .skymill/gates.sh focus <test file>...
 #        .skymill/gates.sh retry <stage>
+#        .skymill/gates.sh unread
 # Exit 0 = pass. Anything else = fail. No model overrides this result.
 #
 # Fill in each stage with the command your project already uses (ideally the
@@ -40,6 +41,12 @@ stage_focus() { :; }
 # Running the whole stage again is always right. When that takes long, run only
 # the tests that failed, plus everything the failure kept from running.
 stage_retry() { "stage_$1"; }
+
+# Files that no stage above reads, as git pathspecs, one per line. A new run
+# skips the gates on its base when only these files, specs and skymill's own
+# role agents changed since all gates last passed. List a file only when no
+# build, linter or test looks at it, for example: printf '%s\n' AGENTS.md docs
+unread_files() { :; }
 
 # Keep the calls to run_stage plain statements. Called from "if", "&&" or
 # "||", bash would ignore "set -e" inside the stage, and a failing command in
@@ -79,8 +86,11 @@ case "${1:-all}" in
     run_stage retry "$2"
     exit $?
     ;;
+  unread)
+    unread_files
+    ;;
   *)
-    echo "usage: $0 [all|build|lint|types|test|e2e] | focus <test file>... | retry test|e2e" >&2
+    echo "usage: $0 [all|build|lint|types|test|e2e] | focus <test file>... | retry test|e2e | unread" >&2
     exit 64
     ;;
 esac
