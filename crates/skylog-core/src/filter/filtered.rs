@@ -39,4 +39,15 @@ impl<S: LineSource> LineSource for Filtered<S> {
     fn characters(&self, index: u64, columns: Range<u64>) -> Option<Vec<Character>> {
         self.source.characters(self.matches.nth(index)?, columns)
     }
+
+    /// Past the last line, the first line that has not been looked at.
+    fn number(&self, index: u64) -> u64 {
+        self.matches
+            .nth(index)
+            .unwrap_or_else(|| self.matches.scanned())
+    }
+
+    fn number_count(&self) -> u64 {
+        self.source.number_count()
+    }
 }

@@ -15,7 +15,7 @@ use memchr::memmem::Finder;
 use regex::bytes::{Regex, RegexBuilder};
 
 pub use filtered::Filtered;
-pub use matches::{Matches, Role, combine};
+pub use matches::{Matches, Role, combine, combine_after};
 pub use scan::{Scan, ScanError};
 
 /// Bytes of a line that a scan looks at.

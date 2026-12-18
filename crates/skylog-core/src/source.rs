@@ -36,6 +36,18 @@ pub trait LineSource {
         let line = self.line(index)?;
         Some(columns::characters_of_line(&line, columns))
     }
+
+    /// The place of line `index` in the whole log, counted from 0, for a log
+    /// that shows some lines of another. The default is `index`.
+    fn number(&self, index: u64) -> u64 {
+        index
+    }
+
+    /// How many lines the whole log has, whose numbers [`LineSource::number`]
+    /// gives. The default is `line_count`.
+    fn number_count(&self) -> u64 {
+        self.line_count()
+    }
 }
 
 /// A character of a line as it is in the file: a tab is a tab, and bytes
