@@ -303,6 +303,7 @@ async fn ac13_the_status_bar_counts_shown_and_all_lines(cx: &mut TestAppContext)
         ui.add(&Chip::include(text));
         ui.wait_for("the left status", left.to_string(), Ui::left_status)
             .await;
+        ui.wait_until_scanned().await;
         assert_eq!(ui.status().1, size, "the right text");
         ui.remove_all();
     }
