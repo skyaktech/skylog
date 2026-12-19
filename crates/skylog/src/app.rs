@@ -25,7 +25,8 @@ actions!(
         AddFilter,
         FilterInPlace,
         FocusLogPane,
-        FocusMatchesPane
+        FocusMatchesPane,
+        StopFiltering
     ]
 );
 
@@ -60,6 +61,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-l", GoToLine, None),
         KeyBinding::new("cmd-alt-f", AddFilter, None),
         KeyBinding::new("cmd-alt-s", FilterInPlace, None),
+        KeyBinding::new("cmd-.", StopFiltering, None),
         // Only in a pane: the filter field keeps what it makes of them.
         KeyBinding::new("cmd-alt-up", FocusLogPane, Some(log_view::KEY_CONTEXT)),
         KeyBinding::new(
@@ -69,7 +71,7 @@ pub fn init(cx: &mut App) {
         ),
     ]);
     cx.on_action(|_: &Quit, cx| cx.quit());
-    set_menus(false, cx);
+    set_menus(false, ScanItem::Grey, cx);
     cx.on_window_closed(|cx, _| {
         if cx.windows().is_empty() {
             cx.quit();
@@ -78,8 +80,23 @@ pub fn init(cx: &mut App) {
     .detach();
 }
 
+/// What the third item of the menu `Filter` shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ScanItem {
+    /// `Stop Filtering`: at least one chip scans.
+    Stop,
+    /// `Continue Filtering`: no chip scans, and a chip that is on is stopped.
+    Continue,
+    /// `Stop Filtering`, grey.
+    Grey,
+}
+
 /// Sets the menus, with a checkmark at `Filter in Place` if `in_place`.
-pub(crate) fn set_menus(in_place: bool, cx: &mut App) {
+pub(crate) fn set_menus(in_place: bool, scan: ScanItem, cx: &mut App) {
+    let scan_name = match scan {
+        ScanItem::Continue => "Continue Filtering",
+        ScanItem::Stop | ScanItem::Grey => "Stop Filtering",
+    };
     cx.set_menus([
         Menu::new("skylog").items([MenuItem::action("Quit skylog", Quit)]),
         Menu::new("File").items([MenuItem::action("Open…", Open)]),
@@ -90,6 +107,7 @@ pub(crate) fn set_menus(in_place: bool, cx: &mut App) {
         Menu::new("Filter").items([
             MenuItem::action("Add Filter", AddFilter),
             MenuItem::action("Filter in Place", FilterInPlace).checked(in_place),
+            MenuItem::action(scan_name, StopFiltering).disabled(scan == ScanItem::Grey),
         ]),
         Menu::new("Go").items([MenuItem::action("Go to Line…", GoToLine)]),
     ]);

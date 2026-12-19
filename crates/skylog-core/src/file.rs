@@ -645,6 +645,21 @@ impl Clone for FileLog {
     }
 }
 
+/// How far into the file a line is, without reading the file.
+impl FileLog {
+    /// The length of the file when it was opened.
+    pub fn file_len(&self) -> u64 {
+        self.shared.len
+    }
+
+    /// Where line `line` starts, or a little before: where the last line
+    /// at or before it whose start is known starts. Never gets less for a
+    /// later line, also in a later snapshot.
+    pub fn position_before(&self, line: u64) -> u64 {
+        self.known_start_before(line).1
+    }
+}
+
 /// What a scan of the file needs, past the block cache.
 impl FileLog {
     pub(crate) fn chunk_size(&self) -> u64 {

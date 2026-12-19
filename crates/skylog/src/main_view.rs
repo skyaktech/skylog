@@ -40,8 +40,11 @@ use skylog_core::{
 };
 
 use crate::{
-    app::{self, AddFilter, FilterInPlace, FocusLogPane, FocusMatchesPane, GoToLine, Open},
-    filter_bar::{BarEvent, Chip, FilterBar},
+    app::{
+        self, AddFilter, FilterInPlace, FocusLogPane, FocusMatchesPane, GoToLine, Open, ScanItem,
+        StopFiltering,
+    },
+    filter_bar::{BarEvent, Chip, ChipStatus, FilterBar},
     go_to_line::{self, Form},
     log_view::{LogStyle, LogView, Pressed},
     status,
@@ -91,6 +94,9 @@ pub struct MainView {
     panes: Entity<ResizableState>,
     /// The pane that had the keys last.
     last_pane: Pane,
+    /// What the menus show: `Filter in Place` checked, and the item that
+    /// stops and continues scans.
+    menus: (bool, ScanItem),
     /// Follows the light or dark appearance of the window, and the theme,
     /// and the bar.
     _subscriptions: [Subscription; 3],
@@ -185,8 +191,17 @@ impl Base {
     /// Scans the lines that `earlier` does not cover.
     fn scan(&self, pattern: &Pattern, earlier: &Matches) -> Scan {
         match self {
-            Self::Generated(log) => Scan::lines(Arc::new(*log), pattern),
+            Self::Generated(log) => Scan::lines_after(Arc::new(*log), pattern, earlier),
             Self::File(log) => Scan::file_after(log, pattern, earlier),
+        }
+    }
+
+    /// How much of the log the first `scanned` lines are: lines of all
+    /// lines, or for a file bytes of its size.
+    fn part(&self, scanned: u64) -> (u64, u64) {
+        match self {
+            Self::Generated(log) => (scanned, log.line_count()),
+            Self::File(log) => (log.position_before(scanned), log.file_len()),
         }
     }
 }
@@ -200,6 +215,8 @@ struct ChipScan {
     matches: Matches,
     /// A line could no longer be read.
     failed: bool,
+    /// Stopped by `Stop Filtering`, until `Continue Filtering`.
+    stopped: bool,
 }
 
 /// What each chip that is on has looked at: version, lines looked at and
@@ -304,6 +321,7 @@ impl MainView {
             in_place: false,
             panes: cx.new(|_| ResizableState::default()),
             last_pane: Pane::Log,
+            menus: (false, ScanItem::Grey),
             _subscriptions: subscriptions,
         }
     }
@@ -329,7 +347,7 @@ impl MainView {
             return;
         }
         self.in_place = !self.in_place;
-        app::set_menus(self.in_place, cx);
+        self.sync_menus(cx);
         let Some(log) = &mut self.log else { return };
         log.in_place = self.in_place;
         // Without chips both modes show the same.
@@ -876,6 +894,34 @@ impl MainView {
         });
     }
 
+    /// Sets the menus anew if what they show changed.
+    fn sync_menus(&mut self, cx: &mut App) {
+        let item = self.log.as_ref().map_or(ScanItem::Grey, Log::scan_item);
+        let menus = (self.in_place, item);
+        if self.menus != menus {
+            self.menus = menus;
+            app::set_menus(self.in_place, item, cx);
+        }
+    }
+
+    /// `Stop Filtering` or `Continue Filtering`, as the menu shows it.
+    /// Nothing while the item is grey or a dialog is shown.
+    fn stop_or_continue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        let chips = self.bar.read(cx).chips().to_vec();
+        let Some(log) = &mut self.log else { return };
+        log.follow_chips(&chips);
+        match log.scan_item() {
+            ScanItem::Stop => log.stop_scans(cx),
+            ScanItem::Continue => log.continue_scans(),
+            ScanItem::Grey => return,
+        }
+        self.sync_menus(cx);
+        cx.notify();
+    }
+
     fn status_texts(&self) -> (SharedString, SharedString) {
         match &self.log {
             Some(log) => {
@@ -884,7 +930,7 @@ impl MainView {
                     (Some(matches), false) => status::filtered(matches.len(), log.line_count),
                     (None, false) => status::filtered(log.line_count, log.line_count),
                 };
-                (left.into(), log.right.clone())
+                (left.into(), log.right_text())
             }
             None => Default::default(),
         }
@@ -914,8 +960,15 @@ impl Log {
                     scan: Some(self.base.scan(&chip.pattern, &none)),
                     matches: none,
                     failed: false,
+                    stopped: false,
                 }
             });
+        }
+        // A chip that is off does not scan. What it found stays.
+        for chip in chips.iter().filter(|chip| !chip.on) {
+            if let Some(scan) = self.scans.get_mut(&chip.version) {
+                scan.scan = None;
+            }
         }
         let mut key: Vec<u64> = chips
             .iter()
@@ -926,10 +979,14 @@ impl Log {
         self.key = key;
     }
 
-    /// Takes what the scans found, and goes on with the lines indexed since.
+    /// Takes what the scans found, and goes on with the lines indexed since,
+    /// for the chips that are on and not stopped.
     fn advance_scans(&mut self) {
         let lines = self.base.line_count();
-        for scan in self.scans.values_mut() {
+        for (version, scan) in &mut self.scans {
+            if scan.stopped || self.key.binary_search(version).is_err() {
+                continue;
+            }
             if let Some(running) = &scan.scan {
                 let finished = running.is_finished();
                 scan.matches = running.matches();
@@ -955,24 +1012,143 @@ impl Log {
             && scan.matches.scanned() >= self.base.line_count()
     }
 
-    /// The number each chip shows, by version.
-    fn counts(&self, chips: &[Chip]) -> HashMap<u64, SharedString> {
+    /// Whether the scan of a chip that is on goes on: it is not stopped,
+    /// and has not looked at every line.
+    fn is_scanning(&self, scan: &ChipScan) -> bool {
+        !scan.stopped && !scan.failed && !self.is_complete(scan)
+    }
+
+    /// The scans of the chips that are on.
+    fn on_scans(&self) -> impl Iterator<Item = &ChipScan> {
+        self.key
+            .iter()
+            .filter_map(|version| self.scans.get(version))
+    }
+
+    /// The value of the bar of a scan, from 0 to 100.
+    fn bar_value(&self, scan: &ChipScan) -> f32 {
+        let (done, total) = self.base.part(scan.matches.scanned());
+        if total == 0 {
+            0.
+        } else {
+            (done.min(total) as f64 * 100. / total as f64) as f32
+        }
+    }
+
+    /// What each chip that is on shows of its scan, by version.
+    fn counts(&self, chips: &[Chip]) -> HashMap<u64, ChipStatus> {
         chips
             .iter()
             .filter(|chip| chip.on)
             .filter_map(|chip| {
                 let scan = self.scans.get(&chip.version)?;
                 let count = status::grouped(scan.matches.len());
-                let text = if scan.failed {
-                    format!("{count} (incomplete)")
+                let (text, progress) = if scan.failed {
+                    (format!("{count} (incomplete)"), None)
                 } else if self.is_complete(scan) {
-                    count
+                    (count, None)
+                } else if scan.stopped {
+                    (format!("{count} (stopped)"), Some(self.bar_value(scan)))
                 } else {
-                    format!("{count}…")
+                    (format!("{count}…"), Some(self.bar_value(scan)))
                 };
-                Some((chip.version, text.into()))
+                let status = ChipStatus {
+                    count: text.into(),
+                    progress,
+                };
+                Some((chip.version, status))
             })
             .collect()
+    }
+
+    /// What the third item of the menu `Filter` does.
+    fn scan_item(&self) -> ScanItem {
+        if self.on_scans().any(|scan| self.is_scanning(scan)) {
+            ScanItem::Stop
+        } else if self.on_scans().any(|scan| scan.stopped) {
+            ScanItem::Continue
+        } else {
+            ScanItem::Grey
+        }
+    }
+
+    /// The right text of the status bar: indexing wins, then the least part
+    /// of the chips that scan, then `Filtering stopped`.
+    fn right_text(&self) -> SharedString {
+        if self.indexing.is_some() {
+            return self.right.clone();
+        }
+        let least = self
+            .on_scans()
+            .filter(|scan| self.is_scanning(scan))
+            .map(|scan| self.base.part(scan.matches.scanned()))
+            .min_by(|(done, total), (other_done, other_total)| {
+                let left = u128::from((*done).min(*total)) * u128::from(*other_total);
+                let right = u128::from((*other_done).min(*other_total)) * u128::from(*total);
+                left.cmp(&right)
+            });
+        match least {
+            Some((done, total)) => status::filtering(done, total).into(),
+            None if self.on_scans().any(|scan| scan.stopped) => status::FILTERING_STOPPED.into(),
+            None => self.right.clone(),
+        }
+    }
+
+    /// Stops the scans of the chips that are on and scan. What they found
+    /// stays, and so do the lines shown.
+    fn stop_scans(&mut self, cx: &mut App) {
+        let lines = self.base.line_count();
+        let indexed = self.indexing.is_none();
+        for version in &self.key {
+            let Some(scan) = self.scans.get_mut(version) else {
+                continue;
+            };
+            if scan.stopped || scan.failed {
+                continue;
+            }
+            // Dropping it cancels the work, without waiting for it.
+            scan.scan = None;
+            // One that has looked at every line has ended.
+            scan.stopped = !(indexed && scan.matches.scanned() >= lines);
+        }
+        self.combine_now(cx);
+    }
+
+    /// Lets every stopped chip scan again from where it stopped, also those
+    /// that are off once they are on.
+    fn continue_scans(&mut self) {
+        for scan in self.scans.values_mut() {
+            scan.stopped = false;
+        }
+    }
+
+    /// Shows at once what the chips found, while the same chips are on as
+    /// in the lines shown: only the lines found since are combined.
+    fn combine_now(&mut self, cx: &mut App) {
+        if self.key.is_empty() || self.applied.key != self.key {
+            return;
+        }
+        let Some(earlier) = self.applied.matches.clone() else {
+            return;
+        };
+        let stamp = self.stamp();
+        self.combining = None;
+        if self.applied.stamp == stamp {
+            return;
+        }
+        let matches = {
+            let sets: Vec<(Role, &Matches)> = self
+                .on_scans()
+                .map(|scan| (scan.role, &scan.matches))
+                .collect();
+            combine_after(&sets, stamp.lines, &earlier)
+        };
+        let applied = Applied {
+            key: self.key.clone(),
+            stamp,
+            matches: Some(matches),
+        };
+        self.apply(applied, cx);
     }
 
     /// What the chips that are on have found so far.
@@ -1286,6 +1462,7 @@ impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.update_log(cx);
         self.update_filters(window, cx);
+        self.sync_menus(cx);
         if self.log.as_ref().and_then(Log::news).is_some() {
             self.watch_next_frame(window, cx);
         }
@@ -1344,6 +1521,9 @@ impl Render for MainView {
             .on_action(
                 cx.listener(|this, _: &FilterInPlace, window, cx| this.switch_mode(window, cx)),
             )
+            .on_action(cx.listener(|this, _: &StopFiltering, window, cx| {
+                this.stop_or_continue(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &FocusLogPane, window, cx| {
                 this.focus_pane(Pane::Log, window, cx);
             }))

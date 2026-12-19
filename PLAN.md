@@ -141,7 +141,7 @@ Riskiest first. Each ends in something runnable. From M1 on, built with skymill,
 | M0 | Workspace, pinned toolchain and deps, LogView on 1 billion fake lines | 120 fps, exact scroll at the last line. Built; the on-screen look at 120 Hz is still open |
 | M1 | Core: reader, index, line lookup | Matches naive implementation in property tests, index target met |
 | M2 | Open real files, select, copy, go to line, horizontal scroll, themes | 8 GB file usable while indexing |
-| M3 | Chips, split pane, sync, in-place toggle, progress, cancel. Coloring what a chip matches is a spec of its own after the in-place toggle. Chips, split pane, sync and the in-place toggle are done (M3-1 to M3-3) | Filter targets met, UI never blocks |
+| M3 | Chips, split pane, sync, in-place toggle, progress, cancel. Coloring what a chip matches is a spec of its own after the in-place toggle. Chips, split pane, sync and the in-place toggle are done (M3-1 to M3-3), progress and cancel with M3-4 | Filter targets met, UI never blocks |
 | M4 | Find with highlight, next/previous | Works in both panes |
 | M5 | Follow, rotation, truncation | Survives append, truncate and replace tests |
 | M6 | Highlighters, marks, minimap | Rules saved and reloaded |

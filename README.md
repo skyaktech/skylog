@@ -24,6 +24,7 @@ Without a file, the window offers to open one. `--lines` shows a generated log i
 | Enter, Shift-Enter | In the filter field: add a chip that includes, or excludes, the lines it matches |
 | Escape | In the filter field: empty it, end changing a chip, and go back to the log |
 | Cmd-Option-S | Show the lines that pass in place of the whole log, or in a pane below it again |
+| Cmd-. | Stop the chips that are still looking, or let them go on |
 | Cmd-Option-Up, Cmd-Option-Down | Go to the upper pane, the lower pane |
 | Up, Down | One line |
 | Page Up, Page Down | One screen |
@@ -48,7 +49,9 @@ Dragging above, below or beside the text scrolls the log, faster the further awa
 
 ## Filter
 
-The bar above the log turns a text into a chip. A chip includes the lines it matches, or excludes them. The lines that pass are those that match at least one include chip, without those that match an exclude chip. `Regex` makes the text a regular expression, `Match case` tells upper and lower case apart. Each chip shows how many lines match it, with `…` while it is still looking.
+The bar above the log turns a text into a chip. A chip includes the lines it matches, or excludes them. The lines that pass are those that match at least one include chip, without those that match an exclude chip. `Regex` makes the text a regular expression, `Match case` tells upper and lower case apart. Each chip shows how many lines match it, with `…` while it is still looking, and a bar along its bottom edge that tells how far it is. The status bar tells it for all of them, `Filtering 42%`, for the chip that is least far. A chip that is off does not look, and goes on from where it was when it is on again.
+
+`Stop Filtering` in the Filter menu, or Cmd-., stops the chips that are still looking. They keep what they found, with `(stopped)` after their number, and so do the lines shown. `Continue Filtering`, the same item and key then, lets them go on from where they stopped.
 
 While a chip is on, the window has two panes: the whole log above, the lines that pass below, each with its number in the whole file. A click on a line in one pane shows that line in the other. The border between them can be dragged. `Filter in Place` in the Filter menu, or Cmd-Option-S, shows the lines that pass in place of the whole log, in one pane.
 

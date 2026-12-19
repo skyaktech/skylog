@@ -3,11 +3,11 @@
 //! switched off and on, changed and removed. Which lines pass is up to
 //! `MainView`, which tells each chip what to show as its number.
 
-use std::collections::HashMap;
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use gpui_kit::{
     App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
-    IntoElement, Render, SharedString, Subscription, TestSupportExt as _, Window,
+    IntoElement, Pixels, Render, SharedString, Subscription, TestSupportExt as _, Window,
     base::Toggle as BaseToggle,
     component::{
         ActiveTheme as _, IconName, Sizable as _,
@@ -15,6 +15,7 @@ use gpui_kit::{
         h_flex,
         input::{Escape, Input, InputEvent, InputState},
         label::Label,
+        progress::Progress,
         v_flex,
     },
     div, hsla,
@@ -37,6 +38,13 @@ pub const CHIP: &str = "filter-chip";
 pub const SWITCH: &str = "switch";
 pub const COUNT: &str = "count";
 pub const REMOVE: &str = "remove";
+/// Within a chip: the bar of a chip that scans or is stopped.
+pub const PROGRESS: &str = "progress";
+
+/// The accessible label of the bar.
+const PROGRESS_LABEL: &str = "Scan progress";
+/// How high the bar is.
+const PROGRESS_HEIGHT: f32 = 3.;
 
 /// The label of the field.
 const FIELD_LABEL: &str = "Filter";
@@ -88,6 +96,15 @@ impl Chip {
     }
 }
 
+/// What a chip that is on shows of its scan.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ChipStatus {
+    /// The number: `1,234…`.
+    pub count: SharedString,
+    /// The value of the bar, from 0 to 100, while it scans or is stopped.
+    pub progress: Option<f32>,
+}
+
 /// A chip being changed, with the toggles of before the change.
 struct Editing {
     version: u64,
@@ -103,8 +120,14 @@ pub struct FilterBar {
     chips: Vec<Chip>,
     editing: Option<Editing>,
     next_version: u64,
-    /// What each chip shows as its number, by version.
-    counts: HashMap<u64, SharedString>,
+    /// What each chip shows of its scan, by version.
+    counts: HashMap<u64, ChipStatus>,
+    /// How wide each chip was drawn last, in the order on screen.
+    widths: Rc<RefCell<Vec<Pixels>>>,
+    /// A chip just switched off by a click keeps its width until the
+    /// pointer leaves it, so that a second click of a double click still
+    /// hits it: its number is gone.
+    held: Option<(u64, Pixels)>,
     _subscriptions: [Subscription; 1],
 }
 
@@ -135,6 +158,8 @@ impl FilterBar {
             editing: None,
             next_version: 0,
             counts: HashMap::new(),
+            widths: Rc::default(),
+            held: None,
             _subscriptions: [subscription],
         }
     }
@@ -148,9 +173,9 @@ impl FilterBar {
         self.chips.get(n).map(|chip| color(chip.color))
     }
 
-    /// What each chip shows as its number, by version. Shown from the next
+    /// What each chip shows of its scan, by version. Shown from the next
     /// frame on.
-    pub fn set_counts(&mut self, counts: HashMap<u64, SharedString>) {
+    pub fn set_counts(&mut self, counts: HashMap<u64, ChipStatus>) {
         self.counts = counts;
     }
 
@@ -299,6 +324,14 @@ impl FilterBar {
         };
         let chip = &mut self.chips[index];
         chip.on = !chip.on;
+        self.held = if chip.on {
+            None
+        } else {
+            self.widths
+                .borrow()
+                .get(index)
+                .map(|width| (version, *width))
+        };
         if event.click_count() == 2 {
             let (text, regex, case) = (chip.text.clone(), chip.regex, chip.case);
             let toggles = match self.editing.take() {
@@ -357,7 +390,7 @@ impl FilterBar {
         );
         let color = color(chip.color);
         let version = chip.version;
-        let count = self.counts.get(&version).cloned().unwrap_or_default();
+        let ChipStatus { count, progress } = self.counts.get(&version).cloned().unwrap_or_default();
         let editing = self
             .editing
             .as_ref()
@@ -371,6 +404,10 @@ impl FilterBar {
         } else {
             (bg, muted)
         };
+        let held = self
+            .held
+            .filter(|(held, _)| *held == version && !chip.on)
+            .map(|(_, width)| width);
         let strike = chip.role == Role::Exclude;
         let switch = BaseToggle::new(SWITCH)
             .pressed(chip.on)
@@ -385,6 +422,8 @@ impl FilterBar {
             .items_center()
             .gap_1()
             .min_w_0()
+            // Over the width a chip holds.
+            .flex_grow(1.)
             .pl_2()
             .py_0p5()
             .text_color(foreground)
@@ -415,13 +454,34 @@ impl FilterBar {
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.remove_chip(version, window, cx);
             }));
+        // Along the bottom edge, inside the border, over the padding: the
+        // chip is as high as without it.
+        let bar = progress.map(|value| {
+            Progress::new(PROGRESS)
+                .value(value)
+                .color(color)
+                .accessibility_label(PROGRESS_LABEL)
+                .absolute()
+                .left_0()
+                .bottom_0()
+                .h(px(PROGRESS_HEIGHT))
+                .rounded_none()
+        });
         h_flex()
             .id((CHIP, n))
             .test_support()
+            .relative()
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                if !hovered && this.held.is_some_and(|(held, _)| held == version) {
+                    this.held = None;
+                    cx.notify();
+                }
+            }))
             // A click keeps the keys where they are.
             .capture_any_mouse_down(|_, window, _| window.prevent_default())
             .max_w(px(CHIP_MAX_WIDTH))
             .min_w_0()
+            .when_some(held, |chip, width| chip.min_w(width))
             .rounded_md()
             .border_1()
             .when(editing, |chip| chip.border_2().border_dashed())
@@ -430,6 +490,7 @@ impl FilterBar {
             .text_sm()
             .child(switch)
             .child(remove)
+            .children(bar)
     }
 }
 
@@ -538,7 +599,19 @@ impl Render for FilterBar {
                         .flex_1()
                         .min_h_0()
                         .overflow_y_scroll()
-                        .child(h_flex().flex_wrap().gap_1().children(chips)),
+                        .child(
+                            h_flex()
+                                .flex_wrap()
+                                .gap_1()
+                                .on_children_prepainted({
+                                    let widths = self.widths.clone();
+                                    move |bounds, _, _| {
+                                        *widths.borrow_mut() =
+                                            bounds.iter().map(|bounds| bounds.size.width).collect();
+                                    }
+                                })
+                                .children(chips),
+                        ),
                 )
             })
     }
