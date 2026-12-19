@@ -382,12 +382,13 @@ impl LogView {
         cx.notify();
     }
 
-    /// The lines that get a strip at the left edge, or none.
+    /// The lines that get a strip at the left edge, or none. Strips without
+    /// lines only set their color.
     pub fn set_strips(&mut self, strips: Option<Strips>, cx: &mut Context<Self>) {
         if let Some(strips) = &strips {
             self.strip_color = strips.color;
         }
-        self.strips = strips;
+        self.strips = strips.filter(|strips| !strips.lines.is_empty());
         cx.notify();
     }
 
@@ -1034,7 +1035,11 @@ impl LogView {
                     |columns: &Range<u64>| {
                         let left = left_of(columns.start).max(text_area.left());
                         let right = left_of(columns.end).min(text_area.right());
-                        Bounds::from_corners(point(left, top), point(right, top + line_height))
+                        // A row partly above or below the text area is cut
+                        // at its edge.
+                        let upper = top.max(text_area.top());
+                        let lower = (top + line_height).min(text_area.bottom()).max(upper);
+                        Bounds::from_corners(point(left, upper), point(right, lower))
                     },
                 );
                 let strip = self

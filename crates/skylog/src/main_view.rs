@@ -471,7 +471,7 @@ impl MainView {
         lower.view.update(cx, |view, cx| {
             view.set_source(Rc::new(SyntheticLog::new(0)), cx);
         });
-        log.view.update(cx, |view, cx| view.set_strips(None, cx));
+        log.push_strips(cx);
         if focused {
             log.view.focus_handle(cx).focus(window, cx);
         }
@@ -780,6 +780,9 @@ impl MainView {
             fixed: None,
             highlights: Default::default(),
         });
+        if let Some(log) = &self.log {
+            log.push_strips(cx);
+        }
         cx.notify();
     }
 
@@ -1034,13 +1037,26 @@ impl Log {
     }
 
     /// Gives the upper pane a strip for each line of the lower pane, while
-    /// that is on screen.
+    /// that is on screen. Every pane gets the color of the strips, also
+    /// while none has any.
     fn push_strips(&self, cx: &mut App) {
-        let strips = self.shown_lower().map(|lower| Strips {
-            lines: lower.matches.clone(),
-            color: cx.theme().primary,
-        });
-        self.view.update(cx, |view, cx| view.set_strips(strips, cx));
+        let color = cx.theme().primary;
+        let none = || Matches::new([], 0);
+        let lines = self
+            .shown_lower()
+            .map_or_else(none, |lower| lower.matches.clone());
+        let strips = Strips { lines, color };
+        self.view
+            .update(cx, |view, cx| view.set_strips(Some(strips), cx));
+        if let Some(lower) = &self.lower {
+            let strips = Strips {
+                lines: none(),
+                color,
+            };
+            lower
+                .view
+                .update(cx, |view, cx| view.set_strips(Some(strips), cx));
+        }
     }
 
     /// Takes what the scans found, and goes on with the lines indexed since,

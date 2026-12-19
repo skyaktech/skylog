@@ -55,6 +55,9 @@ struct Shared {
     /// Where the line after the one read last starts, so that reading lines
     /// one after another needs no lookup.
     next_line: Mutex<Option<index::Checkpoint>>,
+    /// Where the line looked up last starts, so that reading the same line
+    /// again, as for each color in it, needs no lookup either.
+    this_line: Mutex<Option<index::Checkpoint>>,
     /// The long line read last only as far as needed, to read on from there.
     reading: Mutex<Option<Reading>>,
 }
@@ -146,6 +149,7 @@ impl Shared {
             cache: BlockCache::new(chunk_size as usize),
             line_maps: LineMaps::default(),
             next_line: Mutex::default(),
+            this_line: Mutex::default(),
             reading: Mutex::default(),
         };
         Ok((Arc::new(shared), start))
@@ -233,24 +237,37 @@ impl FileLog {
 
     /// Where line `index` starts. Below `line_count`.
     fn line_start(&self, index: u64) -> Option<u64> {
-        let next = *self
+        let known = |line: &Mutex<Option<index::Checkpoint>>| {
+            line.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .filter(|known| known.line == index)
+                .map(|known| known.offset)
+        };
+        let start = match known(&self.shared.this_line).or_else(|| known(&self.shared.next_line)) {
+            Some(start) => start,
+            None => {
+                let checkpoint = self.shared.read_index().checkpoint_before(index);
+                if checkpoint.line == index {
+                    checkpoint.offset
+                } else {
+                    let mut start = None;
+                    self.walk_line(index, |at, _| {
+                        start = Some(at);
+                        ControlFlow::Break(())
+                    })?;
+                    start?
+                }
+            }
+        };
+        *self
             .shared
-            .next_line
+            .this_line
             .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if let Some(next) = next.filter(|next| next.line == index) {
-            return Some(next.offset);
-        }
-        let checkpoint = self.shared.read_index().checkpoint_before(index);
-        if checkpoint.line == index {
-            return Some(checkpoint.offset);
-        }
-        let mut start = None;
-        self.walk_line(index, |at, _| {
-            start = Some(at);
-            ControlFlow::Break(())
-        })?;
-        start
+            .unwrap_or_else(PoisonError::into_inner) = Some(index::Checkpoint {
+            line: index,
+            offset: start,
+        });
+        Some(start)
     }
 
     /// Line `index`, which starts at `start`: its text if it has no more than
