@@ -1,7 +1,7 @@
 ---
 id: M3-5
 title: Color what the chips match, and mark the lines that pass
-status: approved     # draft | approved | implemented
+status: implemented  # draft | approved | implemented
 ui: false            # true = user-facing change, QA step runs
 risk: medium         # low | medium | high (informs who merges, and how carefully)
 source: https://github.com/skyaktech/skylog/issues/3
