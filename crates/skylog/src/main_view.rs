@@ -46,7 +46,7 @@ use crate::{
     },
     filter_bar::{BarEvent, Chip, ChipStatus, FilterBar},
     go_to_line::{self, Form},
-    log_view::{LogStyle, LogView, Pressed},
+    log_view::{Highlight, LogStyle, LogView, Pressed, Strips},
     status,
 };
 
@@ -67,6 +67,8 @@ const PANES: &str = "panes";
 const TITLE: &str = "skylog";
 /// Shown when no line passes the chips.
 const NO_MATCH: &str = "No matching lines";
+/// The opacity of what a chip colors in the log.
+const MATCH_OPACITY: f32 = 0.35;
 
 pub struct MainView {
     style: LogStyle,
@@ -140,6 +142,9 @@ struct Log {
     applied: Applied,
     combining: Option<Combining>,
     fixed: Option<Fixed>,
+    /// What the chips that are on color in the panes, and the version and
+    /// color of each.
+    highlights: (Vec<(u64, Hsla)>, Vec<Highlight>),
 }
 
 /// The pane below the whole log, with the lines that pass. Kept while it is
@@ -279,6 +284,16 @@ impl LineSource for FilteredLog {
         self.base.characters(self.matches.nth(index)?, columns)
     }
 
+    fn matched(
+        &self,
+        index: u64,
+        pattern: &Pattern,
+        columns: Range<u64>,
+    ) -> Option<Vec<Range<u64>>> {
+        self.base
+            .matched(self.matches.nth(index)?, pattern, columns)
+    }
+
     fn number(&self, index: u64) -> u64 {
         self.matches
             .nth(index)
@@ -389,7 +404,12 @@ impl MainView {
         let upper_moves = upper.moves();
         if log.lower.is_none() {
             let style = self.style.clone();
-            let view = cx.new(|cx| LogView::new(Rc::new(SyntheticLog::new(0)), style, cx));
+            let highlights = log.highlights.1.clone();
+            let view = cx.new(|cx| {
+                let mut view = LogView::new(Rc::new(SyntheticLog::new(0)), style, cx);
+                view.set_highlights(highlights, cx);
+                view
+            });
             let copy_failed = subscribe_copy_failed(&view, window, cx);
             let pressed = follow_pane(Pane::Matches, &view, cx);
             log.lower = Some(Lower {
@@ -451,6 +471,7 @@ impl MainView {
         lower.view.update(cx, |view, cx| {
             view.set_source(Rc::new(SyntheticLog::new(0)), cx);
         });
+        log.view.update(cx, |view, cx| view.set_strips(None, cx));
         if focused {
             log.view.focus_handle(cx).focus(window, cx);
         }
@@ -559,6 +580,7 @@ impl MainView {
                 let style = self.style.clone();
                 view.update(cx, |view, cx| view.set_style(style, cx));
             }
+            log.push_strips(cx);
         }
         cx.notify();
     }
@@ -756,6 +778,7 @@ impl MainView {
             applied: Applied::default(),
             combining: None,
             fixed: None,
+            highlights: Default::default(),
         });
         cx.notify();
     }
@@ -793,6 +816,9 @@ impl MainView {
         let chips = self.bar.read(cx).chips().to_vec();
         let Some(log) = &mut self.log else { return };
         log.follow_chips(&chips);
+        let bar = self.bar.read(cx);
+        let colors: Vec<Option<Hsla>> = (0..chips.len()).map(|n| bar.chip_color(n)).collect();
+        log.highlight(&chips, &colors, cx);
         self.sync_lower(window, cx);
         let Some(log) = &mut self.log else { return };
         log.advance_scans();
@@ -977,6 +1003,44 @@ impl Log {
             .collect();
         key.sort_unstable();
         self.key = key;
+    }
+
+    /// Colors what the chips that are on match, in every pane, each in the
+    /// color of its chip in `colors`. Nothing changes while the chips do not.
+    fn highlight(&mut self, chips: &[Chip], colors: &[Option<Hsla>], cx: &mut App) {
+        let on = || {
+            chips
+                .iter()
+                .zip(colors)
+                .filter(|(chip, _)| chip.on)
+                .filter_map(|(chip, color)| Some((chip, color.as_ref()?.opacity(MATCH_OPACITY))))
+        };
+        let key: Vec<(u64, Hsla)> = on().map(|(chip, color)| (chip.version, color)).collect();
+        if key == self.highlights.0 {
+            return;
+        }
+        let highlights: Vec<Highlight> = on()
+            .map(|(chip, color)| Highlight {
+                pattern: chip.pattern.clone(),
+                color,
+            })
+            .collect();
+        let views = self.lower.iter().map(|lower| &lower.view);
+        for view in [&self.view].into_iter().chain(views) {
+            let highlights = highlights.clone();
+            view.update(cx, |view, cx| view.set_highlights(highlights, cx));
+        }
+        self.highlights = (key, highlights);
+    }
+
+    /// Gives the upper pane a strip for each line of the lower pane, while
+    /// that is on screen.
+    fn push_strips(&self, cx: &mut App) {
+        let strips = self.shown_lower().map(|lower| Strips {
+            lines: lower.matches.clone(),
+            color: cx.theme().primary,
+        });
+        self.view.update(cx, |view, cx| view.set_strips(strips, cx));
     }
 
     /// Takes what the scans found, and goes on with the lines indexed since,
@@ -1269,6 +1333,7 @@ impl Log {
             cx,
         );
         lower.matches = matches;
+        self.push_strips(cx);
     }
 }
 

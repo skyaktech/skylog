@@ -10,6 +10,7 @@ mod matches;
 mod scan;
 
 use std::fmt;
+use std::ops::Range;
 
 use memchr::memmem::Finder;
 use regex::bytes::{Regex, RegexBuilder};
@@ -20,6 +21,10 @@ pub use scan::{Scan, ScanError};
 
 /// Bytes of a line that a scan looks at.
 pub const LINE_LIMIT: usize = 4 * 1024 * 1024;
+
+/// How many columns before and after the asked ones `LineSource::matched`
+/// looks at.
+pub const MATCH_MARGIN: u64 = 1000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Case {
@@ -76,6 +81,70 @@ impl Pattern {
             Matcher::Text(finder) => finder.find(text).is_some(),
             Matcher::Regex(regex) => regex.is_match(text),
         }
+    }
+
+    /// Where it matches in these bytes: from left to right, none
+    /// overlapping and none empty. A text is looked for again after the end
+    /// of each match.
+    pub fn find(&self, text: &[u8]) -> Vec<Range<usize>> {
+        self.find_in(text, 0..text.len())
+    }
+
+    /// The matches that lie in `span` of `text`, looked for from its start.
+    /// `^`, `$`, `\b` and the like see the bytes around it, but a match never
+    /// goes past its end.
+    pub(crate) fn find_in(&self, text: &[u8], span: Range<usize>) -> Vec<Range<usize>> {
+        let mut found = Vec::new();
+        match &self.matcher {
+            Matcher::Text(finder) => {
+                let mut at = span.start;
+                while let Some(start) = finder.find(&text[at..span.end]) {
+                    let start = at + start;
+                    let end = start + finder.needle().len();
+                    found.push(start..end);
+                    at = end;
+                }
+            }
+            Matcher::Regex(regex) if span == (0..text.len()) => {
+                found.extend(
+                    regex
+                        .find_iter(text)
+                        .map(|found| found.range())
+                        .filter(|range| !range.is_empty()),
+                );
+            }
+            Matcher::Regex(regex) => {
+                // The character after the span is there for what looks at
+                // it, and a match that goes into it is looked for again
+                // without it.
+                let around = &text[..text.len().min(span.end + 4)];
+                let within = &text[..span.end];
+                let mut at = span.start;
+                while at < span.end {
+                    let Some(next) = regex.find_at(around, at) else {
+                        break;
+                    };
+                    if next.start() >= span.end {
+                        break;
+                    }
+                    let range = if next.end() <= span.end {
+                        next.range()
+                    } else {
+                        match regex.find_at(within, at) {
+                            Some(next) => next.range(),
+                            None => break,
+                        }
+                    };
+                    if range.is_empty() {
+                        at = range.end + 1;
+                    } else {
+                        at = range.end;
+                        found.push(range);
+                    }
+                }
+            }
+        }
+        found
     }
 }
 

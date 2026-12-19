@@ -4,6 +4,7 @@ use std::fmt::Write as _;
 use std::ops::Range;
 
 use crate::columns;
+use crate::filter::Pattern;
 
 /// Random access to the lines of a log.
 pub trait LineSource {
@@ -35,6 +36,26 @@ pub trait LineSource {
     fn characters(&self, index: u64, columns: Range<u64>) -> Option<Vec<Character>> {
         let line = self.line(index)?;
         Some(columns::characters_of_line(&line, columns))
+    }
+
+    /// The columns of line `index` that `pattern` matches, among `columns`:
+    /// those of every character that has at least one byte in a match, from
+    /// left to right, none overlapping and none empty. The default takes the
+    /// line from `line`.
+    ///
+    /// Only the near part of the line is searched: its characters that lie
+    /// at least partly in the columns from `MATCH_MARGIN` before `columns`
+    /// to `MATCH_MARGIN` after, and only in the first `LINE_LIMIT` bytes of
+    /// the line. `None` past the last line, or if the line can no longer be
+    /// read.
+    fn matched(
+        &self,
+        index: u64,
+        pattern: &Pattern,
+        columns: Range<u64>,
+    ) -> Option<Vec<Range<u64>>> {
+        let line = self.line(index)?;
+        Some(columns::matched_in_line(line.as_bytes(), pattern, columns))
     }
 
     /// The place of line `index` in the whole log, counted from 0, for a log

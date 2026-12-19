@@ -55,6 +55,8 @@ The bar above the log turns a text into a chip. A chip includes the lines it mat
 
 While a chip is on, the window has two panes: the whole log above, the lines that pass below, each with its number in the whole file. A click on a line in one pane shows that line in the other. The border between them can be dragged. `Filter in Place` in the Filter menu, or Cmd-Option-S, shows the lines that pass in place of the whole log, in one pane.
 
+What a chip that is on matches has the color of the chip, in every line on screen and in every pane: also in the upper pane, in lines that do not pass, and for a chip that excludes. Where two chips match the same text, the later one in the bar wins. In the upper pane, a strip at the left edge marks the lines that pass, those of the lower pane.
+
 | On a chip | Does |
 |---|---|
 | Click | Switch it off or on |
