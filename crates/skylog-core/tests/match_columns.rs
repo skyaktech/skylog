@@ -512,6 +512,71 @@ fn ac4_a_word_boundary_sees_the_line_around_the_near_part() {
 }
 
 #[test]
+fn ac4_a_word_boundary_sees_the_text_after_the_near_part() {
+    // The near part of 1,500..1,600 is 500..2,600, and an `a` follows it.
+    let line = "a".repeat(3_000);
+    let lines = Lines(vec![line.clone()]);
+    let dir = temp_dir();
+    let (_, file) = file_log(&dir, "boundary.log", format!("{line}\n").as_bytes());
+    let pattern = regex(r"a+\b");
+    for source in [&file as &dyn LineSource, &lines] {
+        assert_eq!(
+            matched(source, 0, &pattern, 1_500..1_600),
+            set(&[]),
+            "1500..1600"
+        );
+        assert_eq!(
+            matched(source, 0, &pattern, 0..400),
+            set(&[]),
+            "0..400, near part 0..1400"
+        );
+    }
+}
+
+#[test]
+fn ac4_an_end_anchor_sees_the_text_after_the_near_part() {
+    let line = digits(100_000);
+    let lines = Lines(vec![line.clone()]);
+    let dir = temp_dir();
+    let (_, file) = file_log(&dir, "end.log", format!("{line}\n").as_bytes());
+    let end = regex(r"\d+$");
+    for source in [&file as &dyn LineSource, &lines] {
+        assert_eq!(
+            matched(source, 0, &end, 50_000..50_400),
+            set(&[]),
+            "in the middle"
+        );
+        assert_eq!(
+            matched(source, 0, &end, 99_600..100_000),
+            set(&[(99_600, 100_000)]),
+            "at the end"
+        );
+    }
+}
+
+#[test]
+fn ac4_a_word_boundary_in_a_line_that_is_the_whole_near_part() {
+    // From columns 0..400 the near part is 0..1,400: the whole line.
+    let line = "a".repeat(1_200);
+    let lines = Lines(vec![line.clone()]);
+    let dir = temp_dir();
+    let (_, file) = file_log(&dir, "boundary_short.log", format!("{line}\n").as_bytes());
+    let pattern = regex(r"a+\b");
+    for source in [&file as &dyn LineSource, &lines] {
+        assert_eq!(
+            matched(source, 0, &pattern, 0..400),
+            set(&[(0, 400)]),
+            "0..400"
+        );
+        assert_eq!(
+            matched(source, 0, &pattern, 0..1_200),
+            set(&[(0, 1_200)]),
+            "0..1200"
+        );
+    }
+}
+
+#[test]
 fn ac4_a_line_that_is_the_whole_near_part_is_exact() {
     // Columns 0..500 of 1,500: the near part is the whole line.
     let line = digits(1_500);
