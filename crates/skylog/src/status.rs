@@ -32,12 +32,26 @@ pub fn size(bytes: u64) -> String {
 
 /// The part of a file that is indexed, rounded down: `Indexing 42%`.
 pub fn indexing(progress: Progress) -> String {
-    let percent = if progress.total == 0 {
+    format!("Indexing {}%", percent(progress.indexed, progress.total))
+}
+
+/// `Filtering stopped`
+pub const FILTERING_STOPPED: &str = "Filtering stopped";
+
+/// How far the chips are, rounded down: `Filtering 42%`. `done` of `total`,
+/// in any unit. 0 of 0 is `Filtering 0%`, and more than `total` is
+/// `Filtering 100%`.
+pub fn filtering(done: u64, total: u64) -> String {
+    format!("Filtering {}%", percent(done, total))
+}
+
+/// `done` of `total` in percent, rounded down, at most 100. 0 of 0 is 0.
+fn percent(done: u64, total: u64) -> u128 {
+    if total == 0 {
         0
     } else {
-        u128::from(progress.indexed.min(progress.total)) * 100 / u128::from(progress.total)
-    };
-    format!("Indexing {percent}%")
+        u128::from(done.min(total)) * 100 / u128::from(total)
+    }
 }
 
 /// The lines shown by the filters, of the lines of the whole log found so

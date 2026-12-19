@@ -149,13 +149,17 @@ impl Scan {
 
     /// Scans the lines of any log, through `LineSource::line`.
     pub fn lines(source: Arc<dyn LineSource + Send + Sync>, pattern: &Pattern) -> Self {
+        Self::lines_after(source, pattern, &Matches::new([], 0))
+    }
+
+    /// Like `lines`, but takes the lines that `earlier` covers from it.
+    pub fn lines_after(
+        source: Arc<dyn LineSource + Send + Sync>,
+        pattern: &Pattern,
+        earlier: &Matches,
+    ) -> Self {
         let line_count = source.line_count();
-        Self::start(
-            Source::Lines(source),
-            line_count,
-            pattern,
-            &Matches::new([], 0),
-        )
+        Self::start(Source::Lines(source), line_count, pattern, earlier)
     }
 
     fn start(source: Source, line_count: u64, pattern: &Pattern, earlier: &Matches) -> Self {
