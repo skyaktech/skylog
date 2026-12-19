@@ -47,7 +47,8 @@ actions!(
 
 /// The element id of the pane.
 pub const ID: &str = "log-view";
-const KEY_CONTEXT: &str = "LogView";
+/// The key context of the pane.
+pub const KEY_CONTEXT: &str = "LogView";
 
 const GUTTER_PADDING: Pixels = px(10.);
 const SCROLLBAR_WIDTH: Pixels = px(12.);
@@ -344,6 +345,21 @@ impl LogView {
             return;
         }
         self.selecting = Some(Selecting::new(TextPosition::whole_line(line), Unit::Lines));
+        self.center(line, cx);
+    }
+
+    /// Selects nothing, and scrolls the middle of `line`, counted from 0, to
+    /// the middle of the rows, or as far as scrolling goes. Does nothing past
+    /// the last line.
+    pub fn show_line(&mut self, line: u64, cx: &mut Context<Self>) {
+        if line >= self.source.line_count() {
+            return;
+        }
+        self.selecting = None;
+        self.center(line, cx);
+    }
+
+    fn center(&mut self, line: u64, cx: &mut Context<Self>) {
         self.moves += 1;
         let viewport = self.viewport;
         let top = ScrollPosition { line, offset: 0. };
@@ -685,6 +701,11 @@ impl LogView {
             pointer: at,
             on_text: true,
         });
+        if let Some((line, _)) = self.under(at)
+            && line < self.source.line_count()
+        {
+            cx.emit(Pressed { line });
+        }
         cx.notify();
     }
 
@@ -699,6 +720,7 @@ impl LogView {
         else {
             return;
         };
+        let pressed = line.start.line;
         match &mut self.selecting {
             Some(selecting) if event.modifiers.shift => {
                 // From the line of the first press.
@@ -713,6 +735,7 @@ impl LogView {
             pointer: at,
             on_text: false,
         });
+        cx.emit(Pressed { line: pressed });
         cx.notify();
     }
 
@@ -1261,6 +1284,15 @@ fn as_columns(position: ScrollPosition) -> ColumnPosition {
 
 /// Sent when copying failed.
 impl EventEmitter<CopyError> for LogView {}
+
+/// Sent when the left button is pressed on a line, on its text or its
+/// number. The line is counted from 0 in the lines the pane shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pressed {
+    pub line: u64,
+}
+
+impl EventEmitter<Pressed> for LogView {}
 
 impl Focusable for LogView {
     fn focus_handle(&self, _: &App) -> FocusHandle {

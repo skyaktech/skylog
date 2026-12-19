@@ -16,7 +16,18 @@ use crate::{
     main_view::MainView,
 };
 
-actions!(skylog, [Open, Quit, GoToLine, AddFilter]);
+actions!(
+    skylog,
+    [
+        Open,
+        Quit,
+        GoToLine,
+        AddFilter,
+        FilterInPlace,
+        FocusLogPane,
+        FocusMatchesPane
+    ]
+);
 
 const BENCH_GRACE: Duration = Duration::from_secs(3);
 
@@ -48,8 +59,27 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-l", GoToLine, None),
         KeyBinding::new("cmd-alt-f", AddFilter, None),
+        KeyBinding::new("cmd-alt-s", FilterInPlace, None),
+        // Only in a pane: the filter field keeps what it makes of them.
+        KeyBinding::new("cmd-alt-up", FocusLogPane, Some(log_view::KEY_CONTEXT)),
+        KeyBinding::new(
+            "cmd-alt-down",
+            FocusMatchesPane,
+            Some(log_view::KEY_CONTEXT),
+        ),
     ]);
     cx.on_action(|_: &Quit, cx| cx.quit());
+    set_menus(false, cx);
+    cx.on_window_closed(|cx, _| {
+        if cx.windows().is_empty() {
+            cx.quit();
+        }
+    })
+    .detach();
+}
+
+/// Sets the menus, with a checkmark at `Filter in Place` if `in_place`.
+pub(crate) fn set_menus(in_place: bool, cx: &mut App) {
     cx.set_menus([
         Menu::new("skylog").items([MenuItem::action("Quit skylog", Quit)]),
         Menu::new("File").items([MenuItem::action("Open…", Open)]),
@@ -57,15 +87,12 @@ pub fn init(cx: &mut App) {
             MenuItem::action("Copy", log_view::Copy),
             MenuItem::action("Select All", log_view::SelectAll),
         ]),
-        Menu::new("Filter").items([MenuItem::action("Add Filter", AddFilter)]),
+        Menu::new("Filter").items([
+            MenuItem::action("Add Filter", AddFilter),
+            MenuItem::action("Filter in Place", FilterInPlace).checked(in_place),
+        ]),
         Menu::new("Go").items([MenuItem::action("Go to Line…", GoToLine)]),
     ]);
-    cx.on_window_closed(|cx, _| {
-        if cx.windows().is_empty() {
-            cx.quit();
-        }
-    })
-    .detach();
 }
 
 /// Opens a window, on what the options say.
