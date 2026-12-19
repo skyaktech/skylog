@@ -44,7 +44,7 @@ The places of matches, in `skylog-core`:
 - **AC-1**: `Pattern::find` gives the places in a text that match, as ranges of bytes: all of them, from left to right, none overlapping and none empty. For a regex they are those of `find_iter` of the crate `regex`, without the empty ones. For a text, also in any case, the search goes on after the end of each match: `aa` in `aaaaa` is at `0..2` and `2..4`.
 - **AC-2**: `LineSource::matched(index, pattern, columns)` gives the columns of line `index` that the pattern matches, among `columns`: for each match of `Pattern::find` in the bytes of the line, the columns of every character that has at least one byte in it. The ranges come from left to right, none overlapping and none empty, and lie in `columns`. For line 5 of the file, a text `error` in any case, and columns `0..400`, it is `5..10`. For columns `7..9` it is `7..9`.
 - **AC-3**: A tab in a match gives all the columns the tab takes, a character that is two columns wide gives both, and a character without a width gives none. Bytes that are not UTF-8 are matched as a scan matches them, and give the column of the U+FFFD that is drawn for them. A match without columns gives nothing.
-- **AC-4**: Only the **near part** of a line is searched: its characters that lie at least partly in the columns from `MATCH_MARGIN` (1,000) before `columns` to 1,000 after. Matches are those `Pattern::find` gives when it starts at the start of the near part and stops at its end, so each lies completely in it. `^`, `$`, `\b` and the like see the line around the near part: `^` matches only at the start of the line. So for a line of 100,000 digits and the regex `^\d+`, columns `0..400` give `0..400`, and columns `50000..50400` give nothing. If the near part is the whole line, the result is exact.
+- **AC-4**: Only the **near part** of a line is searched: its characters that lie at least partly in the columns from `MATCH_MARGIN` (1,000) before `columns` to 1,000 after. Matches are those `Pattern::find` gives when it starts at the start of the near part and stops at its end, so each lies completely in it. `^`, `$`, `\b` and the like see the line around the near part, at both of its ends: `^` matches only at the start of the line, and an assertion at the end of the near part sees the text that follows it. So for a line of 100,000 digits and the regex `^\d+`, columns `0..400` give `0..400`, and columns `50000..50400` give nothing; and for a line of 3,000 `a` and the regex `a+\b`, columns `1500..1600` give nothing, because `\b` does not hold at the end of the near part. If the near part is the whole line, the result is exact.
 - **AC-5**: Nothing after the scanned part of a line is matched, and `$` matches at the end of the scanned part.
 - **AC-6**: `matched` gives `None` past the last line and for a line that can no longer be read, and no ranges for empty `columns`. A `FileLog`, a `SyntheticLog`, the default of the trait and a `Filtered` give the same for the same line.
 
@@ -92,7 +92,7 @@ Files, waiting, the endless scan, stopping and the huge file are as in the test 
 | AC-1 | unit | A text with and without case, `aa` in `aaaaa`, a regex with alternatives, `x*` and `\b`: no empty range. Against `find_iter` of `regex` for some regexes. Bytes that are not UTF-8 |
 | AC-2 | unit | The examples. Two matches in one line. `columns` that cut a match on each side, and that hold no match |
 | AC-3 | unit | A tab at column 3 inside a match. `日本` matched as a whole and by one character. `e` with U+0301 after it. The byte 0xFF with the regex `(?-u)\xFF`. A match of only U+200B |
-| AC-4 | unit | The digits example. A line of 100,000 columns with `needle` at 50,000, and one that straddles the start of the near part: not given. `\bab` in `xabab…`. A line of 1,500 columns from column 0: exact |
+| AC-4 | unit | The digits example. The `a+\b` example, and the same regex on a line of 1,200 `a` from columns `0..400`, whose near part is the whole line: `0..1200`. A line of 100,000 columns with `needle` at 50,000, and one that straddles the start of the near part: not given. `\bab` in `xabab…`. A line of 1,500 columns from column 0: exact |
 | AC-5 | unit | A `FileLog` with a line of 4 MB and 1,000 bytes, `needle` before and after the limit, and `e$` with an `e` as the last byte of the scanned part. At most 5 MB |
 | AC-6 | unit | Each kind of source on the same 100 lines, for three patterns. Index `line_count()`. A file cut to 0 bytes. `5..5` |
 | AC-7 | headless | The example, column by column for all six lines. Two chips: two different colors, the same opacity |
@@ -204,7 +204,9 @@ Then update the docs:
 - PLAN.md: in the row of M3, that coloring is done with this spec, and M3 with it.
 - AGENTS.md: the group `colored` under Speed.
 
-No new dependencies.
+One new dependency, in `skylog-core` only: `regex-automata` 0.4 (already in `Cargo.lock` as a dependency of `regex`), so that a search can be bounded to the near part while `^`, `$`, `\b` and the like still see the whole line, as AC-4 asks. The coder adds it to `Cargo.toml`, with the features it needs and the version pinned as the other dependencies are. No other new dependency, in any crate.
+
+How `Pattern` searches inside is up to the coder: only `Pattern::find` is part of the interface above.
 
 ## Open questions
 
