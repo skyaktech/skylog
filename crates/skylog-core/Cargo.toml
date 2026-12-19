@@ -22,6 +22,7 @@ bench = false
 memchr.workspace = true
 rayon.workspace = true
 regex.workspace = true
+regex-automata.workspace = true
 roaring.workspace = true
 unicode-width.workspace = true
 

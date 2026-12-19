@@ -14,6 +14,7 @@ use std::ops::Range;
 
 use memchr::memmem::Finder;
 use regex::bytes::{Regex, RegexBuilder};
+use regex_automata::{Input, meta, util::syntax};
 
 pub use filtered::Filtered;
 pub use matches::{Matches, Role, combine, combine_after};
@@ -42,7 +43,11 @@ pub struct Pattern {
 enum Matcher {
     /// A text with case.
     Text(Finder<'static>),
-    Regex(Regex),
+    Regex {
+        regex: Regex,
+        /// The same regex, for searches bounded to a span of a line.
+        bounded: meta::Regex,
+    },
 }
 
 impl Pattern {
@@ -54,13 +59,7 @@ impl Pattern {
         let matcher = match case {
             Case::Sensitive => Matcher::Text(Finder::new(text.as_bytes()).into_owned()),
             // Without a size limit: any text that is not empty is valid.
-            Case::Insensitive => Matcher::Regex(
-                RegexBuilder::new(&regex::escape(text))
-                    .case_insensitive(true)
-                    .size_limit(usize::MAX)
-                    .build()
-                    .map_err(|error| PatternError::Invalid(one_line(&error.to_string())))?,
-            ),
+            Case::Insensitive => regex_matcher(&regex::escape(text), case, None)?,
         };
         Ok(Self { matcher })
     }
@@ -71,7 +70,7 @@ impl Pattern {
             return Err(PatternError::Empty);
         }
         Ok(Self {
-            matcher: Matcher::Regex(build(pattern, case)?),
+            matcher: regex_matcher(pattern, case, Some(SIZE_LIMIT))?,
         })
     }
 
@@ -79,7 +78,7 @@ impl Pattern {
     pub fn is_match(&self, text: &[u8]) -> bool {
         match &self.matcher {
             Matcher::Text(finder) => finder.find(text).is_some(),
-            Matcher::Regex(regex) => regex.is_match(text),
+            Matcher::Regex { regex, .. } => regex.is_match(text),
         }
     }
 
@@ -90,9 +89,8 @@ impl Pattern {
         self.find_in(text, 0..text.len())
     }
 
-    /// The matches that lie in `span` of `text`, looked for from its start.
-    /// `^`, `$`, `\b` and the like see the bytes around it, but a match never
-    /// goes past its end.
+    /// The matches that lie in `span` of `text`, looked for from its start
+    /// to its end. `^`, `$`, `\b` and the like see the bytes around it.
     pub(crate) fn find_in(&self, text: &[u8], span: Range<usize>) -> Vec<Range<usize>> {
         let mut found = Vec::new();
         match &self.matcher {
@@ -105,7 +103,7 @@ impl Pattern {
                     at = end;
                 }
             }
-            Matcher::Regex(regex) if span == (0..text.len()) => {
+            Matcher::Regex { regex, .. } if span == (0..text.len()) => {
                 found.extend(
                     regex
                         .find_iter(text)
@@ -113,46 +111,50 @@ impl Pattern {
                         .filter(|range| !range.is_empty()),
                 );
             }
-            Matcher::Regex(regex) => {
-                // The character after the span is there for what looks at
-                // it, and a match that goes into it is looked for again
-                // without it.
-                let around = &text[..text.len().min(span.end + 4)];
-                let within = &text[..span.end];
-                let mut at = span.start;
-                while at < span.end {
-                    let Some(next) = regex.find_at(around, at) else {
-                        break;
-                    };
-                    if next.start() >= span.end {
-                        break;
-                    }
-                    let range = if next.end() <= span.end {
-                        next.range()
-                    } else {
-                        match regex.find_at(within, at) {
-                            Some(next) => next.range(),
-                            None => break,
-                        }
-                    };
-                    if range.is_empty() {
-                        at = range.end + 1;
-                    } else {
-                        at = range.end;
-                        found.push(range);
-                    }
-                }
+            Matcher::Regex { bounded, .. } => {
+                found.extend(
+                    bounded
+                        .find_iter(Input::new(text).span(span))
+                        .map(|found| found.range())
+                        .filter(|range| !range.is_empty()),
+                );
             }
         }
         found
     }
 }
 
-fn build(pattern: &str, case: Case) -> Result<Regex, PatternError> {
-    RegexBuilder::new(pattern)
-        .case_insensitive(case == Case::Insensitive)
+/// The size limit of `regex` by default.
+const SIZE_LIMIT: usize = 10 * (1 << 20);
+
+/// A regex, built twice: by `regex`, and by its engine with the same options,
+/// which can search in a span and still look around it.
+fn regex_matcher(
+    pattern: &str,
+    case: Case,
+    size_limit: Option<usize>,
+) -> Result<Matcher, PatternError> {
+    let insensitive = case == Case::Insensitive;
+    let regex = RegexBuilder::new(pattern)
+        .case_insensitive(insensitive)
+        .size_limit(size_limit.unwrap_or(usize::MAX))
         .build()
-        .map_err(|error| PatternError::Invalid(one_line(&error.to_string())))
+        .map_err(|error| PatternError::Invalid(one_line(&error.to_string())))?;
+    // As `regex::bytes::Regex` builds it.
+    let bounded = meta::Builder::new()
+        .configure(
+            meta::Config::new()
+                .utf8_empty(false)
+                .nfa_size_limit(size_limit),
+        )
+        .syntax(
+            syntax::Config::new()
+                .utf8(false)
+                .case_insensitive(insensitive),
+        )
+        .build(pattern)
+        .map_err(|error| PatternError::Invalid(one_line(&error.to_string())))?;
+    Ok(Matcher::Regex { regex, bounded })
 }
 
 /// The reason in an error message of the crate `regex`, which shows the
