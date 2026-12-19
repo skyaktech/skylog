@@ -1,7 +1,7 @@
 ---
 id: M3-4
 title: Show how far the chips have scanned, and stop and continue them
-status: approved     # draft | approved | implemented
+status: implemented   # draft | approved | implemented
 ui: false            # true = user-facing change, QA step runs
 risk: medium         # low | medium | high (informs who merges, and how carefully)
 source: https://github.com/skyaktech/skylog/issues/3
