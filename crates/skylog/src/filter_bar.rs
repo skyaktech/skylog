@@ -67,8 +67,10 @@ pub enum BarEvent {
 #[derive(Clone, Debug)]
 pub struct Chip {
     /// New whenever what it looks for changes, so that a changed chip is
-    /// scanned anew.
+    /// scanned anew. The role does not count.
     pub version: u64,
+    /// How often a change was submitted that left the version as it was.
+    pub changes: u64,
     pub text: String,
     pub role: Role,
     pub regex: bool,
@@ -81,7 +83,11 @@ pub struct Chip {
 
 impl Chip {
     fn is_same(&self, text: &str, role: Role, regex: bool, case: bool) -> bool {
-        self.text == text && self.role == role && self.regex == regex && self.case == case
+        self.role == role && self.looks_for(text, regex, case)
+    }
+
+    fn looks_for(&self, text: &str, regex: bool, case: bool) -> bool {
+        self.text == text && self.regex == regex && self.case == case
     }
 
     /// The accessible label: `Exclude regex a.b, match case`.
@@ -111,6 +117,17 @@ struct Editing {
     toggles: (bool, bool),
 }
 
+/// The last click that switched a chip.
+#[derive(Clone, Copy, Debug)]
+pub struct Switched {
+    /// Tells each such click apart from the ones before.
+    pub click: u64,
+    /// The version of the chip.
+    version: u64,
+    /// Whether the second click of a double-click switched the chip back.
+    pub undone: bool,
+}
+
 pub struct FilterBar {
     input: Entity<InputState>,
     regex: bool,
@@ -128,6 +145,7 @@ pub struct FilterBar {
     /// pointer leaves it, so that a second click of a double click still
     /// hits it: its number is gone.
     held: Option<(u64, Pixels)>,
+    switched: Option<Switched>,
     _subscriptions: [Subscription; 1],
 }
 
@@ -160,12 +178,18 @@ impl FilterBar {
             counts: HashMap::new(),
             widths: Rc::default(),
             held: None,
+            switched: None,
             _subscriptions: [subscription],
         }
     }
 
     pub fn chips(&self) -> &[Chip] {
         &self.chips
+    }
+
+    /// The last click that switched a chip.
+    pub fn switched(&self) -> Option<Switched> {
+        self.switched
     }
 
     /// The color of chip `n`.
@@ -235,11 +259,19 @@ impl FilterBar {
                 self.chips[other].on = true;
                 self.chips.remove(edited);
             }
+            // Only the role may differ: what it found stays.
+            (Some(edited), None) if self.chips[edited].looks_for(&text, regex, case) => {
+                let chip = &mut self.chips[edited];
+                chip.role = role;
+                chip.on = true;
+                chip.changes += 1;
+            }
             (Some(edited), None) => {
                 let version = self.version();
                 let chip = &mut self.chips[edited];
                 *chip = Chip {
                     version,
+                    changes: 0,
                     text,
                     role,
                     regex,
@@ -255,6 +287,7 @@ impl FilterBar {
                 let color = self.free_color();
                 self.chips.push(Chip {
                     version,
+                    changes: 0,
                     text,
                     role,
                     regex,
@@ -310,8 +343,9 @@ impl FilterBar {
         cx.notify();
     }
 
-    /// A click on chip `version`: a first one switches it, a second one
-    /// switches it back and starts to change it.
+    /// A click on chip `version`: a first one switches it, a second one of
+    /// the same series switches it back and starts to change it, and later
+    /// ones do nothing. One after a click on something else is a first one.
     fn click_chip(
         &mut self,
         version: u64,
@@ -322,6 +356,23 @@ impl FilterBar {
         let Some(index) = self.chips.iter().position(|chip| chip.version == version) else {
             return;
         };
+        let earlier = self
+            .switched
+            .filter(|switched| event.click_count() > 1 && switched.version == version);
+        if earlier.is_some_and(|switched| switched.undone) {
+            return;
+        }
+        self.switched = Some(match earlier {
+            Some(first) => Switched {
+                undone: true,
+                ..first
+            },
+            None => Switched {
+                click: self.switched.map_or(0, |last| last.click + 1),
+                version,
+                undone: false,
+            },
+        });
         let chip = &mut self.chips[index];
         chip.on = !chip.on;
         self.held = if chip.on {
@@ -332,7 +383,7 @@ impl FilterBar {
                 .get(index)
                 .map(|width| (version, *width))
         };
-        if event.click_count() == 2 {
+        if earlier.is_some() {
             let (text, regex, case) = (chip.text.clone(), chip.regex, chip.case);
             let toggles = match self.editing.take() {
                 Some(editing) => editing.toggles,

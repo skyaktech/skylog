@@ -30,6 +30,10 @@ actions!(
     ]
 );
 
+/// The window cannot get smaller than this, in pixels.
+pub const MIN_WINDOW_WIDTH: f32 = 480.;
+pub const MIN_WINDOW_HEIGHT: f32 = 320.;
+
 const BENCH_GRACE: Duration = Duration::from_secs(3);
 
 /// Runs the app until it quits.
@@ -121,6 +125,7 @@ pub fn open(options: Options, cx: &mut App) -> Task<Result<(AnyWindowHandle, Ent
             size(px(1100.), px(760.)),
             cx,
         ))),
+        window_min_size: Some(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT))),
         titlebar: Some(TitlebarOptions {
             // `MainView` names what it shows.
             title: Some(SharedString::from("skylog")),

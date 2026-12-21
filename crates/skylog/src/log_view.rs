@@ -136,14 +136,15 @@ pub struct LogView {
     /// While the log scrolls by itself: when it last did.
     auto_scroll: Option<Instant>,
     /// How often it was scrolled or its selection changed, other than by
-    /// [`LogView::show_at`] or by fitting the position to a new size.
+    /// [`LogView::show_at`], [`LogView::put_back`] or by fitting the position
+    /// to a new size.
     moves: u64,
 }
 
 /// A selection as it is made: from what the first press selected to what
 /// the pointer selects now, by characters, words or lines.
 #[derive(Clone, Debug)]
-struct Selecting {
+pub struct Selecting {
     anchor: Range<TextPosition>,
     head: Range<TextPosition>,
     unit: Unit,
@@ -161,6 +162,38 @@ impl Selecting {
     fn range(&self) -> Range<TextPosition> {
         self.anchor.start.min(self.head.start)..self.anchor.end.max(self.head.end)
     }
+
+    /// The line it lies in. `None` if it covers more than one.
+    pub fn line(&self) -> Option<u64> {
+        let range = self.range();
+        (range.start.line == range.end.line).then_some(range.start.line)
+    }
+
+    /// The same columns in `line`, for one that lies in one line.
+    pub fn on_line(&self, line: u64) -> Self {
+        let moved = |range: &Range<TextPosition>| {
+            TextPosition {
+                line,
+                ..range.start
+            }..TextPosition { line, ..range.end }
+        };
+        Self {
+            anchor: moved(&self.anchor),
+            head: moved(&self.head),
+            unit: self.unit,
+        }
+    }
+}
+
+/// Where a view was and how its selection was made, for
+/// [`LogView::put_back`].
+#[derive(Clone, Debug)]
+pub struct Place {
+    position: ScrollPosition,
+    /// How high the rows were.
+    height: f32,
+    selecting: Option<Selecting>,
+    moves: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -314,33 +347,56 @@ impl LogView {
     }
 
     /// How often it was scrolled or its selection changed, other than by
-    /// [`LogView::show_at`], by [`LogView::set_source`] or by fitting the
-    /// position to a new size.
+    /// [`LogView::show_at`], by [`LogView::put_back`], by
+    /// [`LogView::set_source`] or by fitting the position to a new size.
     pub fn moves(&self) -> u64 {
         self.moves
     }
 
     /// Shows other lines at `position`, or the nearest one in range, with
-    /// `selection` selected. Counts as no move.
+    /// `selecting` as its selection. Counts as no move.
     pub fn show_at(
         &mut self,
         source: Rc<dyn LineSource>,
         position: ScrollPosition,
-        selection: Option<Range<TextPosition>>,
+        selecting: Option<Selecting>,
         cx: &mut Context<Self>,
     ) {
         self.viewport.line_count = source.line_count();
         self.source = source;
         self.position = self.viewport.clamp(position);
-        self.selecting = selection.map(|range| {
-            let unit = if range.start.column == 0 && range.end.column == u64::MAX {
-                Unit::Lines
-            } else {
-                Unit::Characters
-            };
-            Selecting::new(range, unit)
-        });
+        self.selecting = selecting;
         cx.notify();
+    }
+
+    /// Where it is and how its selection was made.
+    pub fn place(&self) -> Place {
+        Place {
+            position: self.position,
+            height: self.viewport.height,
+            selecting: self.selecting.clone(),
+            moves: self.moves,
+        }
+    }
+
+    /// Goes back to `place`, where it was with the lines it shows now,
+    /// unless it moved since. Tells whether it did. Counts as no move.
+    pub fn put_back(&mut self, place: Place, cx: &mut Context<Self>) -> bool {
+        if self.moves != place.moves {
+            return false;
+        }
+        // The next frame fits it to the height it has then.
+        self.viewport.height = place.height;
+        self.position = self.viewport.clamp(place.position);
+        self.selecting = place.selecting;
+        cx.notify();
+        true
+    }
+
+    /// How the selection was made, also when it selects nothing since the
+    /// last click. `None` before the first click.
+    pub fn selecting(&self) -> Option<&Selecting> {
+        self.selecting.as_ref()
     }
 
     /// From the earlier to the later place. `None` if nothing is selected. For

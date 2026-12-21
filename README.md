@@ -63,7 +63,7 @@ What a chip that is on matches has the color of the chip, in every line on scree
 | Double-click | Change it: its text goes into the field, and Enter, Shift-Enter or the buttons change it |
 | × | Remove it |
 
-The window follows the light and dark mode of macOS, also when it changes while skylog runs.
+The window follows the light and dark mode of macOS, also when it changes while skylog runs. It cannot get smaller than 480 by 320 pixels.
 
 ## Develop
 

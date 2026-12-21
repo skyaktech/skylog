@@ -12,10 +12,11 @@ use skylog_core::selection::TextPosition;
 
 use crate::files::{numbered, temp_dir, write_file};
 use crate::filter_ui::{
-    Chip, NO_MATCH, TABLE, Ui, file, generated, keep_drop, keep_drop_line, lines_file, text_field,
+    Chip, NO_MATCH, TABLE, Ui, file, generated, keep_drop, lines_file, text_field,
 };
 use crate::split_ui::{
     Pane, Split as _, kept, lies_within, menu_checked, menu_items, shows_within, split, split_file,
+    wide_line,
 };
 
 const MENU: &str = "Filter";
@@ -337,11 +338,6 @@ async fn ac7_the_upper_pane_stays_the_same_view(cx: &mut TestAppContext) {
     check(&mut ui, "a chip added");
     ui.remove_all();
     check(&mut ui, "the chips removed");
-}
-
-/// Line `index` of a file whose lines are wider than a pane.
-fn wide_line(index: u64) -> String {
-    format!("{} {}", keep_drop_line(index), "x".repeat(300))
 }
 
 #[gpui_kit::test]
