@@ -17,7 +17,7 @@ use tempfile::TempDir;
 use crate::chip_ui::rest;
 use crate::files::{temp_dir, write_file};
 use crate::filter_ui::{Chip, Ui, file, generated};
-use crate::scan_ui::{Mode, open};
+use crate::scan_ui::{Mode, Scans as _, open};
 use crate::split_ui::{Pane, Split as _, generated_matches, joined};
 
 /// A line that is shown before and after the change.
@@ -506,6 +506,8 @@ async fn assert_goes_on_during_a_scan(number: u64, cx: &mut TestAppContext) {
         wait_for_more(&mut ui, pane, number).await;
         shift_click(&mut ui, pane, number, last);
         assert_eq!(ui.copy().await, expected, "{clicks} clicks during the scan");
+        // A number that grows would move the × away from under the click.
+        ui.stop_key();
         ui.remove_all();
         ui.press("escape");
         ui.wait_for_line_count(u64::MAX).await;
