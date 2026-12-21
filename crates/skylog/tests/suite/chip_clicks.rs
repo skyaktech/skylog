@@ -1,0 +1,448 @@
+//! Clicks of one series on a chip: a double-click leaves the chip, the panes,
+//! the selections and the scans as they were. Spec 23-2, AC-6 to AC-11.
+//!
+//! Line numbers are those on screen, counted from 1.
+
+use gpui_kit::{Modifiers, TestAppContext};
+
+use crate::chip_ui::{
+    Look, assert_lines_as_before, assert_selections_as_before, looks, press_in, rest, series,
+    set_on, table, thousand,
+};
+use crate::filter_ui::{Chip, Shown, Ui};
+use crate::scan_ui::{CONTINUE, Mode, STOP, Scans as _, endless, is_stopped};
+use crate::split_ui::{Pane, Split as _};
+
+/// Frames between the clicks of a series: none, and enough for the lines of
+/// the first click to come.
+const PACES: [usize; 2] = [0, 5];
+
+/// Where the panes are before the first click.
+#[derive(Clone, Copy, Debug)]
+enum Place {
+    Start,
+    Middle,
+    End,
+}
+
+fn scroll_panes(ui: &mut Ui, place: Place) {
+    for pane in crate::chip_ui::panes(ui) {
+        let lines = ui.count_in(pane);
+        match place {
+            Place::Start => ui.scroll_in(pane, 0, 0.0),
+            Place::Middle => ui.scroll_in(pane, lines / 2, 7.0),
+            Place::End => ui.scroll_in(pane, lines, 0.0),
+        }
+    }
+}
+
+/// Double-clicks the first of the chips, on and off, from each of `places`.
+async fn assert_undone(ui: &mut Ui, chips: &[Chip], places: &[Place]) {
+    for chip in chips {
+        ui.add(chip);
+    }
+    ui.press("escape");
+    for on in [true, false] {
+        set_on(ui, 0, on);
+        for &place in places {
+            for pace in PACES {
+                let when = format!("chip on: {on}, {place:?}, {pace} frames between");
+                rest(ui).await;
+                scroll_panes(ui, place);
+                rest(ui).await;
+                let (chips, before) = (ui.chips(), looks(ui));
+                series(ui, 0, 2, pace).await;
+                rest(ui).await;
+                assert_eq!(ui.chips(), chips, "{when}: the chips");
+                assert_lines_as_before(&looks(ui), &before, &when);
+                ui.press("escape");
+                ui.settle();
+            }
+        }
+    }
+}
+
+const PLACES: [Place; 2] = [Place::Middle, Place::End];
+
+#[gpui_kit::test]
+async fn ac6_in_place_the_only_chip(cx: &mut TestAppContext) {
+    let (_dir, mut ui) = thousand(Mode::InPlace, cx).await;
+    assert_undone(&mut ui, &[Chip::include("keep")], &PLACES).await;
+}
+
+#[gpui_kit::test]
+async fn ac6_in_place_one_of_two_chips(cx: &mut TestAppContext) {
+    let (_dir, mut ui) = thousand(Mode::InPlace, cx).await;
+    let chips = [Chip::include("keep"), Chip::exclude("5")];
+    assert_undone(&mut ui, &chips, &PLACES).await;
+}
+
+#[gpui_kit::test]
+async fn ac6_split_the_only_chip(cx: &mut TestAppContext) {
+    let (_dir, mut ui) = thousand(Mode::Split, cx).await;
+    assert_undone(&mut ui, &[Chip::include("keep")], &PLACES).await;
+}
+
+#[gpui_kit::test]
+async fn ac6_split_one_of_two_chips(cx: &mut TestAppContext) {
+    let (_dir, mut ui) = thousand(Mode::Split, cx).await;
+    let chips = [Chip::include("keep"), Chip::exclude("5")];
+    assert_undone(&mut ui, &chips, &PLACES).await;
+}
+
+#[gpui_kit::test]
+async fn ac6_the_table_in_place(cx: &mut TestAppContext) {
+    let (_dir, mut ui) = table(Mode::InPlace, cx).await;
+    assert_undone(&mut ui, &[Chip::include("error")], &[Place::Start]).await;
+    ui.remove_all();
+    let chips = [Chip::include("error"), Chip::exclude("disk")];
+    assert_undone(&mut ui, &chips, &[Place::Start]).await;
+}
+
+#[gpui_kit::test]
+async fn ac6_the_table_split(cx: &mut TestAppContext) {
+    let (_dir, mut ui) = table(Mode::Split, cx).await;
+    assert_undone(&mut ui, &[Chip::include("error")], &[Place::Start]).await;
+    ui.remove_all();
+    let chips = [Chip::include("error"), Chip::exclude("disk")];
+    assert_undone(&mut ui, &chips, &[Place::Start]).await;
+}
+
+// The selection
+
+#[derive(Clone, Copy, Debug)]
+enum Select {
+    Word,
+    Line,
+    ThreeLines,
+}
+
+fn select(ui: &mut Ui, pane: Pane, what: Select) {
+    let numbers = ui.numbers_in(pane);
+    let (first, last) = (numbers[3], numbers[5]);
+    match what {
+        Select::Word => ui.double_click_in(pane, first, 6),
+        Select::Line => ui.click_number_in(pane, first),
+        Select::ThreeLines => {
+            ui.click_number_in(pane, first);
+            let shift = Modifiers {
+                shift: true,
+                ..Modifiers::default()
+            };
+            let at = ui.on_number_in(pane, last);
+            ui.click_at(at, 1, shift);
+        }
+    }
+    let selection = ui.selection_in(pane).expect("nothing selected");
+    let lines = selection.end.line - selection.start.line + 1;
+    let expected = if matches!(what, Select::ThreeLines) {
+        3
+    } else {
+        1
+    };
+    assert_eq!(lines, expected, "{what:?} selected {selection:?}");
+}
+
+/// Selects in `pane`, double-clicks the only chip, and copies.
+async fn assert_selection_stays(ui: &mut Ui, pane: Pane, on: bool) {
+    set_on(ui, 0, on);
+    for what in [Select::Word, Select::Line, Select::ThreeLines] {
+        for pace in PACES {
+            let when = format!("{what:?} in the {pane:?} pane, chip on: {on}, {pace} between");
+            rest(ui).await;
+            scroll_panes(ui, Place::Middle);
+            select(ui, pane, what);
+            let text = ui.copy().await;
+            rest(ui).await;
+            let before = looks(ui);
+            series(ui, 0, 2, pace).await;
+            rest(ui).await;
+            let now = looks(ui);
+            assert_selections_as_before(&now, &before, &when);
+            assert_lines_as_before(&now, &before, &when);
+            ui.press("escape");
+            ui.settle();
+            ui.press(match pane {
+                Pane::Upper => "cmd-alt-up",
+                Pane::Lower => "cmd-alt-down",
+            });
+            assert!(ui.focused(pane), "{when}: the pane has no keys");
+            assert_eq!(ui.copy().await, text, "{when}: Cmd-C");
+        }
+    }
+}
+
+#[gpui_kit::test]
+async fn ac7_in_place_with_a_chip_that_is_on(cx: &mut TestAppContext) {
+    let (_dir, mut ui) = thousand(Mode::InPlace, cx).await;
+    ui.add(&Chip::include("keep"));
+    ui.press("escape");
+    assert_selection_stays(&mut ui, Pane::Upper, true).await;
+}
+
+#[gpui_kit::test]
+async fn ac7_in_place_with_a_chip_that_is_off(cx: &mut TestAppContext) {
+    let (_dir, mut ui) = thousand(Mode::InPlace, cx).await;
+    ui.add(&Chip::include("keep"));
+    ui.press("escape");
+    assert_selection_stays(&mut ui, Pane::Upper, false).await;
+}
+
+#[gpui_kit::test]
+async fn ac7_in_the_lower_pane_with_the_only_chip(cx: &mut TestAppContext) {
+    let (_dir, mut ui) = thousand(Mode::Split, cx).await;
+    ui.add(&Chip::include("keep"));
+    ui.press("escape");
+    assert_selection_stays(&mut ui, Pane::Lower, true).await;
+}
+
+#[gpui_kit::test]
+async fn ac7_in_the_upper_pane_with_the_only_chip(cx: &mut TestAppContext) {
+    let (_dir, mut ui) = thousand(Mode::Split, cx).await;
+    ui.add(&Chip::include("keep"));
+    ui.press("escape");
+    assert_selection_stays(&mut ui, Pane::Upper, true).await;
+}
+
+// Scans
+
+/// The item of the menu, the right text, and the chip with its bar.
+fn scan_state(ui: &mut Ui) -> ((String, bool), String, Shown, Option<f64>) {
+    (ui.item(), ui.right(), ui.chip(0), ui.bar(0))
+}
+
+async fn assert_no_scan(ui: &mut Ui, item: (&str, bool)) {
+    ui.click_chip(0);
+    ui.press("escape");
+    ui.settle();
+    let before = scan_state(ui);
+    assert_eq!(before.0, (item.0.to_string(), item.1), "the item before");
+    assert!(!before.2.on, "the chip is on");
+    for clicks in [2, 3] {
+        for pace in PACES {
+            series(ui, 0, clicks, pace).await;
+            for frame in 0..10 {
+                let now = scan_state(ui);
+                assert_eq!(
+                    now, before,
+                    "{clicks} clicks, {pace} between, frame {frame}"
+                );
+                assert_eq!((now.2.count.as_str(), now.3), ("", None), "number and bar");
+                ui.idle(1).await;
+            }
+            ui.press("escape");
+            ui.settle();
+        }
+    }
+}
+
+#[gpui_kit::test]
+async fn ac8_no_scan_runs_for_a_chip_that_is_off_in_place(cx: &mut TestAppContext) {
+    let mut ui = endless(Mode::InPlace, cx).await;
+    assert_no_scan(&mut ui, (STOP, true)).await;
+    ui.close();
+}
+
+#[gpui_kit::test]
+async fn ac8_no_scan_runs_for_a_chip_that_is_off_split(cx: &mut TestAppContext) {
+    let mut ui = endless(Mode::Split, cx).await;
+    assert_no_scan(&mut ui, (STOP, true)).await;
+    ui.close();
+}
+
+#[gpui_kit::test]
+async fn ac8_beside_a_chip_that_is_stopped(cx: &mut TestAppContext) {
+    let mut ui = endless(Mode::InPlace, cx).await;
+    ui.add(&Chip::include("ERROR"));
+    ui.wait_for_chip(1, |count| !count.is_empty()).await;
+    ui.stop_key();
+    let other = ui.count_text(1);
+    assert!(is_stopped(&other), "chip 1 shows {other:?}");
+    // The chip that is off is not a stopped one.
+    ui.remove_chip(0);
+    ui.add(&Chip::include("INFO"));
+    assert_eq!(ui.chip(1).label, "Include INFO");
+    ui.click_chip(1);
+    ui.press("escape");
+    ui.settle();
+    let before = (ui.item(), ui.right(), ui.chips(), ui.bars());
+    assert_eq!(before.0, (CONTINUE.to_string(), false), "the item before");
+    for pace in PACES {
+        series(&mut ui, 1, 2, pace).await;
+        ui.idle(10).await;
+        let now = (ui.item(), ui.right(), ui.chips(), ui.bars());
+        assert_eq!(now, before, "{pace} frames between");
+        ui.press("escape");
+        ui.settle();
+    }
+    ui.close();
+}
+
+// The keys
+
+async fn assert_keys_go_back(chips: &[Chip], cx: &mut TestAppContext) {
+    let (_dir, mut ui) = thousand(Mode::Split, cx).await;
+    for chip in chips {
+        ui.add(chip);
+    }
+    rest(&mut ui).await;
+    for pane in [Pane::Lower, Pane::Upper, Pane::Lower] {
+        for pace in PACES {
+            press_in(&mut ui, pane);
+            series(&mut ui, 0, 2, pace).await;
+            rest(&mut ui).await;
+            assert!(ui.field_focused(), "the field has no keys");
+            ui.press("escape");
+            ui.settle();
+            assert!(
+                ui.focused(pane),
+                "Escape after a double-click from the {pane:?} pane, {pace} frames between"
+            );
+            let before = ui.position_in(pane);
+            ui.press("down");
+            assert_ne!(ui.position_in(pane), before, "Down in the {pane:?} pane");
+        }
+    }
+}
+
+#[gpui_kit::test]
+async fn ac9_escape_gives_the_keys_back_with_the_only_chip(cx: &mut TestAppContext) {
+    assert_keys_go_back(&[Chip::include("keep")], cx).await;
+}
+
+#[gpui_kit::test]
+async fn ac9_escape_gives_the_keys_back_with_two_chips(cx: &mut TestAppContext) {
+    assert_keys_go_back(&[Chip::include("keep"), Chip::exclude("5")], cx).await;
+}
+
+// More than two clicks
+
+/// All that a double-click may change.
+#[derive(Debug, PartialEq)]
+struct Bar {
+    chips: Vec<Shown>,
+    field: String,
+    field_focused: bool,
+    toggles: (bool, bool),
+    item: (String, bool),
+    status: (String, String),
+}
+
+fn bar(ui: &mut Ui) -> Bar {
+    Bar {
+        chips: ui.chips(),
+        field: ui.field(),
+        field_focused: ui.field_focused(),
+        toggles: ui.toggles(),
+        item: ui.item(),
+        status: ui.status(),
+    }
+}
+
+/// Puts the window in the same state, clicks `clicks` times, and tells the
+/// state after it, and which pane has the keys after Escape.
+async fn after(ui: &mut Ui, on: bool, clicks: usize, pace: usize) -> (Bar, Vec<Look>, [bool; 2]) {
+    rest(ui).await;
+    assert_eq!(ui.chip(0).on, on, "the chip before {clicks} clicks");
+    scroll_panes(ui, Place::Middle);
+    let pane = if ui.has_lower() {
+        Pane::Lower
+    } else {
+        Pane::Upper
+    };
+    press_in(ui, pane);
+    select(ui, pane, Select::ThreeLines);
+    rest(ui).await;
+    series(ui, 0, clicks, pace).await;
+    rest(ui).await;
+    let (bar, looks) = (bar(ui), looks(ui));
+    ui.press("escape");
+    ui.settle();
+    let focused = Pane::BOTH.map(|pane| ui.focused(pane));
+    (bar, looks, focused)
+}
+
+async fn assert_later_clicks_change_nothing(mode: Mode, on: bool, cx: &mut TestAppContext) {
+    let (_dir, mut ui) = thousand(mode, cx).await;
+    ui.add(&Chip::include("keep").case());
+    ui.set_toggles(true, false);
+    ui.press("escape");
+    set_on(&mut ui, 0, on);
+    for pace in PACES {
+        let (double, before, keys) = after(&mut ui, on, 2, pace).await;
+        assert_eq!(double.field, "keep", "the field after a double-click");
+        assert_eq!(double.toggles, (false, true), "the toggles of the chip");
+        for clicks in [3, 4] {
+            let when = format!("{clicks} clicks, {pace} frames between");
+            let (bar, looks, focused) = after(&mut ui, on, clicks, pace).await;
+            assert_eq!(bar, double, "{when}");
+            assert_lines_as_before(&looks, &before, &when);
+            assert_selections_as_before(&looks, &before, &when);
+            assert_eq!(focused, keys, "{when}: the keys after Escape");
+            assert_eq!(ui.toggles(), (true, false), "{when}: after Escape");
+        }
+    }
+}
+
+#[gpui_kit::test]
+async fn ac10_later_clicks_on_a_chip_that_is_on_in_place(cx: &mut TestAppContext) {
+    assert_later_clicks_change_nothing(Mode::InPlace, true, cx).await;
+}
+
+#[gpui_kit::test]
+async fn ac10_later_clicks_on_a_chip_that_is_off_in_place(cx: &mut TestAppContext) {
+    assert_later_clicks_change_nothing(Mode::InPlace, false, cx).await;
+}
+
+#[gpui_kit::test]
+async fn ac10_later_clicks_on_a_chip_that_is_on_split(cx: &mut TestAppContext) {
+    assert_later_clicks_change_nothing(Mode::Split, true, cx).await;
+}
+
+#[gpui_kit::test]
+async fn ac10_later_clicks_on_a_chip_that_is_off_split(cx: &mut TestAppContext) {
+    assert_later_clicks_change_nothing(Mode::Split, false, cx).await;
+}
+
+// As today
+
+#[gpui_kit::test]
+async fn ac11_the_field_the_toggles_and_the_keys(cx: &mut TestAppContext) {
+    for_each_chip(Mode::InPlace, cx).await;
+}
+
+#[gpui_kit::test]
+async fn ac11_the_field_the_toggles_and_the_keys_split(cx: &mut TestAppContext) {
+    for_each_chip(Mode::Split, cx).await;
+}
+
+async fn for_each_chip(mode: Mode, cx: &mut TestAppContext) {
+    let (_dir, mut ui) = thousand(mode, cx).await;
+    let chips = [
+        Chip::include("ke+p").regex(),
+        Chip::exclude("drop 5").case(),
+    ];
+    for chip in &chips {
+        ui.add(chip);
+    }
+    ui.click_chip(1);
+    ui.set_toggles(true, true);
+    for (n, chip) in chips.iter().enumerate() {
+        for pace in PACES {
+            rest(&mut ui).await;
+            let before = ui.chips();
+            ui.focus_field();
+            ui.type_text("typed");
+            series(&mut ui, n, 2, pace).await;
+            rest(&mut ui).await;
+            assert_eq!(ui.field(), chip.text, "the field for {chip:?}");
+            assert_eq!(ui.toggles(), (chip.regex, chip.case), "for {chip:?}");
+            assert!(ui.field_focused(), "the field has no keys for {chip:?}");
+            assert_eq!(ui.chips(), before, "the chips for {chip:?}");
+            ui.press("escape");
+            ui.settle();
+            assert_eq!(ui.field(), "", "after Escape");
+            assert_eq!(ui.toggles(), (true, true), "after Escape");
+        }
+    }
+}
