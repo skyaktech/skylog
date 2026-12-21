@@ -6,6 +6,7 @@ use std::ops::{ControlFlow, Range};
 
 use unicode_width::UnicodeWidthChar as _;
 
+use crate::filter::{LINE_LIMIT, MATCH_MARGIN, Pattern};
 use crate::source::{Character, LinePart};
 
 /// A tab goes up to the next multiple of this.
@@ -545,4 +546,218 @@ impl Counter {
         self.checkpoints.push(Checkpoint { offset, column });
         self.next = offset + self.spacing;
     }
+}
+
+/// The columns that [`crate::source::LineSource::matched`] searches for
+/// `columns`: `MATCH_MARGIN` more on each side.
+pub(crate) fn near_columns(columns: &Range<u64>) -> Range<u64> {
+    columns.start.saturating_sub(MATCH_MARGIN)..columns.end.saturating_add(MATCH_MARGIN)
+}
+
+/// Finds the bytes of the near part of a line: its characters that lie at
+/// least partly in some columns, with the characters without a width that
+/// follow them. From the start of the line if the columns start at 0.
+pub(crate) struct NearPart {
+    near: Range<u64>,
+    /// The column of the next character.
+    column: u64,
+    /// Where the near part starts, and its column.
+    start: Option<(u64, u64)>,
+    /// Where it ends: at the first character with a width after it.
+    end: Option<u64>,
+}
+
+impl NearPart {
+    /// Starts at `column`, before a character that has a width. Column 0 is
+    /// the start of the line.
+    pub fn new(near: Range<u64>, column: u64) -> Self {
+        Self {
+            near,
+            column,
+            start: None,
+            end: None,
+        }
+    }
+
+    /// Whether the end of the near part was found.
+    pub fn is_done(&self) -> bool {
+        self.end.is_some()
+    }
+
+    /// Goes through text at offset `at`, until the end is found.
+    pub fn text(&mut self, at: u64, text: &str) -> ControlFlow<()> {
+        let bytes = text.as_bytes();
+        let mut index = 0;
+        while index < bytes.len() && !self.is_done() {
+            let plain = plain_len(&bytes[index..]);
+            if plain > 0 {
+                self.cells(at + index as u64, plain as u64);
+                index += plain;
+            } else if let Some(c) = text[index..].chars().next() {
+                let width = match drawn(c) {
+                    Drawn::Tab => TAB_STOP - self.column % TAB_STOP,
+                    Drawn::Char(_, width) => width,
+                };
+                self.char(at + index as u64, width);
+                index += c.len_utf8();
+            }
+        }
+        if self.is_done() {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    }
+
+    /// Goes through bytes at `at` that are not UTF-8: one U+FFFD.
+    pub fn invalid(&mut self, at: u64) -> ControlFlow<()> {
+        if !self.is_done() {
+            self.char(at, 1);
+        }
+        if self.is_done() {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    }
+
+    /// `count` characters of one column each, from `at`.
+    fn cells(&mut self, at: u64, count: u64) {
+        let column = self.column;
+        if self.start.is_none() && self.near.start == 0 && column == 0 {
+            self.start = Some((at, 0));
+        }
+        if self.start.is_none() && column + count > self.near.start {
+            let skip = self.near.start.saturating_sub(column);
+            self.start = Some((at + skip, column + skip));
+        }
+        if column + count > self.near.end {
+            let skip = self.near.end.saturating_sub(column);
+            self.end = Some(at + skip);
+        }
+        self.column += count;
+    }
+
+    fn char(&mut self, at: u64, width: u64) {
+        let column = self.column;
+        if self.start.is_none() && self.near.start == 0 && column == 0 {
+            self.start = Some((at, 0));
+        }
+        if width == 0 {
+            return;
+        }
+        if self.start.is_none() && column + width > self.near.start {
+            self.start = Some((at, column));
+        }
+        if column >= self.near.end {
+            self.start.get_or_insert((at, column));
+            self.end = Some(at);
+        }
+        self.column += width;
+    }
+
+    /// The bytes of the near part and the column where it starts, in a
+    /// line whose text ends at `end`.
+    pub fn finish(self, end: u64) -> (Range<u64>, u64) {
+        let (start, column) = self.start.unwrap_or((end, self.column));
+        (start..self.end.unwrap_or(end).max(start), column)
+    }
+}
+
+/// The columns of a whole line that `pattern` matches, among `columns`, as
+/// [`crate::source::LineSource::matched`] tells. Only its first `LINE_LIMIT`
+/// bytes are matched.
+pub(crate) fn matched_in_line(
+    line: &[u8],
+    pattern: &Pattern,
+    columns: Range<u64>,
+) -> Vec<Range<u64>> {
+    if columns.is_empty() {
+        return Vec::new();
+    }
+    let line = &line[..line.len().min(LINE_LIMIT)];
+    let mut near = NearPart::new(near_columns(&columns), 0);
+    let mut offset = 0;
+    for chunk in line.utf8_chunks() {
+        if near.text(offset as u64, chunk.valid()).is_break() {
+            break;
+        }
+        offset += chunk.valid().len();
+        if !chunk.invalid().is_empty() {
+            if near.invalid(offset as u64).is_break() {
+                break;
+            }
+            offset += chunk.invalid().len();
+        }
+    }
+    let (bytes, column) = near.finish(line.len() as u64);
+    matched_in(
+        line,
+        bytes.start as usize..bytes.end as usize,
+        column,
+        pattern,
+        &columns,
+    )
+}
+
+/// The columns among `columns` that `pattern` matches in the bytes `near`
+/// of `text`, which start before a character that has a width, at
+/// `column`. The bytes around them are only looked at: `text` starts at the
+/// start of the line, or a few bytes before `near`, and ends where the
+/// matched part of the line ends, or a few bytes after `near`.
+pub(crate) fn matched_in(
+    text: &[u8],
+    near: Range<usize>,
+    column: u64,
+    pattern: &Pattern,
+    columns: &Range<u64>,
+) -> Vec<Range<u64>> {
+    let found = pattern.find_in(text, near.clone());
+    let mut matches = found.iter().peekable();
+    let mut colored: Vec<Range<u64>> = Vec::new();
+    let mut column = column;
+    let mut visit = |start: usize, end: usize, width: u64, column: u64| {
+        while matches.next_if(|found| found.end <= start).is_some() {}
+        let Some(found) = matches.peek() else {
+            return ControlFlow::Break(());
+        };
+        if column >= columns.end {
+            return ControlFlow::Break(());
+        }
+        if found.start < end {
+            let from = column.max(columns.start);
+            let to = (column + width).min(columns.end);
+            if from < to {
+                match colored.last_mut() {
+                    Some(last) if last.end >= from => last.end = last.end.max(to),
+                    _ => colored.push(from..to),
+                }
+            }
+        }
+        ControlFlow::Continue(())
+    };
+    let mut offset = near.start;
+    'chunks: for chunk in text[near].utf8_chunks() {
+        for (index, c) in chunk.valid().char_indices() {
+            let width = match drawn(c) {
+                Drawn::Tab => TAB_STOP - column % TAB_STOP,
+                Drawn::Char(_, width) => width,
+            };
+            let start = offset + index;
+            if visit(start, start + c.len_utf8(), width, column).is_break() {
+                break 'chunks;
+            }
+            column += width;
+        }
+        offset += chunk.valid().len();
+        let invalid = chunk.invalid().len();
+        if invalid > 0 {
+            if visit(offset, offset + invalid, 1, column).is_break() {
+                break;
+            }
+            column += 1;
+            offset += invalid;
+        }
+    }
+    colored
 }

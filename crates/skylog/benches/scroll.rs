@@ -1,6 +1,7 @@
 //! Cost of one scrolled frame: real fonts, real GPU, no window on screen. A
 //! frame has 8.3 ms at 120 fps. Down a billion lines, and sideways along long
-//! lines: generated ones, and a line of 100 MB in a file.
+//! lines: generated ones, and a line of 100 MB in a file. And the same with
+//! eight highlights that match in every line, also down a file of 2 KB lines.
 //!
 //! Run with `cargo bench -p skylog`. The file is what `generate-log --lines 1
 //! --line-bytes 100000000` writes. It stays in cargo's target folder, where
@@ -12,10 +13,11 @@ use std::io::{self, BufWriter, Write as _};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use gpui::{BenchAppContext, Pixels, Size, black, font, px, size};
-use skylog::log_view::{LogStyle, LogView};
+use gpui::{BenchAppContext, Hsla, Pixels, Size, black, font, hsla, px, size};
+use skylog::log_view::{Highlight, LogStyle, LogView};
 use skylog_core::{
     file::FileLog,
+    filter::{Case, Pattern},
     scroll::{ColumnPosition, ScrollPosition},
     source::{LineSource, SyntheticLog},
 };
@@ -222,5 +224,167 @@ fn sideways_frame(sideways: &Sideways, cx: &mut BenchAppContext) {
     });
 }
 
-gpui::bench_group!(benches, scroll_frame, sideways_frame);
+/// Eight highlights, each of which matches in every generated line, and
+/// many times in the line of 100 MB.
+fn highlights() -> Vec<Highlight> {
+    let texts = ["http", "server", "request", "took"];
+    let regexes = [r"worker-\d+", r"user=\d+", r"\d+ms", r"[0-9a-f]{16}"];
+    let patterns = texts
+        .iter()
+        .map(|text| Pattern::text(text, Case::Sensitive))
+        .chain(
+            regexes
+                .iter()
+                .map(|regex| Pattern::regex(regex, Case::Sensitive)),
+        );
+    patterns
+        .enumerate()
+        .map(|(n, pattern)| Highlight {
+            pattern: pattern.expect("a valid pattern"),
+            color: color(n),
+        })
+        .collect()
+}
+
+fn color(n: usize) -> Hsla {
+    hsla(n as f32 / 8., 0.65, 0.5, 0.35)
+}
+
+/// Lines of the file of wide lines.
+const WIDE_FILE_LINES: u64 = 100_000;
+
+/// A file of `WIDE_FILE_LINES` lines of `WIDE_LINE_BYTES` bytes each, those
+/// of `WideLines`. Made again if it is missing or has another size.
+fn wide_lines_file() -> PathBuf {
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("skylog-bench-wide-lines.log");
+    let size = WIDE_FILE_LINES * (WIDE_LINE_BYTES as u64 + 1);
+    match fs::metadata(&path) {
+        Ok(metadata) if metadata.len() == size => return path,
+        Ok(_) => fs::remove_file(&path).expect("remove the log of the wrong size"),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => panic!("cannot read {}: {error}", path.display()),
+    }
+    eprintln!("Writing {} ({size} bytes)...", path.display());
+    let lines = WideLines(SyntheticLog::new(WIDE_FILE_LINES));
+    let mut out = BufWriter::new(File::create(&path).expect("create the log"));
+    for index in 0..WIDE_FILE_LINES {
+        let line = lines.line(index).expect("line exists");
+        out.write_all(line.as_bytes()).expect("write the log");
+        out.write_all(b"\n").expect("write the log");
+    }
+    out.flush().expect("write the log");
+    path
+}
+
+#[derive(Clone, Copy)]
+enum Log {
+    /// The log of the group `scroll`.
+    Generated,
+    /// A `FileLog` of lines of `WIDE_LINE_BYTES` bytes, so that finding
+    /// where a line starts is not free.
+    WideFile,
+}
+
+#[derive(Clone, Copy)]
+enum Motion {
+    /// Pixels per frame down through `Log`, or `None` for a whole screen of
+    /// new lines.
+    Down(Log, Option<f32>),
+    /// Sideways along the line of 100 MB.
+    LongLine,
+}
+
+#[derive(Clone, Copy)]
+struct Colored {
+    name: &'static str,
+    motion: Motion,
+}
+
+impl std::fmt::Display for Colored {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name)
+    }
+}
+
+fn colored() -> [Colored; 5] {
+    [
+        Colored {
+            name: "2560x1440, 3.5 px",
+            motion: Motion::Down(Log::Generated, Some(3.5)),
+        },
+        Colored {
+            name: "2560x1440, full page",
+            motion: Motion::Down(Log::Generated, None),
+        },
+        Colored {
+            name: "2560x1440, file of 2 KB lines, 3.5 px",
+            motion: Motion::Down(Log::WideFile, Some(3.5)),
+        },
+        Colored {
+            name: "2560x1440, file of 2 KB lines, full page",
+            motion: Motion::Down(Log::WideFile, None),
+        },
+        Colored {
+            name: "2560x1440, line of 100 MB, 3.5 px",
+            motion: Motion::LongLine,
+        },
+    ]
+}
+
+#[gpui::bench(fps = 120, inputs = colored(), group = "colored")]
+fn colored_frame(colored: &Colored, cx: &mut BenchAppContext) {
+    cx.update(gpui_kit::init);
+    let mut window = cx.add_empty_window();
+    window.simulate_resize(size(px(2560.), px(1440.)));
+    let log: Rc<dyn LineSource> = match colored.motion {
+        Motion::Down(Log::Generated, _) => Rc::new(SyntheticLog::new(BILLION)),
+        Motion::Down(Log::WideFile, _) => {
+            Rc::new(FileLog::open(wide_lines_file()).expect("open the log"))
+        }
+        Motion::LongLine => Rc::new(FileLog::open(long_line_file()).expect("open the log")),
+    };
+    let lines = log.line_count();
+    let view = window.update(|window, cx| {
+        window.replace_root(cx, |_, cx| {
+            let mut view = LogView::new(log, style(), cx);
+            view.set_highlights(highlights(), cx);
+            view
+        })
+    });
+    cx.run_until_idle();
+
+    match colored.motion {
+        Motion::Down(_, distance) => cx.bench_renderer(view, move |view, _, cx| {
+            // From the middle, and back there before the end.
+            if view.position().line > lines - lines / 10 || view.position().line < lines / 2 {
+                let line = lines / 2;
+                view.scroll_to(ScrollPosition { line, offset: 0. }, cx);
+            }
+            let distance = distance.unwrap_or(view.viewport().height);
+            view.scroll_by(px(distance), cx);
+        }),
+        // Within the part of the line that a scan looks at.
+        Motion::LongLine => cx.bench_renderer(view, move |view, _, cx| {
+            let Some(width) = view.frame().map(|frame| f32::from(frame.column_width)) else {
+                return;
+            };
+            let start = 1_000_000;
+            let mut next = view.column_position();
+            if next.column < start || next.column > 3_000_000 {
+                next = ColumnPosition {
+                    column: start,
+                    offset: 0.,
+                };
+            }
+            next.offset += SIDEWAYS;
+            while next.offset >= width {
+                next.offset -= width;
+                next.column += 1;
+            }
+            view.scroll_to_column(next, cx);
+        }),
+    }
+}
+
+gpui::bench_group!(benches, scroll_frame, sideways_frame, colored_frame);
 gpui::bench_main!(benches);

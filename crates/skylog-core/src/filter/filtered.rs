@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use super::Matches;
+use super::{Matches, Pattern};
 use crate::source::{Character, LinePart, LineSource};
 
 /// The matching lines of a log, as a log: its line `n` is line
@@ -38,6 +38,16 @@ impl<S: LineSource> LineSource for Filtered<S> {
 
     fn characters(&self, index: u64, columns: Range<u64>) -> Option<Vec<Character>> {
         self.source.characters(self.matches.nth(index)?, columns)
+    }
+
+    fn matched(
+        &self,
+        index: u64,
+        pattern: &Pattern,
+        columns: Range<u64>,
+    ) -> Option<Vec<Range<u64>>> {
+        self.source
+            .matched(self.matches.nth(index)?, pattern, columns)
     }
 
     /// Past the last line, the first line that has not been looked at.

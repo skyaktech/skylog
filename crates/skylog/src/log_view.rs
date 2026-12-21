@@ -20,6 +20,7 @@ use gpui_kit::{
 };
 use skylog_core::{
     columns,
+    filter::{Matches, Pattern},
     scroll::{ColumnPosition, ScrollPosition, Viewport},
     selection::{self, COPY_LIMIT, CopyError, Copying, TextPosition},
     source::{LinePart, LineSource},
@@ -51,6 +52,8 @@ pub const ID: &str = "log-view";
 pub const KEY_CONTEXT: &str = "LogView";
 
 const GUTTER_PADDING: Pixels = px(10.);
+/// How wide the strip at the left edge is.
+const STRIP_WIDTH: Pixels = px(3.);
 const SCROLLBAR_WIDTH: Pixels = px(12.);
 const MIN_THUMB_HEIGHT: Pixels = px(24.);
 /// Columns that Left and Right move.
@@ -108,6 +111,11 @@ pub struct LogStyle {
 pub struct LogView {
     source: Rc<dyn LineSource>,
     style: LogStyle,
+    /// What to color in every line. Later ones lie over earlier ones.
+    highlights: Vec<Highlight>,
+    strips: Option<Strips>,
+    /// The color of the strips, kept while there are none.
+    strip_color: Hsla,
     position: ScrollPosition,
     viewport: Viewport,
     column: ColumnPosition,
@@ -204,6 +212,29 @@ struct Sideways {
     longest: u64,
 }
 
+/// A pattern whose matches get a color in every line.
+#[derive(Clone, Debug)]
+pub struct Highlight {
+    pub pattern: Pattern,
+    pub color: Hsla,
+}
+
+/// The lines that get a strip, by their index in the source.
+#[derive(Clone)]
+pub struct Strips {
+    pub lines: Matches,
+    pub color: Hsla,
+}
+
+/// Columns of a row with a color.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Highlighted {
+    pub columns: Range<u64>,
+    /// Where the columns are drawn, within the text area.
+    pub bounds: Bounds<Pixels>,
+    pub color: Hsla,
+}
+
 /// What one frame shows. Painting and mouse handling both read it, so a click
 /// always lands on what is on screen.
 pub struct Frame {
@@ -221,6 +252,7 @@ pub struct Frame {
     pub bottom_track: Bounds<Pixels>,
     /// `None` when every visible line fits and the log is at column 0.
     pub bottom_thumb: Option<Bounds<Pixels>>,
+    pub strip_color: Hsla,
 }
 
 pub struct Row {
@@ -233,6 +265,10 @@ pub struct Row {
     pub text: Vec<Piece>,
     /// Where the selection color is, within the text area.
     pub selected: Option<Bounds<Pixels>>,
+    /// What is colored in this row, without overlaps.
+    pub highlights: Vec<Highlighted>,
+    /// At the left edge of the pane, if the line has a strip.
+    pub strip: Option<Bounds<Pixels>>,
 }
 
 /// Characters shaped together.
@@ -254,6 +290,9 @@ impl LogView {
         Self {
             source,
             style,
+            highlights: Vec::new(),
+            strips: None,
+            strip_color: Hsla::transparent_black(),
             position: ScrollPosition::TOP,
             viewport,
             column: ColumnPosition::default(),
@@ -334,6 +373,22 @@ impl LogView {
         self.viewport.line_height = style.line_height.into();
         self.style = style;
         self.position = self.viewport.clamp(self.position);
+        cx.notify();
+    }
+
+    /// What to color in every line. Later ones lie over earlier ones.
+    pub fn set_highlights(&mut self, highlights: Vec<Highlight>, cx: &mut Context<Self>) {
+        self.highlights = highlights;
+        cx.notify();
+    }
+
+    /// The lines that get a strip at the left edge, or none. Strips without
+    /// lines only set their color.
+    pub fn set_strips(&mut self, strips: Option<Strips>, cx: &mut Context<Self>) {
+        if let Some(strips) = &strips {
+            self.strip_color = strips.color;
+        }
+        self.strips = strips.filter(|strips| !strips.lines.is_empty());
         cx.notify();
     }
 
@@ -972,6 +1027,26 @@ impl LogView {
                 let selected = selection.as_ref().and_then(|range| {
                     selected_bounds(range, line, top, line_height, text_area, left_of)
                 });
+                let highlights = highlighted(
+                    self.source.as_ref(),
+                    &self.highlights,
+                    line,
+                    &columns,
+                    |columns: &Range<u64>| {
+                        let left = left_of(columns.start).max(text_area.left());
+                        let right = left_of(columns.end).min(text_area.right());
+                        // A row partly above or below the text area is cut
+                        // at its edge.
+                        let upper = top.max(text_area.top());
+                        let lower = (top + line_height).min(text_area.bottom()).max(upper);
+                        Bounds::from_corners(point(left, upper), point(right, lower))
+                    },
+                );
+                let strip = self
+                    .strips
+                    .as_ref()
+                    .filter(|strips| strips.lines.contains(line))
+                    .map(|_| Bounds::new(point(pane.left(), top), size(STRIP_WIDTH, line_height)));
                 let row = Row {
                     line,
                     top,
@@ -981,6 +1056,8 @@ impl LogView {
                     ),
                     text,
                     selected,
+                    highlights,
+                    strip,
                 };
                 top += style.line_height;
                 row
@@ -1030,6 +1107,7 @@ impl LogView {
             column_width,
             bottom_track,
             bottom_thumb,
+            strip_color: self.strip_color,
         });
         self.frame = Some(frame.clone());
         frame
@@ -1218,6 +1296,65 @@ fn pieces(
             pieces
         }
     }
+}
+
+/// What `highlights` color in `columns` of `line`, without overlaps: a
+/// later highlight lies over an earlier one. `bounds` tells where columns
+/// are drawn.
+fn highlighted(
+    source: &dyn LineSource,
+    highlights: &[Highlight],
+    line: u64,
+    columns: &Range<u64>,
+    bounds: impl Fn(&Range<u64>) -> Bounds<Pixels>,
+) -> Vec<Highlighted> {
+    if highlights.is_empty() || columns.is_empty() {
+        return Vec::new();
+    }
+    // The highlight of each column, if any.
+    let mut colors: Vec<Option<usize>> = Vec::new();
+    for (n, highlight) in highlights.iter().enumerate() {
+        let Some(ranges) = source.matched(line, &highlight.pattern, columns.clone()) else {
+            // The line can no longer be read.
+            return Vec::new();
+        };
+        for range in ranges {
+            if colors.is_empty() {
+                colors = vec![None; (columns.end - columns.start) as usize];
+            }
+            let start = range.start.max(columns.start) - columns.start;
+            let end = range.end.min(columns.end).max(columns.start) - columns.start;
+            for color in &mut colors[start as usize..end.max(start) as usize] {
+                *color = Some(n);
+            }
+        }
+    }
+    let mut found: Vec<Highlighted> = Vec::new();
+    let mut last: Option<(Range<u64>, usize)> = None;
+    let mut push = |(columns, n): (Range<u64>, usize)| {
+        found.push(Highlighted {
+            bounds: bounds(&columns),
+            columns,
+            color: highlights[n].color,
+        });
+    };
+    for (column, color) in (columns.start..).zip(colors) {
+        match (&mut last, color) {
+            (Some((range, n)), Some(color)) if *n == color && range.end == column => {
+                range.end += 1;
+            }
+            (_, color) => {
+                if let Some(run) = last.take() {
+                    push(run);
+                }
+                last = color.map(|n| (column..column + 1, n));
+            }
+        }
+    }
+    if let Some(run) = last {
+        push(run);
+    }
+    found
 }
 
 /// Where the selection color goes in the row of `line`, whose top edge is at
@@ -1431,8 +1568,19 @@ impl Element for LogElement {
                     paint(&row.number, left, row.top, window);
                 }
             });
+            let mask = Some(ContentMask {
+                bounds: frame.bounds,
+            });
+            window.with_content_mask(mask, |window| {
+                for strip in frame.rows.iter().filter_map(|row| row.strip) {
+                    window.paint_quad(fill(strip, frame.strip_color));
+                }
+            });
             let mask = Some(ContentMask { bounds: frame.text });
             window.with_content_mask(mask, |window| {
+                for highlighted in frame.rows.iter().flat_map(|row| &row.highlights) {
+                    window.paint_quad(fill(highlighted.bounds, highlighted.color));
+                }
                 for selected in frame.rows.iter().filter_map(|row| row.selected) {
                     window.paint_quad(fill(selected, style.selection));
                 }

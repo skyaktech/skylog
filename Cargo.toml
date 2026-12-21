@@ -21,6 +21,8 @@ memchr = "2"
 proptest = "1"
 rayon = "1"
 regex = "1"
+# The engine of `regex`, for searches bounded to a span of a line.
+regex-automata = { version = "0.4", default-features = false, features = ["std", "syntax", "meta"] }
 roaring = "0.11"
 tempfile = "3"
 unicode-width = "0.2"

@@ -18,7 +18,8 @@ use std::ops::{ControlFlow, Range};
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-use crate::columns::{self, Collector, Counter, Decoder, Drawing, Unit};
+use crate::columns::{self, Collector, Counter, Decoder, Drawing, NearPart, Unit};
+use crate::filter::{LINE_LIMIT, Pattern};
 use crate::source::{Character, LinePart, LineSource};
 use cache::{Block, BlockCache};
 use index::Index;
@@ -54,6 +55,9 @@ struct Shared {
     /// Where the line after the one read last starts, so that reading lines
     /// one after another needs no lookup.
     next_line: Mutex<Option<index::Checkpoint>>,
+    /// Where the line looked up last starts, so that reading the same line
+    /// again, as for each color in it, needs no lookup either.
+    this_line: Mutex<Option<index::Checkpoint>>,
     /// The long line read last only as far as needed, to read on from there.
     reading: Mutex<Option<Reading>>,
 }
@@ -145,6 +149,7 @@ impl Shared {
             cache: BlockCache::new(chunk_size as usize),
             line_maps: LineMaps::default(),
             next_line: Mutex::default(),
+            this_line: Mutex::default(),
             reading: Mutex::default(),
         };
         Ok((Arc::new(shared), start))
@@ -232,24 +237,37 @@ impl FileLog {
 
     /// Where line `index` starts. Below `line_count`.
     fn line_start(&self, index: u64) -> Option<u64> {
-        let next = *self
+        let known = |line: &Mutex<Option<index::Checkpoint>>| {
+            line.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .filter(|known| known.line == index)
+                .map(|known| known.offset)
+        };
+        let start = match known(&self.shared.this_line).or_else(|| known(&self.shared.next_line)) {
+            Some(start) => start,
+            None => {
+                let checkpoint = self.shared.read_index().checkpoint_before(index);
+                if checkpoint.line == index {
+                    checkpoint.offset
+                } else {
+                    let mut start = None;
+                    self.walk_line(index, |at, _| {
+                        start = Some(at);
+                        ControlFlow::Break(())
+                    })?;
+                    start?
+                }
+            }
+        };
+        *self
             .shared
-            .next_line
+            .this_line
             .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if let Some(next) = next.filter(|next| next.line == index) {
-            return Some(next.offset);
-        }
-        let checkpoint = self.shared.read_index().checkpoint_before(index);
-        if checkpoint.line == index {
-            return Some(checkpoint.offset);
-        }
-        let mut start = None;
-        self.walk_line(index, |at, _| {
-            start = Some(at);
-            ControlFlow::Break(())
-        })?;
-        start
+            .unwrap_or_else(PoisonError::into_inner) = Some(index::Checkpoint {
+            line: index,
+            offset: start,
+        });
+        Some(start)
     }
 
     /// Line `index`, which starts at `start`: its text if it has no more than
@@ -277,7 +295,7 @@ impl FileLog {
         let mut reading = match resumed {
             Some(reading) => reading,
             None => match self.read_start(start)? {
-                Started::Short(text, next) => return Some((Read::Short(text), next)),
+                Started::Short(bytes, next) => return Some((Read::Short(bytes), next)),
                 Started::Long(reading) => reading,
             },
         };
@@ -362,7 +380,7 @@ impl FileLog {
         if next.is_some() && text.last() == Some(&b'\r') {
             text.pop();
         }
-        Some(Started::Short(into_string(text), next))
+        Some(Started::Short(text, next))
     }
 
     /// The map of line `index` if it is long, learnt now if it was not
@@ -435,6 +453,59 @@ impl FileLog {
         Some(drawing.finish())
     }
 
+    /// What `matched` gives for a long line: only the bytes of its near
+    /// part are read, from the checkpoint before it, with a few bytes around
+    /// it.
+    fn matched_in_long_line(
+        &self,
+        index: u64,
+        map: &LineMap,
+        pattern: &Pattern,
+        columns: Range<u64>,
+    ) -> Option<Vec<Range<u64>>> {
+        let start = self.line_start(index)?;
+        let limit = map.end.min(start.saturating_add(LINE_LIMIT as u64));
+        let near = columns::near_columns(&columns);
+        let checkpoint = map.checkpoint_before(near.start);
+        let mut part = NearPart::new(near, checkpoint.column);
+        let mut decoder = Decoder::default();
+        let mut visit = |at, unit: Unit<'_>| match unit {
+            Unit::Text(text) => part.text(at, text),
+            Unit::Invalid => part.invalid(at),
+        };
+        let mut stopped = false;
+        self.walk(checkpoint.offset, limit, |at, data| {
+            let flow = decoder.feed(at, data, &mut visit);
+            stopped = flow.is_break();
+            flow
+        })?;
+        if !stopped {
+            let _ = decoder.finish(&mut visit);
+        }
+        let (bytes, column) = part.finish(limit);
+        // Enough for the character before and the one after, for `\b`, and
+        // at least one byte before unless it is the start of the line, for `^`.
+        let from = bytes.start.saturating_sub(4).max(start);
+        let until = bytes.end.saturating_add(4).min(limit);
+        let mut text = Vec::with_capacity((until - from) as usize);
+        let mut complete = false;
+        self.walk(from, until, |at, data| {
+            let take = data.len().min((until - at) as usize);
+            text.extend_from_slice(&data[..take]);
+            complete = at + take as u64 >= until;
+            if complete {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })?;
+        if !complete && from < until {
+            return None;
+        }
+        let near = (bytes.start - from) as usize..(bytes.end - from) as usize;
+        Some(columns::matched_in(&text, near, column, pattern, &columns))
+    }
+
     /// The characters of a long line in `columns`, from the checkpoint before
     /// them.
     fn characters_of_long_line(
@@ -462,16 +533,17 @@ impl FileLog {
 
 /// What reading a line from its start gave.
 enum Read {
-    Short(String),
+    /// The bytes of a short line, without its line ending.
+    Short(Vec<u8>),
     /// The map of a long line, or of as much of it as was asked for.
     Long(Arc<LineMap>),
 }
 
 /// How reading a line from its start began.
 enum Started {
-    /// The text of a short line, and where the next line starts, if there is
-    /// one.
-    Short(String, Option<u64>),
+    /// The bytes of a short line, and where the next line starts, if there
+    /// is one.
+    Short(Vec<u8>, Option<u64>),
     Long(Reading),
 }
 
@@ -617,7 +689,7 @@ impl LineSource for FileLog {
             return None;
         }
         match self.long_or_short(index, None)? {
-            Read::Short(text) => Some(columns::part_of_line(&text, columns)),
+            Read::Short(bytes) => Some(columns::part_of_line(&into_string(bytes), columns)),
             Read::Long(map) => self.part_of_long_line(&map, columns),
         }
     }
@@ -627,8 +699,27 @@ impl LineSource for FileLog {
             return None;
         }
         match self.long_or_short(index, Some(&columns))? {
-            Read::Short(text) => Some(columns::characters_of_line(&text, columns)),
+            Read::Short(bytes) => Some(columns::characters_of_line(&into_string(bytes), columns)),
             Read::Long(map) => self.characters_of_long_line(&map, columns),
+        }
+    }
+
+    fn matched(
+        &self,
+        index: u64,
+        pattern: &Pattern,
+        columns: Range<u64>,
+    ) -> Option<Vec<Range<u64>>> {
+        if index >= self.line_count {
+            return None;
+        }
+        // Read as far as the first character after the near part.
+        let near = columns::near_columns(&columns);
+        let wanted = near.start..near.end.saturating_add(1);
+        match self.long_or_short(index, Some(&wanted))? {
+            Read::Short(bytes) => Some(columns::matched_in_line(&bytes, pattern, columns)),
+            Read::Long(_) if columns.is_empty() => Some(Vec::new()),
+            Read::Long(map) => self.matched_in_long_line(index, &map, pattern, columns),
         }
     }
 }
