@@ -1,11 +1,13 @@
 //! Which pane has the keys after a click on the status bar and after a
-//! dialog, and that a dialog keeps them. Spec 23-2, AC-1 to AC-5.
+//! dialog, and that a dialog keeps them. Spec 23-2, AC-1 to AC-5, and spec
+//! 23-3, AC-8.
 
 use std::path::{Path, PathBuf};
 
 use gpui_kit::{
-    Role, TestAppContext, Window,
-    test::{TestQueryExt as _, TestWindowExt as _},
+    AppContext as _, Focusable as _, InputEvent as _, Modifiers, MouseButton, MouseDownEvent,
+    MouseUpEvent, Role, TestAppContext, Window,
+    test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _},
 };
 use skylog::{
     main_view::{STATUS_LEFT, STATUS_RIGHT},
@@ -109,6 +111,69 @@ async fn ac1_a_click_on_the_status_bar_from_each_pane(cx: &mut TestAppContext) {
             ui.settle();
             assert!(ui.focused(pane), "{text}: the {pane:?} pane lost the keys");
             assert_has_keys(&mut ui, pane, text);
+        }
+    }
+}
+
+/// Clicks `text` of the status bar and asserts that `pane`, which had the
+/// keys, still has them before a frame is drawn: the next one could give
+/// them back. `TestWindowExt::click` may draw one, so the events are sent
+/// one by one.
+#[track_caller]
+fn assert_click_leaves_the_keys(ui: &mut Ui, pane: Pane, text: &'static str) {
+    assert!(ui.focused(pane), "{text}: no keys before the click");
+    let view = ui.pane(pane);
+    let at = ui.read(|window, _| window.find(text).bounds().center());
+    ui.act(|window, cx| window.pointer_move(at, None, cx));
+    let (pressed, released) = ui
+        .cx
+        .update_window(ui.window, |_, window, cx| {
+            let focus = view.read(cx).focus_handle(cx);
+            let down = MouseDownEvent {
+                button: MouseButton::Left,
+                position: at,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            };
+            window.dispatch_event(down.to_platform_input(), cx);
+            let pressed = focus.is_focused(window);
+            let up = MouseUpEvent {
+                button: MouseButton::Left,
+                position: at,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+            };
+            window.dispatch_event(up.to_platform_input(), cx);
+            (pressed, focus.is_focused(window))
+        })
+        .expect("the window is open");
+    assert!(
+        pressed,
+        "{text}: the press took them from the {pane:?} pane"
+    );
+    assert!(
+        released,
+        "{text}: the release took them from the {pane:?} pane"
+    );
+}
+
+#[gpui_kit::test]
+async fn spec_23_3_ac8_one_pane_keeps_the_keys_before_the_next_frame(cx: &mut TestAppContext) {
+    let (_dir, mut ui) = split_file("one.log", &numbered("line", 1_000), 1_000, cx).await;
+    ui.wait_for_log_focus().await;
+    for text in [STATUS_LEFT, STATUS_RIGHT] {
+        assert_click_leaves_the_keys(&mut ui, Pane::Upper, text);
+    }
+}
+
+#[gpui_kit::test]
+async fn spec_23_3_ac8_each_pane_keeps_the_keys_before_the_next_frame(cx: &mut TestAppContext) {
+    let (_dir, mut ui) = kept(1_000, cx).await;
+    for pane in [Pane::Lower, Pane::Upper] {
+        for text in [STATUS_LEFT, STATUS_RIGHT] {
+            press_in(&mut ui, pane);
+            assert_click_leaves_the_keys(&mut ui, pane, text);
         }
     }
 }

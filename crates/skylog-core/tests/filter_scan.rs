@@ -229,7 +229,8 @@ fn fragment() -> impl Strategy<Value = Vec<u8>> {
     ]
 }
 
-/// Small files, and files of well over 300 lines.
+/// Small files, and files of well over 300 lines. None starts as UTF-16
+/// does, which `open` refuses.
 fn content() -> impl Strategy<Value = Vec<u8>> {
     prop_oneof![
         1 => Just(Vec::new()),
@@ -237,6 +238,9 @@ fn content() -> impl Strategy<Value = Vec<u8>> {
         8 => prop::collection::vec(fragment(), 900..2_000),
     ]
     .prop_map(|fragments| fragments.concat())
+    .prop_filter("UTF-16", |bytes| {
+        !bytes.starts_with(b"\xFF\xFE") && !bytes.starts_with(b"\xFE\xFF")
+    })
 }
 
 /// Content with a chunk size from 1 byte to larger than the file. `None` is
@@ -365,6 +369,59 @@ fn ac7_many_lines_with_every_pattern() {
             }
         }
     }
+}
+
+/// Scans content that starts with `start`, alone and before other bytes,
+/// for every pattern.
+fn check_content_that_starts_with(start: &[u8]) {
+    for rest in [
+        &b""[..],
+        b"\n",
+        b"a b\nab\n\r\nk",
+        b"\r\na\xFE\xFFb\n\xFF\xFE",
+    ] {
+        let bytes = [start, rest].concat();
+        let dir = temp_dir();
+        let path = write_file(&dir, "a.log", &bytes);
+        for chunk_size in CHUNKS {
+            let log = open(&path, chunk_size);
+            assert_eq!(log.line_count(), split_lines(&bytes).len() as u64);
+            let all = TEXTS
+                .iter()
+                .map(|text| (Kind::Text, *text))
+                .chain(REGEXES.iter().map(|regex| (Kind::Regex, *regex)));
+            for (kind, source) in all {
+                for case in [Case::Sensitive, Case::Insensitive] {
+                    let expected = reference(&bytes, &*reference_matcher(kind, source, case));
+                    let found = scan_file(&log, &pattern(kind, source, case));
+                    assert_eq!(
+                        found, expected,
+                        "{kind:?} {source:?} {case:?} in {bytes:?}, chunk {chunk_size:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn ac7_content_that_starts_with_fe_alone() {
+    check_content_that_starts_with(b"\xFE");
+}
+
+#[test]
+fn ac7_content_that_starts_with_ff_alone() {
+    check_content_that_starts_with(b"\xFF");
+}
+
+#[test]
+fn ac7_content_that_starts_with_fe_fe() {
+    check_content_that_starts_with(b"\xFE\xFE");
+}
+
+#[test]
+fn ac7_content_that_starts_with_ff_ff() {
+    check_content_that_starts_with(b"\xFF\xFF");
 }
 
 // AC-8
