@@ -294,6 +294,16 @@ impl LineSource for FilteredLog {
             .matched(self.matches.nth(index)?, pattern, columns)
     }
 
+    fn matched_each(
+        &self,
+        index: u64,
+        patterns: &[&Pattern],
+        columns: Range<u64>,
+    ) -> Option<Vec<Vec<Range<u64>>>> {
+        self.base
+            .matched_each(self.matches.nth(index)?, patterns, columns)
+    }
+
     fn number(&self, index: u64) -> u64 {
         self.matches
             .nth(index)

@@ -12,6 +12,7 @@ mod go_to_line;
 mod log_view;
 mod main_view;
 mod match_colors;
+mod match_reads;
 mod match_strip;
 mod match_ui;
 mod match_view;

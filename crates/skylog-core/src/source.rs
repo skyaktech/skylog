@@ -55,7 +55,21 @@ pub trait LineSource {
         columns: Range<u64>,
     ) -> Option<Vec<Range<u64>>> {
         let line = self.line(index)?;
-        Some(columns::matched_in_line(line.as_bytes(), pattern, columns))
+        columns::matched_in_line(line.as_bytes(), &[pattern], columns).pop()
+    }
+
+    /// For each of `patterns`, in their order, what `matched` gives for it.
+    /// The default takes the line from `line`, once.
+    ///
+    /// `None` past the last line, or if the line can no longer be read.
+    fn matched_each(
+        &self,
+        index: u64,
+        patterns: &[&Pattern],
+        columns: Range<u64>,
+    ) -> Option<Vec<Vec<Range<u64>>>> {
+        let line = self.line(index)?;
+        Some(columns::matched_in_line(line.as_bytes(), patterns, columns))
     }
 
     /// The place of line `index` in the whole log, counted from 0, for a log

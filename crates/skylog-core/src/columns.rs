@@ -664,16 +664,16 @@ impl NearPart {
     }
 }
 
-/// The columns of a whole line that `pattern` matches, among `columns`, as
-/// [`crate::source::LineSource::matched`] tells. Only its first `LINE_LIMIT`
+/// The columns of a whole line that each of `patterns` matches, among
+/// `columns`, as [`crate::source::LineSource::matched_each`] tells. Only its first `LINE_LIMIT`
 /// bytes are matched.
 pub(crate) fn matched_in_line(
     line: &[u8],
-    pattern: &Pattern,
+    patterns: &[&Pattern],
     columns: Range<u64>,
-) -> Vec<Range<u64>> {
+) -> Vec<Vec<Range<u64>>> {
     if columns.is_empty() {
-        return Vec::new();
+        return vec![Vec::new(); patterns.len()];
     }
     let line = &line[..line.len().min(LINE_LIMIT)];
     let mut near = NearPart::new(near_columns(&columns), 0);
@@ -691,13 +691,11 @@ pub(crate) fn matched_in_line(
         }
     }
     let (bytes, column) = near.finish(line.len() as u64);
-    matched_in(
-        line,
-        bytes.start as usize..bytes.end as usize,
-        column,
-        pattern,
-        &columns,
-    )
+    let near = bytes.start as usize..bytes.end as usize;
+    patterns
+        .iter()
+        .map(|pattern| matched_in(line, near.clone(), column, pattern, &columns))
+        .collect()
 }
 
 /// The columns among `columns` that `pattern` matches in the bytes `near`

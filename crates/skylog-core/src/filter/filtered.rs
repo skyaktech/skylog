@@ -50,6 +50,16 @@ impl<S: LineSource> LineSource for Filtered<S> {
             .matched(self.matches.nth(index)?, pattern, columns)
     }
 
+    fn matched_each(
+        &self,
+        index: u64,
+        patterns: &[&Pattern],
+        columns: Range<u64>,
+    ) -> Option<Vec<Vec<Range<u64>>>> {
+        self.source
+            .matched_each(self.matches.nth(index)?, patterns, columns)
+    }
+
     /// Past the last line, the first line that has not been looked at.
     fn number(&self, index: u64) -> u64 {
         self.matches

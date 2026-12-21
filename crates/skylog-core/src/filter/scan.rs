@@ -35,6 +35,37 @@ const JOB_TIME: Duration = Duration::from_millis(10);
 /// the line ends or `LINE_LIMIT` is reached.
 const FIRST_READ: usize = 64 * 1024;
 
+/// Matches of a job collected before they go into its bitmap.
+const MATCHES_AT_ONCE: usize = 4096;
+
+/// Matches of one job, in rising order.
+#[derive(Default)]
+struct Offsets {
+    bitmap: RoaringTreemap,
+    /// The last ones, not in `bitmap` yet.
+    last: Vec<u64>,
+}
+
+impl Offsets {
+    fn add(&mut self, offset: u64) {
+        self.last.push(offset);
+        if self.last.len() == MATCHES_AT_ONCE {
+            self.flush();
+        }
+    }
+
+    fn flush(&mut self) {
+        // `extend`, not `try_push`: pushing to a bitmap container looks for
+        // its largest value each time, through all of it.
+        self.bitmap.extend(self.last.drain(..));
+    }
+
+    fn finish(mut self) -> RoaringTreemap {
+        self.flush();
+        self.bitmap
+    }
+}
+
 /// What a job found.
 struct Found {
     /// Lines it looked at.
@@ -211,6 +242,10 @@ impl Scan {
     }
 
     /// Waits until the scan has ended.
+    ///
+    /// Must not be called on a `rayon` worker when no other worker is free:
+    /// the jobs of the scan need one, and this call does not run them, so it
+    /// may never return.
     pub fn wait(self) -> Result<Matches, ScanError> {
         let mut state = lock(&self.task.state);
         loop {
@@ -416,7 +451,7 @@ impl Task {
             }
             (Source::Lines(source), Piece::Lines(range)) => {
                 let began = Instant::now();
-                let mut offsets = RoaringTreemap::new();
+                let mut offsets = Offsets::default();
                 for index in range.clone() {
                     // A line may take long to read: stop between any two.
                     if self.stop.load(Ordering::Relaxed) {
@@ -426,14 +461,12 @@ impl Task {
                         return Some(Err(ScanError::Unreadable));
                     };
                     if pattern.is_match(limit(line.as_bytes())) {
-                        offsets
-                            .try_push(index - range.start)
-                            .expect("in rising order");
+                        offsets.add(index - range.start);
                     }
                 }
                 Some(Ok(Found {
                     lines: range.end - range.start,
-                    offsets,
+                    offsets: offsets.finish(),
                     took: began.elapsed(),
                 }))
             }
@@ -501,7 +534,7 @@ fn chunk(
     }
     let data = &buf[..];
     let mut lines = 0;
-    let mut offsets = RoaringTreemap::new();
+    let mut offsets = Offsets::default();
     let mut next = if range_start == start {
         Some(0)
     } else {
@@ -524,13 +557,13 @@ fn chunk(
             }
         };
         if matches {
-            offsets.try_push(lines).expect("in rising order");
+            offsets.add(lines);
         }
         lines += 1;
     }
     Ok(Found {
         lines,
-        offsets,
+        offsets: offsets.finish(),
         took: Duration::ZERO,
     })
 }

@@ -1311,13 +1311,14 @@ fn highlighted(
     if highlights.is_empty() || columns.is_empty() {
         return Vec::new();
     }
+    let patterns: Vec<&Pattern> = highlights.iter().map(|each| &each.pattern).collect();
+    let Some(matched) = source.matched_each(line, &patterns, columns.clone()) else {
+        // The line can no longer be read.
+        return Vec::new();
+    };
     // The highlight of each column, if any.
     let mut colors: Vec<Option<usize>> = Vec::new();
-    for (n, highlight) in highlights.iter().enumerate() {
-        let Some(ranges) = source.matched(line, &highlight.pattern, columns.clone()) else {
-            // The line can no longer be read.
-            return Vec::new();
-        };
+    for (n, ranges) in matched.into_iter().enumerate() {
         for range in ranges {
             if colors.is_empty() {
                 colors = vec![None; (columns.end - columns.start) as usize];
