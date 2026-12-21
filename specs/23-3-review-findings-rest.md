@@ -1,7 +1,7 @@
 ---
 id: 23-3
 title: Test and fix what the runs of 23-1 and 23-2 left open
-status: approved      # draft | approved | implemented
+status: implemented   # draft | approved | implemented
 ui: false            # true = user-facing change, QA step runs
 risk: low            # low | medium | high (informs who merges, and how carefully)
 source: https://github.com/skyaktech/skylog/issues/23
