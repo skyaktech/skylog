@@ -51,8 +51,9 @@ A change that changes nothing (finding 13):
 
 - **AC-12**: When a change of a chip is submitted with the same text, the same toggles and the same role as the chip has, the chip is not scanned again. With the file cut to 0 bytes after the chip had looked at all lines, the chip shows the same number afterwards, and the same lines are shown by number.
 - **AC-13**: When only the role differs, include for exclude or the other way, the chip is not scanned again either: with the file cut as in AC-12 it shows the same number, and the shown lines are those the new role gives.
-- **AC-14**: After AC-12 and AC-13 the chip is on, at its place and in its color, the field is empty and the toggles are as before the change started, as after any change today. A chip that was stopped is still stopped, and one that showed `(incomplete)` still does.
+- **AC-14**: After AC-12 and AC-13 the chip is on, at its place and in its color, the field is empty and the toggles are as before the change started, as after any change today. A chip that showed `(incomplete)` still does.
 - **AC-15**: A change of the text or of a toggle scans again from line 1, as today.
+- **AC-26**: After AC-12 and AC-13 a chip that was stopped is not stopped any more, as AC-18 of spec M3-4 says of any change. It scans on from where it stopped: its number and the value of its bar are never less than they were at the stop, and it ends with the number of a scan that was never stopped. Other stopped chips stay stopped.
 
 Cmd-L after a scan that failed (finding 15):
 
@@ -104,8 +105,9 @@ How to see things:
 | AC-11 | headless | As the tests of AC-23 of spec M3-2 |
 | AC-12 | headless | Enter for an include chip, Shift-Enter for an exclude chip, and the buttons |
 | AC-13 | headless | Both directions. The file of AC-10 of spec M3-2 with `error`: the lines by number before and after |
-| AC-14 | headless | A chip that was off. A chip stopped half-way in the generated log: number and bar as before. A file cut as for AC-36 of spec M3-2 |
+| AC-14 | headless | A chip that was off. A file cut as for AC-36 of spec M3-2 |
 | AC-15 | headless | Another text, the regex toggle, the case toggle |
+| AC-26 | headless | The generated log stopped half-way, changed with the same text and role, and to the other role: not stopped in the first frame, number and bar against those at the stop, then the end. A second stopped chip stays stopped. The tests of AC-18 of spec M3-4 stay as they are |
 | AC-16 | headless | A file cut as for AC-36 of spec M3-2, a line after the one that could not be read |
 | AC-17 | headless | The tests of AC-41 of spec M3-2 and AC-13 of spec M3-4 stay. A cut file with a second chip that is stopped before the cut |
 | AC-18 | headless | As the test of AC-22 of spec M3-2, at 480 x 320 |
@@ -144,7 +146,7 @@ What each finding of #23 gets here:
 | 7 | AC-2 and AC-3 |
 | 8 | Accepted: a snapshot is one read lock and one clone |
 | 12 | AC-6 to AC-11 |
-| 13 | AC-12 to AC-15 |
+| 13 | AC-12 to AC-15, and AC-26 |
 | 14 | Done in M3-4: a chip that is off does not scan |
 | 15 | AC-16 and AC-17, and a rule below |
 | 16 | AC-18, and a rule below |
