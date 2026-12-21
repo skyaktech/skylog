@@ -62,6 +62,15 @@ pub fn not_filtered(line: u64) -> String {
     format!("Line {} is not filtered yet.", status::grouped(line))
 }
 
+/// Why `line`, counted from 1, is not shown: a scan that failed never
+/// looked at it.
+pub fn could_not_filter(line: u64) -> String {
+    format!(
+        "Line {} was not filtered: the log could not be read that far.",
+        status::grouped(line)
+    )
+}
+
 /// What the dialog shows between its title and its buttons: the field, and
 /// why the line cannot be gone to.
 pub struct Form {

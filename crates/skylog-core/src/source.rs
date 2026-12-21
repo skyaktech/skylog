@@ -2,6 +2,7 @@
 
 use std::fmt::Write as _;
 use std::ops::Range;
+use std::rc::Rc;
 
 use crate::columns;
 use crate::filter::Pattern;
@@ -82,6 +83,51 @@ pub trait LineSource {
     /// gives. The default is `line_count`.
     fn number_count(&self) -> u64 {
         self.line_count()
+    }
+}
+
+/// The lines of the source it points to.
+impl<S: LineSource + ?Sized> LineSource for Rc<S> {
+    fn line_count(&self) -> u64 {
+        (**self).line_count()
+    }
+
+    fn line(&self, index: u64) -> Option<String> {
+        (**self).line(index)
+    }
+
+    fn part(&self, index: u64, columns: Range<u64>) -> Option<LinePart> {
+        (**self).part(index, columns)
+    }
+
+    fn characters(&self, index: u64, columns: Range<u64>) -> Option<Vec<Character>> {
+        (**self).characters(index, columns)
+    }
+
+    fn matched(
+        &self,
+        index: u64,
+        pattern: &Pattern,
+        columns: Range<u64>,
+    ) -> Option<Vec<Range<u64>>> {
+        (**self).matched(index, pattern, columns)
+    }
+
+    fn matched_each(
+        &self,
+        index: u64,
+        patterns: &[&Pattern],
+        columns: Range<u64>,
+    ) -> Option<Vec<Vec<Range<u64>>>> {
+        (**self).matched_each(index, patterns, columns)
+    }
+
+    fn number(&self, index: u64) -> u64 {
+        (**self).number(index)
+    }
+
+    fn number_count(&self) -> u64 {
+        (**self).number_count()
     }
 }
 

@@ -7,8 +7,7 @@
 use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
-    io,
-    ops::Range,
+    io, mem,
     path::PathBuf,
     rc::Rc,
     sync::Arc,
@@ -33,10 +32,10 @@ use gpui_kit::{
 };
 use skylog_core::{
     file::{FileLog, Indexing, OpenError, Progress},
-    filter::{Matches, Pattern, Role, Scan, ScanError, combine, combine_after},
+    filter::{Filtered, Matches, Pattern, Role, Scan, ScanError, combine, combine_after},
     scroll::{ColumnPosition, ScrollPosition, Viewport},
-    selection::{CopyError, TextPosition},
-    source::{Character, LinePart, LineSource, SyntheticLog},
+    selection::CopyError,
+    source::{LineSource, SyntheticLog},
 };
 
 use crate::{
@@ -44,9 +43,9 @@ use crate::{
         self, AddFilter, FilterInPlace, FocusLogPane, FocusMatchesPane, GoToLine, Open, ScanItem,
         StopFiltering,
     },
-    filter_bar::{BarEvent, Chip, ChipStatus, FilterBar},
+    filter_bar::{BarEvent, Chip, ChipStatus, FilterBar, Switched},
     go_to_line::{self, Form},
-    log_view::{Highlight, LogStyle, LogView, Pressed, Strips},
+    log_view::{Highlight, LogStyle, LogView, Place, Pressed, Selecting, Strips},
     status,
 };
 
@@ -96,6 +95,11 @@ pub struct MainView {
     panes: Entity<ResizableState>,
     /// The pane that had the keys last.
     last_pane: Pane,
+    /// Whether a log was shown that has yet to get the keys: at the next
+    /// frame, or once the dialog that has them closed.
+    keys_due: bool,
+    /// Before the last click that switched a chip.
+    before: Option<Before>,
     /// What the menus show: `Filter in Place` checked, and the item that
     /// stops and continues scans.
     menus: (bool, ScanItem),
@@ -113,6 +117,10 @@ enum Pane {
     Matches,
 }
 
+/// The chips that are on: the version and the role of each, sorted by
+/// version.
+type Key = Vec<(u64, Role)>;
+
 /// The log on screen.
 struct Log {
     id: u64,
@@ -126,20 +134,20 @@ struct Log {
     indexing: Option<Indexing>,
     /// The progress the log on screen was taken at.
     shown: Progress,
-    /// Shows why copying failed, and follows presses on lines.
+    /// Shows why copying failed.
     copy_failed: Subscription,
     /// Follows presses on lines.
     _pressed: Subscription,
-    /// Whether the view shows the lines that pass, in place of all lines.
-    in_place: bool,
     /// The pane below, once it was on screen.
     lower: Option<Lower>,
     /// The scan of each chip that was on while it was shown, by version.
     scans: HashMap<u64, ChipScan>,
-    /// The versions of the chips that are on, sorted.
-    key: Vec<u64>,
+    key: Key,
     /// The lines on screen.
     applied: Applied,
+    /// The lines on screen before other chips were on, for when those are on
+    /// again.
+    previous: Applied,
     combining: Option<Combining>,
     fixed: Option<Fixed>,
     /// What the chips that are on color in the panes, and the version and
@@ -213,8 +221,9 @@ impl Base {
 
 /// What one chip found in the log on screen.
 struct ChipScan {
-    role: Role,
     pattern: Pattern,
+    /// `Chip::changes` when it was last looked at.
+    changes: u64,
     /// While it runs.
     scan: Option<Scan>,
     matches: Matches,
@@ -232,87 +241,54 @@ struct Stamp {
     sets: Vec<(u64, u64, u64)>,
 }
 
-/// The lines shown: of the chips with these versions, as far as `stamp`
-/// tells. `None` for all lines.
+/// The lines shown: of these chips, as far as `stamp` tells. `None` for all
+/// lines.
 #[derive(Default)]
 struct Applied {
-    key: Vec<u64>,
+    key: Key,
     stamp: Stamp,
     matches: Option<Matches>,
 }
 
 /// Combining the matches of the chips in the background.
 struct Combining {
-    key: Vec<u64>,
+    key: Key,
     stamp: Stamp,
     _task: Task<()>,
 }
 
 /// The line that keeps its height on screen when the chips change, with the
 /// selection that goes along. Lines are counted in the whole log.
+#[derive(Clone)]
 struct Fixed {
     line: u64,
     height: f32,
-    /// A selection within one line, until it is known whether the line is
-    /// shown.
-    selection: Option<(u64, Range<u64>)>,
+    /// A selection within one line, or the place of a click that selected
+    /// nothing, until it is known whether the line is shown.
+    selection: Option<Selecting>,
     /// `LogView::moves` when it was last put on screen. Once the log moved
     /// otherwise, the line is fixed no longer.
     moves: u64,
 }
 
-/// The lines of a log that pass the chips, numbered as in the whole log.
-struct FilteredLog {
-    base: Rc<dyn LineSource>,
-    matches: Matches,
+/// The panes as they were before a click switched a chip, for a second click
+/// that switches it back.
+struct Before {
+    /// Which click it was: `Switched::click`.
+    click: u64,
+    /// `Log::id`
+    log: u64,
+    /// The chips of the lines shown: `Applied::key`.
+    key: Key,
+    last_pane: Pane,
+    upper: PaneBefore,
+    /// If it was on screen.
+    lower: Option<PaneBefore>,
 }
 
-impl LineSource for FilteredLog {
-    fn line_count(&self) -> u64 {
-        self.matches.len()
-    }
-
-    fn line(&self, index: u64) -> Option<String> {
-        self.base.line(self.matches.nth(index)?)
-    }
-
-    fn part(&self, index: u64, columns: Range<u64>) -> Option<LinePart> {
-        self.base.part(self.matches.nth(index)?, columns)
-    }
-
-    fn characters(&self, index: u64, columns: Range<u64>) -> Option<Vec<Character>> {
-        self.base.characters(self.matches.nth(index)?, columns)
-    }
-
-    fn matched(
-        &self,
-        index: u64,
-        pattern: &Pattern,
-        columns: Range<u64>,
-    ) -> Option<Vec<Range<u64>>> {
-        self.base
-            .matched(self.matches.nth(index)?, pattern, columns)
-    }
-
-    fn matched_each(
-        &self,
-        index: u64,
-        patterns: &[&Pattern],
-        columns: Range<u64>,
-    ) -> Option<Vec<Vec<Range<u64>>>> {
-        self.base
-            .matched_each(self.matches.nth(index)?, patterns, columns)
-    }
-
-    fn number(&self, index: u64) -> u64 {
-        self.matches
-            .nth(index)
-            .unwrap_or_else(|| self.matches.scanned())
-    }
-
-    fn number_count(&self) -> u64 {
-        self.base.number_count()
-    }
+struct PaneBefore {
+    place: Place,
+    fixed: Option<Fixed>,
 }
 
 impl MainView {
@@ -346,6 +322,8 @@ impl MainView {
             in_place: false,
             panes: cx.new(|_| ResizableState::default()),
             last_pane: Pane::Log,
+            keys_due: false,
+            before: None,
             menus: (false, ScanItem::Grey),
             _subscriptions: subscriptions,
         }
@@ -373,15 +351,15 @@ impl MainView {
         }
         self.in_place = !self.in_place;
         self.sync_menus(cx);
+        self.before = None;
         let Some(log) = &mut self.log else { return };
-        log.in_place = self.in_place;
         // Without chips both modes show the same.
         if !log.key.is_empty() {
             if self.in_place {
                 self.hide_lower(window, cx);
             }
             if let Some(log) = &mut self.log {
-                log.push_upper(true, cx);
+                log.push_upper(true, self.in_place, cx);
             }
         }
         // After a switch, the lower pane comes where the upper pane is.
@@ -395,7 +373,7 @@ impl MainView {
     /// Shows the lower pane, or hides it, as the mode and the chips ask.
     fn sync_lower(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(log) = &self.log else { return };
-        let wanted = !log.in_place && !log.key.is_empty();
+        let wanted = !self.in_place && !log.key.is_empty();
         let shown = log.shown_lower().is_some();
         if wanted && !shown {
             self.bring_lower(window, cx);
@@ -514,6 +492,25 @@ impl MainView {
             _ => &log.view,
         };
         view.focus_handle(cx).focus(window, cx);
+    }
+
+    /// Gives the keys to a log that was just shown, once no dialog has them.
+    /// A dialog that has faded gives them back to what had them before it,
+    /// which may be off screen by now: a log shown earlier, or the window
+    /// without a log.
+    fn take_due_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.log.is_none() || window.has_active_dialog(cx) {
+            return;
+        }
+        let off_screen = self.focus_handle.is_focused(window)
+            || self
+                .replaced
+                .iter()
+                .filter_map(|(view, _)| view.upgrade())
+                .any(|view| view.focus_handle(cx).is_focused(window));
+        if mem::take(&mut self.keys_due) || off_screen {
+            self.focus_last_pane(window, cx);
+        }
     }
 
     /// Remembers which pane has the keys, before something else takes them.
@@ -660,26 +657,33 @@ impl MainView {
     /// why not.
     fn go_to_line(&mut self, typed: &str, cx: &mut Context<Self>) -> Result<(), String> {
         self.update_log(cx);
-        let Some(log) = &self.log else {
+        let chips = self.bar.read(cx).chips().to_vec();
+        let Some(log) = &mut self.log else {
             return Ok(());
         };
+        log.follow_chips(&chips);
         let line = go_to_line::parse(typed).ok_or(go_to_line::INVALID)?;
         if line > log.line_count {
             let indexing = log.indexing.is_some();
             return Err(go_to_line::past_the_end(log.line_count, indexing));
         }
         let index = line - 1;
-        if !log.in_place {
+        if !self.in_place {
             log.view.update(cx, |view, cx| view.go_to_line(index, cx));
             if let Some(lower) = log.shown_lower() {
                 lower.follow(index, cx);
             }
             return Ok(());
         }
+        // Not by the lines of the chips that were on before.
+        if log.applied.key != log.key {
+            return Err(go_to_line::not_filtered(line));
+        }
         let shown = match &log.applied.matches {
             None => index,
             Some(matches) if matches.contains(index) => matches.rank(index),
             Some(matches) if index < matches.scanned() => return Err(go_to_line::hidden(line)),
+            Some(_) if log.failed_before(index) => return Err(go_to_line::could_not_filter(line)),
             Some(_) => return Err(go_to_line::not_filtered(line)),
         };
         log.view.update(cx, |view, cx| view.go_to_line(shown, cx));
@@ -754,8 +758,10 @@ impl MainView {
         if let Some(id) = self.go_to_line.take() {
             window.close_dialog_by_id(id, cx);
         }
-        view.focus_handle(cx).focus(window, cx);
         self.last_pane = Pane::Log;
+        // With the next frame, unless a dialog that tells of an error has
+        // them.
+        self.keys_due = true;
         let copy_failed = subscribe_copy_failed(&view, window, cx);
         let pressed = follow_pane(Pane::Log, &view, cx);
         window.set_window_title(title);
@@ -781,11 +787,11 @@ impl MainView {
             },
             copy_failed,
             _pressed: pressed,
-            in_place: self.in_place,
             lower: None,
             scans: HashMap::new(),
             key: Vec::new(),
             applied: Applied::default(),
+            previous: Applied::default(),
             combining: None,
             fixed: None,
             highlights: Default::default(),
@@ -813,11 +819,11 @@ impl MainView {
                 Err(error) => (found, format!("Indexing failed: {error}")),
             };
             log.right = right.into();
-            log.show(lines, progress, cx);
+            log.show(lines, progress, self.in_place, cx);
         } else {
             if progress != log.shown {
                 log.right = status::indexing(progress).into();
-                log.show(indexing.snapshot(), progress, cx);
+                log.show(indexing.snapshot(), progress, self.in_place, cx);
             }
             log.indexing = Some(indexing);
         }
@@ -826,9 +832,12 @@ impl MainView {
     /// Scans the log for the chips that are on, and shows what they found
     /// so far.
     fn update_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let chips = self.bar.read(cx).chips().to_vec();
+        let bar = self.bar.read(cx);
+        let (chips, switched) = (bar.chips().to_vec(), bar.switched());
+        let undone = self.follow_clicks(switched, cx);
         let Some(log) = &mut self.log else { return };
         log.follow_chips(&chips);
+        log.show_previous(self.in_place, cx);
         let bar = self.bar.read(cx);
         let colors: Vec<Option<Hsla>> = (0..chips.len()).map(|n| bar.chip_color(n)).collect();
         log.highlight(&chips, &colors, cx);
@@ -838,6 +847,63 @@ impl MainView {
         let counts = log.counts(&chips);
         self.bar.update(cx, |bar, _| bar.set_counts(counts));
         self.combine(cx);
+        if let Some(before) = undone {
+            self.put_back(before, cx);
+        }
+    }
+
+    /// Remembers the panes when a click switched a chip, before the lines
+    /// change. Returns them once a second click has switched it back.
+    fn follow_clicks(&mut self, switched: Option<Switched>, cx: &App) -> Option<Before> {
+        let switched = switched?;
+        let known = self
+            .before
+            .as_ref()
+            .is_some_and(|before| before.click == switched.click);
+        if switched.undone {
+            return self.before.take().filter(|_| known);
+        }
+        if let Some(log) = self.log.as_ref().filter(|_| !known) {
+            let pane = |view: &Entity<LogView>, fixed: &Option<Fixed>| PaneBefore {
+                place: view.read(cx).place(),
+                fixed: fixed.clone(),
+            };
+            self.before = Some(Before {
+                click: switched.click,
+                log: log.id,
+                key: log.applied.key.clone(),
+                last_pane: self.last_pane,
+                upper: pane(&log.view, &log.fixed),
+                lower: log
+                    .shown_lower()
+                    .map(|lower| pane(&lower.view, &lower.fixed)),
+            });
+        }
+        None
+    }
+
+    /// Puts the panes back as they were `before` a click, with the
+    /// selections, if they show the same lines again and did not move
+    /// otherwise.
+    fn put_back(&mut self, before: Before, cx: &mut Context<Self>) {
+        let Some(log) = self.log.as_mut().filter(|log| log.id == before.log) else {
+            return;
+        };
+        self.last_pane = before.last_pane;
+        if log.applied.key != before.key {
+            return;
+        }
+        let mut put_back = |view: &Entity<LogView>, fixed: &mut Option<Fixed>, pane: PaneBefore| {
+            if view.update(cx, |view, cx| view.put_back(pane.place, cx)) {
+                *fixed = pane.fixed;
+            }
+        };
+        put_back(&log.view, &mut log.fixed, before.upper);
+        if let (Some(lower), Some(pane)) =
+            (log.lower.as_mut().filter(|lower| lower.shown), before.lower)
+        {
+            put_back(&lower.view, &mut lower.fixed, pane);
+        }
     }
 
     /// Shows what the chips that are on found, once it is combined in the
@@ -848,7 +914,7 @@ impl MainView {
         if log.key.is_empty() {
             log.combining = None;
             if !log.applied.key.is_empty() || log.applied.matches.is_some() {
-                log.apply(Applied::default(), cx);
+                log.apply(Applied::default(), self.in_place, cx);
             }
             return;
         }
@@ -863,10 +929,8 @@ impl MainView {
             return;
         }
         let sets: Vec<(Role, Matches)> = log
-            .key
-            .iter()
-            .filter_map(|version| log.scans.get(version))
-            .map(|scan| (scan.role, scan.matches.clone()))
+            .sets()
+            .map(|(role, matches)| (role, matches.clone()))
             .collect();
         let lines = stamp.lines;
         // The lines of what is shown stay, and only those after are looked
@@ -908,7 +972,7 @@ impl MainView {
             stamp: combining.stamp,
             matches: Some(matches),
         };
-        log.apply(applied, cx);
+        log.apply(applied, self.in_place, cx);
         cx.notify();
     }
 
@@ -953,7 +1017,7 @@ impl MainView {
         let Some(log) = &mut self.log else { return };
         log.follow_chips(&chips);
         match log.scan_item() {
-            ScanItem::Stop => log.stop_scans(cx),
+            ScanItem::Stop => log.stop_scans(self.in_place, cx),
             ScanItem::Continue => log.continue_scans(),
             ScanItem::Grey => return,
         }
@@ -978,11 +1042,11 @@ impl MainView {
 
 impl Log {
     /// Shows the lines of `file` indexed up to `progress`.
-    fn show(&mut self, file: FileLog, progress: Progress, cx: &mut App) {
+    fn show(&mut self, file: FileLog, progress: Progress, in_place: bool, cx: &mut App) {
         self.shown = progress;
         self.line_count = file.line_count();
         self.base = Base::File(file);
-        self.push(false, cx);
+        self.push(false, in_place, cx);
     }
 
     /// Starts to scan for the chips that are on and have not been, and stops
@@ -991,17 +1055,22 @@ impl Log {
         let versions: HashSet<u64> = chips.iter().map(|chip| chip.version).collect();
         self.scans.retain(|version, _| versions.contains(version));
         for chip in chips.iter().filter(|chip| chip.on) {
-            self.scans.entry(chip.version).or_insert_with(|| {
+            let scan = self.scans.entry(chip.version).or_insert_with(|| {
                 let none = Matches::new([], 0);
                 ChipScan {
-                    role: chip.role,
                     pattern: chip.pattern.clone(),
+                    changes: chip.changes,
                     scan: Some(self.base.scan(&chip.pattern, &none)),
                     matches: none,
                     failed: false,
                     stopped: false,
                 }
             });
+            // A chip that was changed is stopped no longer.
+            if scan.changes != chip.changes {
+                scan.changes = chip.changes;
+                scan.stopped = false;
+            }
         }
         // A chip that is off does not scan. What it found stays.
         for chip in chips.iter().filter(|chip| !chip.on) {
@@ -1009,13 +1078,27 @@ impl Log {
                 scan.scan = None;
             }
         }
-        let mut key: Vec<u64> = chips
+        let mut key: Key = chips
             .iter()
             .filter(|chip| chip.on)
-            .map(|chip| chip.version)
+            .map(|chip| (chip.version, chip.role))
             .collect();
-        key.sort_unstable();
+        key.sort_unstable_by_key(|(version, _)| *version);
         self.key = key;
+        // Those of chips that are gone never come back.
+        let gone = |(version, _): &(u64, Role)| !versions.contains(version);
+        if self.previous.key.iter().any(gone) {
+            self.previous = Applied::default();
+        }
+    }
+
+    /// Shows the lines of before at once if their chips are on again. What
+    /// was found since is combined later.
+    fn show_previous(&mut self, in_place: bool, cx: &mut App) {
+        if !self.key.is_empty() && self.applied.key != self.key && self.previous.key == self.key {
+            let previous = mem::take(&mut self.previous);
+            self.apply(previous, in_place, cx);
+        }
     }
 
     /// Colors what the chips that are on match, in every pane, each in the
@@ -1074,7 +1157,8 @@ impl Log {
     fn advance_scans(&mut self) {
         let lines = self.base.line_count();
         for (version, scan) in &mut self.scans {
-            if scan.stopped || self.key.binary_search(version).is_err() {
+            let on = self.key.binary_search_by_key(version, |(on, _)| *on);
+            if scan.stopped || on.is_err() {
                 continue;
             }
             if let Some(running) = &scan.scan {
@@ -1112,7 +1196,21 @@ impl Log {
     fn on_scans(&self) -> impl Iterator<Item = &ChipScan> {
         self.key
             .iter()
-            .filter_map(|version| self.scans.get(version))
+            .filter_map(|(version, _)| self.scans.get(version))
+    }
+
+    /// What the chips that are on have found so far, with the role of each.
+    fn sets(&self) -> impl Iterator<Item = (Role, &Matches)> {
+        self.key
+            .iter()
+            .filter_map(|(version, role)| Some((*role, &self.scans.get(version)?.matches)))
+    }
+
+    /// Whether the scan of a chip that is on failed before it looked at line
+    /// `index`.
+    fn failed_before(&self, index: u64) -> bool {
+        self.on_scans()
+            .any(|scan| scan.failed && scan.matches.scanned() <= index)
     }
 
     /// The value of the bar of a scan, from 0 to 100.
@@ -1186,10 +1284,10 @@ impl Log {
 
     /// Stops the scans of the chips that are on and scan. What they found
     /// stays, and so do the lines shown.
-    fn stop_scans(&mut self, cx: &mut App) {
+    fn stop_scans(&mut self, in_place: bool, cx: &mut App) {
         let lines = self.base.line_count();
         let indexed = self.indexing.is_none();
-        for version in &self.key {
+        for (version, _) in &self.key {
             let Some(scan) = self.scans.get_mut(version) else {
                 continue;
             };
@@ -1201,7 +1299,7 @@ impl Log {
             // One that has looked at every line has ended.
             scan.stopped = !(indexed && scan.matches.scanned() >= lines);
         }
-        self.combine_now(cx);
+        self.combine_now(in_place, cx);
     }
 
     /// Lets every stopped chip scan again from where it stopped, also those
@@ -1214,7 +1312,7 @@ impl Log {
 
     /// Shows at once what the chips found, while the same chips are on as
     /// in the lines shown: only the lines found since are combined.
-    fn combine_now(&mut self, cx: &mut App) {
+    fn combine_now(&mut self, in_place: bool, cx: &mut App) {
         if self.key.is_empty() || self.applied.key != self.key {
             return;
         }
@@ -1227,10 +1325,7 @@ impl Log {
             return;
         }
         let matches = {
-            let sets: Vec<(Role, &Matches)> = self
-                .on_scans()
-                .map(|scan| (scan.role, &scan.matches))
-                .collect();
+            let sets: Vec<(Role, &Matches)> = self.sets().collect();
             combine_after(&sets, stamp.lines, &earlier)
         };
         let applied = Applied {
@@ -1238,7 +1333,7 @@ impl Log {
             stamp,
             matches: Some(matches),
         };
-        self.apply(applied, cx);
+        self.apply(applied, in_place, cx);
     }
 
     /// What the chips that are on have found so far.
@@ -1248,7 +1343,7 @@ impl Log {
             sets: self
                 .key
                 .iter()
-                .filter_map(|version| {
+                .filter_map(|(version, _)| {
                     let matches = &self.scans.get(version)?.matches;
                     Some((*version, matches.scanned(), matches.len()))
                 })
@@ -1264,11 +1359,7 @@ impl Log {
             && self.applied.stamp == self.stamp()
             && self.applied.matches.as_ref().is_some_and(Matches::is_empty)
             && self.base.line_count() > 0
-            && self.key.iter().all(|version| {
-                self.scans
-                    .get(version)
-                    .is_some_and(|scan| self.is_complete(scan))
-            })
+            && self.on_scans().all(|scan| self.is_complete(scan))
     }
 
     /// Whether a scan or indexing runs, and if so whether it went on since
@@ -1293,10 +1384,13 @@ impl Log {
     }
 
     /// Shows `applied`.
-    fn apply(&mut self, applied: Applied, cx: &mut App) {
+    fn apply(&mut self, applied: Applied, in_place: bool, cx: &mut App) {
         let filters_changed = applied.key != self.applied.key;
-        self.applied = applied;
-        self.push(filters_changed, cx);
+        let earlier = mem::replace(&mut self.applied, applied);
+        if filters_changed {
+            self.previous = earlier;
+        }
+        self.push(filters_changed, in_place, cx);
     }
 
     /// The lines that pass the chips.
@@ -1304,10 +1398,7 @@ impl Log {
         let base = self.base.source();
         match &self.applied.matches {
             None => base,
-            Some(matches) => Rc::new(FilteredLog {
-                base,
-                matches: matches.clone(),
-            }),
+            Some(matches) => Rc::new(Filtered::new(base, matches.clone())),
         }
     }
 
@@ -1318,15 +1409,15 @@ impl Log {
 
     /// Puts the lines on screen: the lines that pass in place, or all lines
     /// above and the lines that pass below.
-    fn push(&mut self, filters_changed: bool, cx: &mut App) {
-        self.push_upper(filters_changed && self.in_place, cx);
+    fn push(&mut self, filters_changed: bool, in_place: bool, cx: &mut App) {
+        self.push_upper(filters_changed && in_place, in_place, cx);
         self.push_lower(filters_changed, cx);
     }
 
     /// Puts the lines of the upper pane on screen. `changed` tells that it
     /// shows other lines than before: the chips that are on, or the mode.
-    fn push_upper(&mut self, changed: bool, cx: &mut App) {
-        if self.in_place {
+    fn push_upper(&mut self, changed: bool, in_place: bool, cx: &mut App) {
+        if in_place {
             let source = self.source();
             let matches = self.applied.matches.as_ref();
             place(&self.view, &mut self.fixed, source, matches, changed, cx);
@@ -1346,10 +1437,7 @@ impl Log {
             .matches
             .clone()
             .unwrap_or_else(|| Matches::new([], 0));
-        let source = Rc::new(FilteredLog {
-            base: self.base.source(),
-            matches: matches.clone(),
-        });
+        let source = Rc::new(Filtered::new(self.base.source(), matches.clone()));
         place(
             &lower.view,
             &mut lower.fixed,
@@ -1436,14 +1524,9 @@ impl Fixed {
         } else {
             0
         };
-        let selection = selection
-            .filter(|range| range.start.line == range.end.line)
-            .map(|range| {
-                (
-                    source.number(range.start.line),
-                    range.start.column..range.end.column,
-                )
-            });
+        let selection = view
+            .selecting()
+            .and_then(|selecting| Some(selecting.on_line(source.number(selecting.line()?))));
         Self {
             line,
             height,
@@ -1458,7 +1541,7 @@ impl Fixed {
         &mut self,
         matches: Option<&Matches>,
         viewport: Viewport,
-    ) -> (ScrollPosition, Option<Range<TextPosition>>) {
+    ) -> (ScrollPosition, Option<Selecting>) {
         let count = viewport.line_count;
         let top = match matches {
             None => self.line.min(count),
@@ -1471,7 +1554,8 @@ impl Fixed {
             },
             -self.height,
         );
-        let selection = self.selection.clone().and_then(|(line, columns)| {
+        let selection = self.selection.clone().and_then(|selection| {
+            let line = selection.line()?;
             // `None` while it is not known whether the line is shown.
             let shown = match matches {
                 None => (line < count).then_some(Some(line)),
@@ -1484,15 +1568,7 @@ impl Fixed {
                     self.selection = None;
                     None
                 }
-                Some(Some(shown)) => Some(
-                    TextPosition {
-                        line: shown,
-                        column: columns.start,
-                    }..TextPosition {
-                        line: shown,
-                        column: columns.end,
-                    },
-                ),
+                Some(Some(shown)) => Some(selection.on_line(shown)),
             }
         });
         (position, selection)
@@ -1553,6 +1629,7 @@ impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.update_log(cx);
         self.update_filters(window, cx);
+        self.take_due_keys(window, cx);
         self.sync_menus(cx);
         if self.log.as_ref().and_then(Log::news).is_some() {
             self.watch_next_frame(window, cx);
