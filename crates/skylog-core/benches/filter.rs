@@ -1,6 +1,7 @@
 //! Filtering the 8 GB log of 64M lines of the bench `file`, in the RAM
 //! cache: scans to their end, the first matches of a scan, combining
-//! results, and reading the matching lines as a log.
+//! results, complete ones and snapshots of running scans, and reading the
+//! matching lines as a log. Also a scan of a generated log.
 //!
 //! Run with `cargo bench -p skylog-core --bench filter`. The file is what
 //! `generate-log` writes without options, made if it is missing or of
@@ -9,16 +10,21 @@
 use std::hint::black_box;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use std::time::Duration;
 use std::{fs, io, thread};
 
 use criterion::{Criterion, SamplingMode, criterion_group, criterion_main};
 use skylog_core::file::FileLog;
-use skylog_core::filter::{Case, Filtered, Matches, Pattern, Role, Scan, combine};
-use skylog_core::source::LineSource;
+use skylog_core::filter::{Case, Filtered, Matches, Pattern, Role, Scan, combine, combine_after};
+use skylog_core::source::{LineSource, SyntheticLog};
 
 const LINES: u64 = 64_000_000;
 const FILE_BYTES: u64 = 8_000_000_000;
+/// Lines of the generated log.
+const GENERATED_LINES: u64 = 16_000_000;
+/// Lines that `combine_after` adds to an earlier result.
+const LINES_MORE: u64 = 1_000_000;
 /// Lines on one screen.
 const SCREEN: u64 = 100;
 /// How many places `jump` goes to before it starts over.
@@ -69,6 +75,24 @@ fn scan(log: &FileLog, pattern: &Pattern) -> Matches {
     Scan::file(log, pattern).wait().expect("the scan completes")
 }
 
+/// Two snapshots of one running scan, as it leaves them, in many parts: one
+/// once it has looked at half the lines, one at least `LINES_MORE` later.
+fn snapshots(log: &FileLog, pattern: &Pattern) -> (Matches, Matches) {
+    let scan = Scan::file(log, pattern);
+    let once = |lines: u64| {
+        while scan.scanned() < lines {
+            assert!(!scan.is_finished(), "the scan ended early");
+            thread::yield_now();
+        }
+        let matches = scan.matches();
+        assert!(matches.scanned() < LINES, "the scan was already complete");
+        matches
+    };
+    let half = once(LINES / 2);
+    let later = once(half.scanned() + LINES_MORE);
+    (half, later)
+}
+
 /// Reads `SCREEN` lines from `first` on.
 fn read_screen(log: &impl LineSource, first: u64) -> usize {
     (first..first + SCREEN)
@@ -102,6 +126,17 @@ fn filter(c: &mut Criterion) {
     ] {
         group.bench_function(name, |b| b.iter(|| scan(&log, black_box(pattern))));
     }
+    let generated = Arc::new(SyntheticLog::new(GENERATED_LINES));
+    let request = text("request", Case::Sensitive);
+    group.bench_function("scan to the end, request in a generated log", |b| {
+        b.iter(|| {
+            let matches = Scan::lines(generated.clone(), black_box(&request))
+                .wait()
+                .expect("the scan completes");
+            assert_eq!(matches.len(), GENERATED_LINES);
+            matches
+        });
+    });
 
     group.sampling_mode(SamplingMode::Auto);
     group.sample_size(100);
@@ -122,7 +157,8 @@ fn filter(c: &mut Criterion) {
 
     let info_matches = scan(&log, &info);
     let worker_matches = scan(&log, &worker);
-    let took_matches = scan(&log, &regex(r"took 4\d{3}ms"));
+    let took = regex(r"took 4\d{3}ms");
+    let took_matches = scan(&log, &took);
     group.bench_function("combine INFO and worker, without took 4xxx", |b| {
         b.iter(|| {
             combine(
@@ -138,6 +174,35 @@ fn filter(c: &mut Criterion) {
     group.bench_function("combine without INFO", |b| {
         b.iter(|| combine(black_box(&[(Role::Exclude, &info_matches)]), LINES));
     });
+
+    let (info_half, info_later) = snapshots(&log, &info);
+    let (worker_half, worker_later) = snapshots(&log, &worker);
+    let (took_half, took_later) = snapshots(&log, &took);
+    let half = [
+        (Role::Include, &info_half),
+        (Role::Include, &worker_half),
+        (Role::Exclude, &took_half),
+    ];
+    let later = [
+        (Role::Include, &info_later),
+        (Role::Include, &worker_later),
+        (Role::Exclude, &took_later),
+    ];
+    group.bench_function(
+        "combine INFO and worker, without took 4xxx, snapshots at half",
+        |b| b.iter(|| combine(black_box(&half), LINES)),
+    );
+    group.bench_function("combine without INFO, snapshot at half", |b| {
+        b.iter(|| combine(black_box(&[(Role::Exclude, &info_half)]), LINES));
+    });
+    let earlier = combine(&half, LINES);
+    // Exactly as many lines more, however late the snapshots were taken.
+    let lines = earlier.scanned() + LINES_MORE;
+    assert_eq!(combine_after(&later, lines, &earlier).scanned(), lines);
+    group.bench_function(
+        "combine_after INFO and worker, without took 4xxx, 1M lines more",
+        |b| b.iter(|| combine_after(black_box(&later), lines, black_box(&earlier))),
+    );
 
     let complete = Scan::file(&log, &info);
     while !complete.is_finished() {

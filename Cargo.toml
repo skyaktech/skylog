@@ -21,8 +21,19 @@ memchr = "2"
 proptest = "1"
 rayon = "1"
 regex = "1"
-# The engine of `regex`, for searches bounded to a span of a line.
-regex-automata = { version = "0.4", default-features = false, features = ["std", "syntax", "meta"] }
+# The engine of `regex`, for searches bounded to a span of a line. With what
+# the default features of `regex` turn on in it, so that both match the same.
+regex-automata = { version = "0.4", default-features = false, features = [
+    "std",
+    "syntax",
+    "meta",
+    "nfa-backtrack",
+    "dfa-onepass",
+    "hybrid",
+    "perf-inline",
+    "perf-literal",
+    "unicode",
+] }
 roaring = "0.11"
 tempfile = "3"
 unicode-width = "0.2"

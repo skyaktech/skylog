@@ -12,9 +12,16 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
+use std::time::Duration;
+
+use rayon::Yield;
 
 use super::index::{self, Assembler, ChunkScan};
 use super::{FileLog, OpenError, Shared};
+
+/// How long a `rayon` worker that waits sleeps when its pool has no job to
+/// help with, before it looks for one again.
+const LOOK_AGAIN: Duration = Duration::from_millis(1);
 
 /// A chunk scanned, or `None` if it was skipped after a stop.
 type Scanned = (u64, Option<io::Result<ChunkScan>>);
@@ -58,7 +65,7 @@ impl Task {
         // reads after the end.
         self.stop.store(true, Ordering::Relaxed);
         for _ in 0..started {
-            let _ = receiver.recv();
+            receive(&receiver);
         }
         lock(&self.buffers).clear();
         *lock(&self.outcome) = Some(result);
@@ -88,7 +95,7 @@ impl Task {
         let (mut next_read, mut next_merge) = (first, first);
         loop {
             if next_merge == last {
-                self.publish(&mut assembler, len.max(self.start), true);
+                self.publish(&mut assembler, len, true);
                 return Ok(());
             }
             if self.stop.load(Ordering::Relaxed) {
@@ -99,7 +106,7 @@ impl Task {
                 next_read += 1;
                 *started += 1;
             }
-            let (number, scan) = receiver.recv().expect("the sender is alive");
+            let (number, scan) = receive(receiver);
             *started -= 1;
             scanned.insert(number, scan);
 
@@ -122,7 +129,8 @@ impl Task {
                 next_merge += 1;
                 merged = Some(scan.end);
                 if scan.end < range.end {
-                    // The file was cut: it ends here now.
+                    // The file was cut, in this chunk or before it: the log
+                    // ends where the bytes read do.
                     self.publish(&mut assembler, scan.end, true);
                     return Ok(());
                 }
@@ -172,17 +180,43 @@ impl Task {
         lock(&self.outcome).is_some()
     }
 
-    /// Waits until indexing has ended, and takes how it ended.
+    /// Waits until indexing has ended, and takes how it ended. On a `rayon`
+    /// worker, helps with the jobs of its pool meanwhile.
     pub fn wait(&self) -> Result<FileLog, IndexError> {
-        let mut outcome = lock(&self.outcome);
         loop {
-            if let Some(result) = outcome.take() {
+            if let Some(result) = lock(&self.outcome).take() {
                 return result.map(|()| FileLog::snapshot(&self.shared));
             }
-            outcome = self
-                .ended
-                .wait(outcome)
-                .unwrap_or_else(PoisonError::into_inner);
+            // Without the lock: a job may take long.
+            let helped = rayon::yield_now();
+            let outcome = lock(&self.outcome);
+            if outcome.is_some() {
+                continue;
+            }
+            match helped {
+                Some(Yield::Executed) => {}
+                Some(Yield::Idle) => drop(self.ended.wait_timeout(outcome, LOOK_AGAIN)),
+                None => drop(self.ended.wait(outcome)),
+            }
+        }
+    }
+}
+
+/// Waits for the next chunk. On a `rayon` worker, helps with the jobs of its
+/// pool meanwhile: no other worker may be free to scan the chunks.
+fn receive(receiver: &Receiver<Scanned>) -> Scanned {
+    loop {
+        if let Ok(scanned) = receiver.try_recv() {
+            return scanned;
+        }
+        match rayon::yield_now() {
+            Some(Yield::Executed) => {}
+            Some(Yield::Idle) => {
+                if let Ok(scanned) = receiver.recv_timeout(LOOK_AGAIN) {
+                    return scanned;
+                }
+            }
+            None => return receiver.recv().expect("the sender is alive"),
         }
     }
 }
@@ -229,7 +263,8 @@ impl Indexing {
         self.task.stop.store(true, Ordering::Relaxed);
     }
 
-    /// Waits until indexing has ended.
+    /// Waits until indexing has ended. On a `rayon` worker, it runs other
+    /// jobs of the pool meanwhile.
     pub fn wait(self) -> Result<FileLog, IndexError> {
         self.task.wait()
     }

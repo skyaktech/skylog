@@ -56,7 +56,7 @@ struct Shared {
     /// one after another needs no lookup.
     next_line: Mutex<Option<index::Checkpoint>>,
     /// Where the line looked up last starts, so that reading the same line
-    /// again, as for each color in it, needs no lookup either.
+    /// again, as for its colors after its text, needs no lookup either.
     this_line: Mutex<Option<index::Checkpoint>>,
     /// The long line read last only as far as needed, to read on from there.
     reading: Mutex<Option<Reading>>,
@@ -65,13 +65,24 @@ struct Shared {
 impl FileLog {
     pub const DEFAULT_CHUNK_SIZE: usize = 4 * 1024 * 1024;
 
-    /// Opens and indexes the file. Returns when the index is complete.
+    /// Opens and indexes the file. Returns when the index is complete. On a
+    /// `rayon` worker, it runs other jobs of the pool meanwhile.
+    ///
+    /// If the file is cut shorter while it is indexed, the log may count lines
+    /// past the new end. Those read as `None`.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, OpenError> {
         Self::open_with_chunk_size(path, Self::default_chunk_size())
     }
 
     /// Like `open`, reading `chunk_size` bytes at a time, for indexing and for
     /// looking up lines. Any size gives the same lines.
+    ///
+    /// If the file is cut shorter while it is indexed, the log may count lines
+    /// past the new end. Those read as `None`.
+    ///
+    /// The blocks kept for looking up lines stay within 64 MiB for the default
+    /// chunk size. One block is kept whatever its size, and for very small
+    /// chunks only the data is counted.
     pub fn open_with_chunk_size(
         path: impl AsRef<Path>,
         chunk_size: NonZeroUsize,
@@ -91,6 +102,10 @@ impl FileLog {
     }
 
     /// Like `open_in_background`, reading `chunk_size` bytes at a time.
+    ///
+    /// The blocks kept for looking up lines stay within 64 MiB for the default
+    /// chunk size. One block is kept whatever its size, and for very small
+    /// chunks only the data is counted.
     pub fn open_in_background_with_chunk_size(
         path: impl AsRef<Path>,
         chunk_size: NonZeroUsize,
@@ -118,7 +133,9 @@ impl Shared {
     /// Opens the file and checks that it can be indexed. Returns where its
     /// first line starts, after a byte order mark.
     fn open(path: &Path, chunk_size: NonZeroUsize) -> Result<(Arc<Self>, u64), OpenError> {
-        // Checked before opening: opening a named pipe waits for a writer.
+        // Checked before opening: opening a named pipe waits for a writer. If
+        // the path is replaced by one between this check and the opening, the
+        // call waits for a writer. That is accepted.
         if !fs::metadata(path)?.is_file() {
             return Err(OpenError::NotAFile);
         }
@@ -143,7 +160,9 @@ impl Shared {
         let chunk_size = chunk_size.get() as u64;
         let shared = Self {
             file,
-            len: metadata.len(),
+            // The byte order mark may have been written after the length was
+            // read.
+            len: metadata.len().max(start),
             chunk_size,
             index: RwLock::new(Index::new(start)),
             cache: BlockCache::new(chunk_size as usize),
@@ -453,16 +472,16 @@ impl FileLog {
         Some(drawing.finish())
     }
 
-    /// What `matched` gives for a long line: only the bytes of its near
+    /// What `matched_each` gives for a long line: only the bytes of its near
     /// part are read, from the checkpoint before it, with a few bytes around
     /// it.
     fn matched_in_long_line(
         &self,
         index: u64,
         map: &LineMap,
-        pattern: &Pattern,
+        patterns: &[&Pattern],
         columns: Range<u64>,
-    ) -> Option<Vec<Range<u64>>> {
+    ) -> Option<Vec<Vec<Range<u64>>>> {
         let start = self.line_start(index)?;
         let limit = map.end.min(start.saturating_add(LINE_LIMIT as u64));
         let near = columns::near_columns(&columns);
@@ -503,7 +522,11 @@ impl FileLog {
             return None;
         }
         let near = (bytes.start - from) as usize..(bytes.end - from) as usize;
-        Some(columns::matched_in(&text, near, column, pattern, &columns))
+        let matched = patterns
+            .iter()
+            .map(|pattern| columns::matched_in(&text, near.clone(), column, pattern, &columns))
+            .collect();
+        Some(matched)
     }
 
     /// The characters of a long line in `columns`, from the checkpoint before
@@ -710,6 +733,15 @@ impl LineSource for FileLog {
         pattern: &Pattern,
         columns: Range<u64>,
     ) -> Option<Vec<Range<u64>>> {
+        self.matched_each(index, &[pattern], columns)?.pop()
+    }
+
+    fn matched_each(
+        &self,
+        index: u64,
+        patterns: &[&Pattern],
+        columns: Range<u64>,
+    ) -> Option<Vec<Vec<Range<u64>>>> {
         if index >= self.line_count {
             return None;
         }
@@ -717,9 +749,9 @@ impl LineSource for FileLog {
         let near = columns::near_columns(&columns);
         let wanted = near.start..near.end.saturating_add(1);
         match self.long_or_short(index, Some(&wanted))? {
-            Read::Short(bytes) => Some(columns::matched_in_line(&bytes, pattern, columns)),
-            Read::Long(_) if columns.is_empty() => Some(Vec::new()),
-            Read::Long(map) => self.matched_in_long_line(index, &map, pattern, columns),
+            Read::Short(bytes) => Some(columns::matched_in_line(&bytes, patterns, columns)),
+            Read::Long(_) if columns.is_empty() => Some(vec![Vec::new(); patterns.len()]),
+            Read::Long(map) => self.matched_in_long_line(index, &map, patterns, columns),
         }
     }
 }

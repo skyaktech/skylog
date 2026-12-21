@@ -4,7 +4,10 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-/// The most the blocks of one log take together.
+/// The most the blocks of one log take together, for the default chunk size.
+/// One block is kept whatever its size, so larger chunks can take more. For
+/// very small chunks only the data is counted, not what keeping each block
+/// takes.
 const CACHE_BYTES: usize = 64 * 1024 * 1024;
 
 pub(super) type Block = Arc<Vec<u8>>;
