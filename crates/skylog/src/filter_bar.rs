@@ -7,7 +7,8 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use gpui_kit::{
     App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
-    IntoElement, Pixels, Render, SharedString, Subscription, TestSupportExt as _, Window,
+    IntoElement, MouseButton, MouseDownEvent, Pixels, Render, SharedString, Subscription,
+    TestSupportExt as _, Window,
     base::Toggle as BaseToggle,
     component::{
         ActiveTheme as _, IconName, Sizable as _,
@@ -126,6 +127,8 @@ pub struct Switched {
     version: u64,
     /// Whether the second click of a double-click switched the chip back.
     pub undone: bool,
+    /// `FilterBar::presses` at the last click on the chip.
+    press: u64,
 }
 
 pub struct FilterBar {
@@ -146,6 +149,9 @@ pub struct FilterBar {
     /// hits it: its number is gone.
     held: Option<(u64, Pixels)>,
     switched: Option<Switched>,
+    /// Counts the presses of the left button in the bar, to tell whether a
+    /// click on something else came after the one that switched a chip.
+    presses: u64,
     _subscriptions: [Subscription; 1],
 }
 
@@ -179,6 +185,7 @@ impl FilterBar {
             widths: Rc::default(),
             held: None,
             switched: None,
+            presses: 0,
             _subscriptions: [subscription],
         }
     }
@@ -356,21 +363,25 @@ impl FilterBar {
         let Some(index) = self.chips.iter().position(|chip| chip.version == version) else {
             return;
         };
-        let earlier = self
-            .switched
-            .filter(|switched| event.click_count() > 1 && switched.version == version);
-        if earlier.is_some_and(|switched| switched.undone) {
+        let press = self.presses;
+        let earlier = self.switched.filter(|switched| {
+            event.click_count() > 1 && switched.version == version && switched.press + 1 == press
+        });
+        if let Some(switched) = earlier.filter(|switched| switched.undone) {
+            self.switched = Some(Switched { press, ..switched });
             return;
         }
         self.switched = Some(match earlier {
             Some(first) => Switched {
                 undone: true,
+                press,
                 ..first
             },
             None => Switched {
                 click: self.switched.map_or(0, |last| last.click + 1),
                 version,
                 undone: false,
+                press,
             },
         });
         let chip = &mut self.chips[index];
@@ -616,6 +627,11 @@ impl Render for FilterBar {
             .border_b_1()
             .border_color(border)
             .bg(background)
+            .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, _| {
+                if event.button == MouseButton::Left {
+                    this.presses += 1;
+                }
+            }))
             .on_action(cx.listener(|this, _: &Escape, window, cx| this.escape(window, cx)))
             .child(
                 h_flex()

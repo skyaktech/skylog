@@ -2,7 +2,11 @@
 //! off, and the rest. Spec M3-4, AC-1 to AC-6 and AC-21 to AC-26.
 
 use gpui_kit::{AppContext as _, TestAppContext, component::ThemeMode, test::TestWindowExt as _};
-use skylog::{filter_bar::CHIP, main_view::STATUS_LEFT, status};
+use skylog::{
+    filter_bar::{CHIP, PROGRESS},
+    main_view::{STATUS_LEFT, STATUS_RIGHT},
+    status,
+};
 
 use crate::files::huge_file;
 use crate::filter_ui::{Chip, Ui, cut, file, generated, grouped, is_final, status_text};
@@ -223,16 +227,31 @@ async fn ac5_the_percent_is_the_bar_rounded_down(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn ac5_the_least_part_of_two_chips(cx: &mut TestAppContext) {
     let mut ui = growing(Mode::InPlace, cx).await;
-    ui.wait_for_count_above(0, LINES * 2 / 5).await;
-    ui.add(&Chip::include("INFO"));
-    let (first, ahead, _) = ui.at_once(0);
-    let (second, behind, right) = ui.at_once(1);
+    // `Ui::add` waits until nothing is due, and with two chips that scan,
+    // what they found is combined again and again until both have ended. So
+    // the text is typed before, and only Enter comes while chip 0 scans.
+    ui.focus_field();
+    ui.type_text("INFO");
+    ui.wait_for_count_above(0, LINES / 5).await;
+    ui.press("enter");
+    // All from one frame.
+    let (counts, bars, right) = ui.read(|window, _| {
+        let mut bar = |n: usize| {
+            window
+                .within((CHIP, n))
+                .find(PROGRESS)
+                .numeric_value()
+                .unwrap_or_else(|| panic!("the bar of chip {n} has no value"))
+        };
+        let bars = [bar(0), bar(1)];
+        let counts = [count_in(window, 0), count_in(window, 1)];
+        (counts, bars, status_text(window, STATUS_RIGHT))
+    });
     assert!(
-        is_scanning(&first) && is_scanning(&second),
-        "both chips have to scan: {first:?} and {second:?}"
+        counts.iter().all(|count| is_scanning(count)),
+        "both chips have to scan: {counts:?}"
     );
-    let ahead = ahead.expect("chip 0 has no bar");
-    let behind = behind.expect("chip 1 has no bar");
+    let [ahead, behind] = bars;
     assert!(
         behind < ahead,
         "the later chip {behind} is not behind {ahead}"
@@ -242,6 +261,11 @@ async fn ac5_the_least_part_of_two_chips(cx: &mut TestAppContext) {
     assert!(
         right == expected || right == below,
         "the right text {right:?} for bars of {ahead} and {behind}"
+    );
+    assert_ne!(
+        right,
+        filtering_for(ahead),
+        "the parts of both chips have the same text: {ahead} and {behind}"
     );
     ui.close();
 }

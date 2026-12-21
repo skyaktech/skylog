@@ -15,8 +15,8 @@ use std::{
 
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, Hsla, IntoElement,
-    PathPromptOptions, Render, SharedString, Subscription, Task, TestSupportExt as _, WeakEntity,
-    Window,
+    PathPromptOptions, Pixels, Render, SharedString, Subscription, Task, TestSupportExt as _,
+    WeakEntity, Window,
     component::{
         ActiveTheme as _, Theme, WindowExt as _,
         button::{Button, ButtonVariants as _},
@@ -68,6 +68,9 @@ const TITLE: &str = "skylog";
 const NO_MATCH: &str = "No matching lines";
 /// The opacity of what a chip colors in the log.
 const MATCH_OPACITY: f32 = 0.35;
+/// How far above the line between the panes the border is caught. The upper
+/// pane ends above that, so that its scrollbar is not covered.
+const BORDER_REACH: Pixels = px(4.);
 
 pub struct MainView {
     style: LogStyle,
@@ -676,6 +679,7 @@ impl MainView {
             return Ok(());
         }
         // Not by the lines of the chips that were on before.
+        log.show_all_without_chips(self.in_place, cx);
         if log.applied.key != log.key {
             return Err(go_to_line::not_filtered(line));
         }
@@ -912,10 +916,7 @@ impl MainView {
         let Some(log) = &mut self.log else { return };
         let stamp = log.stamp();
         if log.key.is_empty() {
-            log.combining = None;
-            if !log.applied.key.is_empty() || log.applied.matches.is_some() {
-                log.apply(Applied::default(), self.in_place, cx);
-            }
+            log.show_all_without_chips(self.in_place, cx);
             return;
         }
         if log.applied.key == log.key && log.applied.stamp == stamp {
@@ -1098,6 +1099,17 @@ impl Log {
         if !self.key.is_empty() && self.applied.key != self.key && self.previous.key == self.key {
             let previous = mem::take(&mut self.previous);
             self.apply(previous, in_place, cx);
+        }
+    }
+
+    /// Shows all lines at once if no chip is on.
+    fn show_all_without_chips(&mut self, in_place: bool, cx: &mut App) {
+        if !self.key.is_empty() {
+            return;
+        }
+        self.combining = None;
+        if !self.applied.key.is_empty() || self.applied.matches.is_some() {
+            self.apply(Applied::default(), in_place, cx);
         }
     }
 
@@ -1737,6 +1749,7 @@ fn pane(
         .map(|pane| {
             if in_panel {
                 pane.size_full()
+                    .when(id == LOG_PANE, |pane| pane.pb(BORDER_REACH))
             } else {
                 pane.flex_1().min_h_0()
             }
