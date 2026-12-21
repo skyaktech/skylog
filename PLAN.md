@@ -101,6 +101,59 @@ Filtering (M3-1, `cargo bench -p skylog-core --bench filter`, M4 Max, 16 threads
 
 The 24M matches of `INFO` take about 8 MB as a `roaring` bitmap. The bench process took at most 149 MB while it scanned for `INFO` (`/usr/bin/time -l`), the index of the log included. The benches of `file` stayed within 5 % of the baseline `before-m3-1`.
 
+After M3 and the specs of #23 (commit ef5d446, the same benches and machine). The same runs on the commits before M3-2, before M3-5 and before spec 23-1 are the columns before it. Median:
+
+| Operation | Before M3-2 | After M3-2 | Before 23-1 | Now | Limit |
+|---|---|---|---|---|---|
+| New scan to its end, a text that one line has | 0.115 s | 0.115 s | 0.116 s | 0.117 s | 1 s |
+| The same, `INFO` | 0.52 s | 0.69 s | 0.68 s | 0.46 s | 1 s |
+| The same, `info` in any case | 0.57 s | 0.74 s | 0.73 s | 0.51 s | 1 s |
+| The same, regex `worker-0\d.*user=7` | 0.24 s | 0.26 s | 0.26 s | 0.26 s | 1 s |
+| The same, `request` in a generated log of 16M lines, which every line has (23-1) | | | | 0.29 s | 1 s |
+| New scan of `INFO` until 100 matches, then those lines | 7.1 ms | 6.5 ms | 6.2 ms | 3.1 ms | 100 ms |
+| `combine` of complete results, both cases | 1.3 ms, 0.42 ms | the same | the same | 1.3 ms, 0.41 ms | 50 ms |
+| `combine` on snapshots of scans at half the lines: three chips, and `INFO` as the only exclude (23-1) | | | | 259 ms, 141 ms | 50 ms |
+| `combine_after` for the three chips, 1M lines more (23-1) | | | | 9.1 ms | 50 ms |
+
+- M3-2 made the scans of `INFO` about 30 % slower, and nobody ran the bench then. On their path it changed only how a complete scan is put into one part (`extend` where `append` was, in `matches.rs`); the two were not measured apart. Spec 23-1 collects the matches of a job 4,096 at a time, which made these scans about 30 % faster: they are 10 % faster now than before M3-2.
+- `combine` on scans that are not complete is 3 to 5 times over its limit. The app runs it in the background, once for each new set of chips, and goes on with `combine_after`.
+- M3-5 changed no result of `filter` by more than 4 %, and none of the scrolls of `cargo bench -p skylog` by more than 2 %. The benches of `file` are within 5 % of the commit before spec 23-1.
+
+`cargo bench -p skylog` on the same commit, median per frame as criterion reports it. The scrolls of M0 and M2-2 are within 2 % of the commit before M3-2. The group `colored` (M3-5), at 2560x1440 with eight highlights that match in every line:
+
+| Log | Scroll per frame | Before 23-1 | Now |
+|---|---|---|---|
+| A billion generated lines | 3.5 px | 0.84 ms | 0.76 ms |
+| A billion generated lines | Full page | 1.26 ms | 1.16 ms |
+| `FileLog`, 100,000 lines of 2,000 bytes | 3.5 px | 3.45 ms | 3.01 ms |
+| `FileLog`, 100,000 lines of 2,000 bytes | Full page | 4.07 ms | 3.63 ms |
+| A line of 100 MB, sideways from column 1,000,000 | 3.5 px | 0.14 ms | 0.10 ms |
+
+The running app (the same commit, through the `driver` feature with debug assertions for gpui-kit only, window of 1400x900, the 8 GB file, split, about 22 rows in each pane). `draw_time` of both panes of one frame together:
+
+| What | Frames | Median | 99 % | Longest | Over 8.3 ms |
+|---|---|---|---|---|---|
+| Include `INFO` and exclude `took 4\d{3}ms`, while they scan | 109 | 2.1 ms | 7.0 ms | 9.0 ms | 1 |
+| The same and include `worker-0\d.*user=7`, while they scan, three runs | 144 to 425 | 0.7 to 1.8 ms | 3.1 to 7.6 ms | 8.5 to 40 ms | 1 in each run |
+| Two chips, the lower pane down by a page per frame | 977 | 4.5 ms | 7.3 ms | 12.6 ms | 3 |
+| Two chips, the upper pane down by a page per frame | 978 | 4.6 ms | 6.8 ms | 31 ms | 4 |
+| Two chips, the lower pane up by a page per frame | 976 | 4.8 ms | 8.2 ms | 29 ms | 9 |
+
+So a few frames in a thousand are over 8.3 ms. In the longest of them both panes are slow in the same frame. Why was not looked for.
+
+Memory of the app (`footprint -p`, the same window and file) is not the same in every launch of the same build:
+
+| State | Footprint | Of that |
+|---|---|---|
+| File open, no chips | 104 to 123 MB | Malloc Large 68 to 76 MB, Malloc Small 14 to 21 MB |
+| Two chips, after the scans | 350 to 480 MB | Malloc Large 9 to 140 MB, Malloc Small 64 to 88 MB, and 226 MB of the GPU in every launch of this build. The build of the commit before M3-5 had none in three launches of four: 155 MB |
+| Three chips, after the scans | 288 to 302 MB, or 340 MB | Three launches each. Without the 226 MB of the GPU, Malloc Large is 203 MB. With them it is 14 MB. Malloc Small 61 to 79 MB |
+| Peak, while opening the file | 332 to 349 MB | |
+
+- The 226 MB are `Owned physical footprint (unmapped) (graphics)`: memory of the renderer. Every launch has them while the file opens, which is the peak. After that, most launches count them again as soon as a frame is drawn, and some never do. The builds of the commits before M3-5 and before spec 23-1 do the same, and so does a small file. The renderer does not log that its instance buffer grew.
+- Malloc Large differs from launch to launch after the same scans, and gets less with time.
+- So the target of 200 MB holds only in a launch without the 226 MB, with two chips, and in none with three. What holds the memory is not known.
+
 ## Targets (8 GB file, M4 Max, cached)
 
 - First screen: < 100 ms, before indexing ends
@@ -164,7 +217,7 @@ Riskiest first. Each ends in something runnable. From M1 on, built with skymill,
 
 - **gpui is pre-1.0**: pin exact versions, commit `Cargo.lock`, upgrade deliberately.
 - **gpui-kit is days old at 1.0**: LogView uses only plain gpui, so the kit stays replaceable.
-- **Common-word filters**: measured in M3-1 with line numbers: 24M hits of `INFO` in 0.52 s, within the 1 s target.
+- **Common-word filters**: measured in M3-1 with line numbers: 24M hits of `INFO` in 0.52 s, within the 1 s target. 0.46 s after #23.
 
 ## Open
 
