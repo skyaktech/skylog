@@ -1,16 +1,17 @@
 //! A change of a chip that changes nothing, or only its role, does not scan
-//! again. Spec 23-2, AC-12 to AC-15.
+//! again. Spec 23-2, AC-12 to AC-15 and AC-26.
 //!
 //! The file is cut to 0 bytes once the chips have looked at all lines: a chip
-//! that scanned again would show `0 (incomplete)`.
+//! that scanned again would show `0 (incomplete)`. For AC-26 the growing scan
+//! of `scan_ui.rs` is stopped half-way instead.
 
 use gpui_kit::TestAppContext;
 use tempfile::TempDir;
 
 use crate::chip_ui::{rest, table};
 use crate::files::{temp_dir, write_file};
-use crate::filter_ui::{Chip, Ui, Way, count_of, cut, file, is_final, keep_drop};
-use crate::scan_ui::{CONTINUE, Mode, Scans as _, assert_near, growing, open, stop_growing};
+use crate::filter_ui::{Chip, Ui, Way, count_of, cut, file, grouped, is_final, keep_drop};
+use crate::scan_ui::{ALL, LINES, Mode, Scans as _, growing_log, is_scanning, is_stopped, open};
 
 /// The table of AC-10 of spec M3-2 with `chips`, which have looked at all
 /// lines, and then the file cut to 0 bytes.
@@ -168,50 +169,6 @@ async fn ac14_a_chip_that_was_off_with_another_role(cx: &mut TestAppContext) {
     assert_on_in_place_and_colored(Way::ShiftEnter, cx).await;
 }
 
-async fn assert_still_stopped(mode: Mode, way: Way, off: bool, cx: &mut TestAppContext) {
-    let mut ui = growing(mode, cx).await;
-    stop_growing(&mut ui).await;
-    let count = ui.count_text(0);
-    let bar = ui.bar(0).expect("the stopped chip has no bar");
-    if off {
-        ui.click_chip(0);
-    }
-    ui.double_click_chip(0);
-    ui.submit(way);
-    for frame in 0..20 {
-        ui.idle(1).await;
-        assert!(ui.chip(0).on, "{way:?}: the chip is off");
-        assert_eq!(
-            ui.count_text(0),
-            count,
-            "{way:?}: the number, frame {frame}"
-        );
-        let now = ui.bar(0).expect("the stopped chip lost its bar");
-        assert_near(now, bar, 0.01, "the bar");
-        assert_eq!(
-            ui.item(),
-            (CONTINUE.to_string(), false),
-            "{way:?}: the item"
-        );
-    }
-    ui.close();
-}
-
-#[gpui_kit::test]
-async fn ac14_a_stopped_chip_is_still_stopped_with_the_same_role(cx: &mut TestAppContext) {
-    assert_still_stopped(Mode::InPlace, Way::Enter, false, cx).await;
-}
-
-#[gpui_kit::test]
-async fn ac14_a_stopped_chip_is_still_stopped_with_another_role(cx: &mut TestAppContext) {
-    assert_still_stopped(Mode::Split, Way::ShiftEnter, false, cx).await;
-}
-
-#[gpui_kit::test]
-async fn ac14_a_stopped_chip_that_was_off_is_still_stopped(cx: &mut TestAppContext) {
-    assert_still_stopped(Mode::InPlace, Way::Enter, true, cx).await;
-}
-
 /// The file is cut in the middle before the scan, and to nothing after it.
 async fn assert_still_incomplete(way: Way, cx: &mut TestAppContext) {
     // More than the 4 MiB that are read at a time in each half.
@@ -241,6 +198,143 @@ async fn ac14_an_incomplete_chip_is_still_incomplete_with_the_same_role(cx: &mut
 #[gpui_kit::test]
 async fn ac14_an_incomplete_chip_is_still_incomplete_with_another_role(cx: &mut TestAppContext) {
     assert_still_incomplete(Way::ShiftEnter, cx).await;
+}
+
+// A chip that was stopped
+
+/// Adds `chip`, which every line matches, to the growing log, and stops it
+/// once it has looked at half the lines. Returns its number and its bar.
+async fn stop_half_way(ui: &mut Ui, chip: &Chip) -> (u64, f64) {
+    let n = ui.chip_count();
+    ui.add(chip);
+    ui.wait_for_count_above(n, LINES / 2).await;
+    ui.stop_key();
+    let count = ui.count_text(n);
+    assert!(is_stopped(&count), "chip {n} is not stopped: {count:?}");
+    let bar = ui.bar(n).expect("the stopped chip has no bar");
+    (count_of(&count), bar)
+}
+
+/// Submits a change of chip `n` in `way`, with its text and toggles as they
+/// are, and asserts that it scans on from `stop` to the end. `other` is a
+/// stopped chip, with its number and its bar.
+async fn assert_scans_on(
+    ui: &mut Ui,
+    n: usize,
+    way: Way,
+    stop: (u64, f64),
+    other: Option<(usize, String, Option<f64>)>,
+) {
+    ui.double_click_chip(n);
+    ui.submit(way);
+    let mut frame = 0;
+    loop {
+        let (count, bar, _) = ui.at_once(n);
+        assert!(!is_stopped(&count), "{way:?}, frame {frame}: {count:?}");
+        assert!(
+            !count.is_empty() && count_of(&count) >= stop.0,
+            "{way:?}, frame {frame}: the number {count:?} after {}",
+            stop.0
+        );
+        if let Some((other, count, bar)) = &other {
+            assert_eq!(
+                (&ui.count_text(*other), &ui.bar(*other)),
+                (count, bar),
+                "{way:?}, frame {frame}: the other chip"
+            );
+        }
+        if !is_scanning(&count) {
+            break;
+        }
+        let bar = bar.unwrap_or_else(|| panic!("{way:?}, frame {frame}: no bar"));
+        assert!(
+            bar >= stop.1,
+            "{way:?}, frame {frame}: the bar {bar} after {}",
+            stop.1
+        );
+        ui.idle(1).await;
+        frame += 1;
+    }
+    assert_eq!(ui.count_text(n), grouped(LINES), "{way:?}: the end");
+    let label = Chip {
+        kind: way.kind(),
+        ..Chip::include(ALL)
+    }
+    .label();
+    assert_eq!(ui.chip(n).label, label, "the chip after {way:?}");
+    assert!(ui.chip(n).on, "the chip is off after {way:?}");
+}
+
+/// The only chip, stopped half-way and changed in `way`.
+async fn assert_only_chip_scans_on(
+    mode: Mode,
+    chip: Chip,
+    way: Way,
+    off: bool,
+    cx: &mut TestAppContext,
+) {
+    let mut ui = growing_log(mode, cx).await;
+    let stop = stop_half_way(&mut ui, &chip).await;
+    if off {
+        ui.click_chip(0);
+        assert!(!ui.chip(0).on, "the chip is still on");
+    }
+    assert_scans_on(&mut ui, 0, way, stop, None).await;
+    let shown = if way.kind() == Chip::include(ALL).kind {
+        LINES
+    } else {
+        0
+    };
+    ui.wait_for("the shown lines at the end", shown, |ui| ui.filtered().0)
+        .await;
+}
+
+#[gpui_kit::test]
+async fn ac26_a_stopped_include_chip_with_the_same_role(cx: &mut TestAppContext) {
+    assert_only_chip_scans_on(Mode::InPlace, Chip::include(ALL), Way::Enter, false, cx).await;
+}
+
+#[gpui_kit::test]
+async fn ac26_a_stopped_exclude_chip_with_the_same_role(cx: &mut TestAppContext) {
+    let chip = Chip::exclude(ALL);
+    assert_only_chip_scans_on(Mode::InPlace, chip, Way::ShiftEnter, false, cx).await;
+}
+
+#[gpui_kit::test]
+async fn ac26_a_stopped_include_chip_to_exclude_split(cx: &mut TestAppContext) {
+    assert_only_chip_scans_on(Mode::Split, Chip::include(ALL), Way::ShiftEnter, false, cx).await;
+}
+
+#[gpui_kit::test]
+async fn ac26_a_stopped_exclude_chip_to_include(cx: &mut TestAppContext) {
+    assert_only_chip_scans_on(Mode::InPlace, Chip::exclude(ALL), Way::Enter, false, cx).await;
+}
+
+#[gpui_kit::test]
+async fn ac26_a_stopped_chip_that_was_off(cx: &mut TestAppContext) {
+    assert_only_chip_scans_on(Mode::InPlace, Chip::include(ALL), Way::Enter, true, cx).await;
+}
+
+async fn assert_other_stays_stopped(way: Way, cx: &mut TestAppContext) {
+    let mut ui = growing_log(Mode::InPlace, cx).await;
+    ui.add(&Chip::include("INFO"));
+    ui.wait_for_count_above(0, 0).await;
+    ui.stop_key();
+    let other = (0, ui.count_text(0), ui.bar(0));
+    assert!(is_stopped(&other.1), "chip 0 shows {:?}", other.1);
+    assert!(other.2.is_some(), "the stopped chip 0 has no bar");
+    let stop = stop_half_way(&mut ui, &Chip::include(ALL)).await;
+    assert_scans_on(&mut ui, 1, way, stop, Some(other)).await;
+}
+
+#[gpui_kit::test]
+async fn ac26_another_stopped_chip_stays_stopped_with_the_same_role(cx: &mut TestAppContext) {
+    assert_other_stays_stopped(Way::Enter, cx).await;
+}
+
+#[gpui_kit::test]
+async fn ac26_another_stopped_chip_stays_stopped_with_another_role(cx: &mut TestAppContext) {
+    assert_other_stays_stopped(Way::ShiftEnter, cx).await;
 }
 
 // As today
