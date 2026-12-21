@@ -1,7 +1,7 @@
 ---
 id: 23-1
 title: Fix the minor review findings in skylog-core
-status: approved      # draft | approved | implemented
+status: implemented   # draft | approved | implemented
 ui: false            # true = user-facing change, QA step runs
 risk: medium         # low | medium | high (informs who merges, and how carefully)
 source: https://github.com/skyaktech/skylog/issues/23
