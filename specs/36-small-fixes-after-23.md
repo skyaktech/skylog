@@ -1,7 +1,7 @@
 ---
 id: 36
 title: Show Match case on a chip, tell a toggle that is on, and tests that pass alone
-status: approved     # draft | approved | implemented
+status: implemented     # draft | approved | implemented
 ui: false            # true = user-facing change, QA step runs
 risk: low            # low | medium | high (informs who merges, and how carefully)
 source: https://github.com/skyaktech/skylog/issues/36
