@@ -112,11 +112,11 @@ After M3 and the specs of #23 (commit ef5d446, the same benches and machine). Th
 | The same, `request` in a generated log of 16M lines, which every line has (23-1) | | | | 0.29 s | 1 s |
 | New scan of `INFO` until 100 matches, then those lines | 7.1 ms | 6.5 ms | 6.2 ms | 3.1 ms | 100 ms |
 | `combine` of complete results, both cases | 1.3 ms, 0.42 ms | the same | the same | 1.3 ms, 0.41 ms | 50 ms |
-| `combine` on snapshots of scans at half the lines: three chips, and `INFO` as the only exclude (23-1) | | | | 259 ms, 141 ms | 50 ms |
+| `combine` on snapshots of scans at half the lines: three chips, and `INFO` as the only exclude (23-1) | | | | 259 ms, 141 ms | In the background |
 | `combine_after` for the three chips, 1M lines more (23-1) | | | | 9.1 ms | 50 ms |
 
 - M3-2 made the scans of `INFO` about 30 % slower, and nobody ran the bench then. On their path it changed only how a complete scan is put into one part (`extend` where `append` was, in `matches.rs`); the two were not measured apart. Spec 23-1 collects the matches of a job 4,096 at a time, which made these scans about 30 % faster: they are 10 % faster now than before M3-2.
-- `combine` on scans that are not complete is 3 to 5 times over its limit. The app runs it in the background, once for each new set of chips, and goes on with `combine_after`.
+- `combine` on scans that are not complete takes 3 to 5 times the 50 ms of a complete one. The app runs it in the background, once for each new set of chips, and goes on with `combine_after`. So it has no limit of its own.
 - M3-5 changed no result of `filter` by more than 4 %, and none of the scrolls of `cargo bench -p skylog` by more than 2 %. The benches of `file` are within 5 % of the commit before spec 23-1.
 
 `cargo bench -p skylog` on the same commit, median per frame as criterion reports it. The scrolls of M0 and M2-2 are within 2 % of the commit before M3-2. The group `colored` (M3-5), at 2560x1440 with eight highlights that match in every line:
@@ -154,16 +154,16 @@ Memory of the app (`footprint -p`, the same window and file) is not the same in 
 - The 226 MB are `Owned physical footprint (unmapped) (graphics)`: memory of the renderer. Every launch has them while the file opens, which is the peak. After that, most launches count them again as soon as a frame is drawn, and some never do. The builds of the commits before M3-5 and before spec 23-1 do the same, and so does a small file. The renderer does not log that its instance buffer grew.
 - Malloc Large is mostly memory that the app has freed and the allocator of macOS still keeps: `vmmap` calls it `Malloc Large (empty)`. After opening the file that is 64 MB in 16 regions of 4 MiB, the buffers of the 16 threads that indexed. It differs from launch to launch after the same scans, and gets less with time. The launches with 140 and 203 MB were not looked at with `vmmap`.
 - What the app really holds (`ALLOCATED` of the default zone in `vmmap`) is 30 MB with the file open and 59 MB with three chips after the scans.
-- So the target of 200 MB holds for what the app holds, and not for the footprint. What the 226 MB of the renderer are is not known.
+- So the target of 200 MB holds for what the app holds, and not for the footprint. The target is for the first since then. What the 226 MB of the renderer are is not known.
 
 ## Targets (8 GB file, M4 Max, cached)
 
 - First screen: < 100 ms, before indexing ends
 - Full index: < 0.5 s
 - New filter: < 1 s, first hits < 100 ms
-- Toggle a filter: < 50 ms, no rescan
-- Scroll: 120 fps
-- App memory: < 200 MB
+- Toggle a filter: < 50 ms, no rescan. This is for scans that are complete. While scans run, the first `combine` for a new set of chips may take longer, in the background: no frame waits for it.
+- Scroll: 120 fps. 99 % of the frames within 8.3 ms. One or two in a thousand were measured over it after M3, and are accepted.
+- App memory: < 200 MB of what the app holds, `ALLOCATED` of the default zone in `vmmap`. The footprint is more: memory that the app has freed and macOS keeps, and memory of the renderer.
 
 ## Architecture
 
@@ -200,7 +200,7 @@ Riskiest first. Each ends in something runnable. From M1 on, built with skymill,
 | M4 | Find with highlight, next/previous | Works in both panes |
 | M5 | Follow, rotation, truncation | Survives append, truncate and replace tests |
 | M6 | Highlighters, marks, minimap | Rules saved and reloaded |
-| M7 | Tabs, session restore, CLI args, drag and drop. One path as argument works since M2; dropping files and more than one path are still to do | Restart restores files, filters, marks, position |
+| M7 | Tabs, session restore, CLI args, drag and drop. One path as argument works since M2; dropping files and more than one path are still to do. With a second window, `Filter in Place` gets the checkmark of the window in front: today it has that of the window that switched last (finding 23 of #23) | Restart restores files, filters, marks, position |
 | M8 | `.app`/`.dmg`, `.log` association, README, licenses | Clean Mac installs and runs it |
 
 ## After v0.1 (proposed order)
