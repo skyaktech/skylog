@@ -1,48 +1,24 @@
 //! A click with `click_count` 2 on a chip after a click on something else,
-//! and after the mode was switched. Spec 23-3, AC-4 to AC-7.
+//! and after the mode was switched. Spec 23-3, AC-4 to AC-7, and spec 36,
+//! AC-6, with two chips.
 
-use gpui_kit::{
-    InputEvent as _, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point,
-    TestAppContext,
-    test::{TestEventExt as _, TestWindowExt as _},
-};
+use gpui_kit::{TestAppContext, test::TestWindowExt as _};
 use skylog::{
     filter_bar::{CHIP, EXCLUDE, FIELD, INCLUDE, MATCH_CASE, REGEX, REMOVE, SWITCH},
     status,
 };
 use tempfile::TempDir;
 
-use crate::chip_ui::{LINES, Look, assert_lines_as_before, looks, panes, rest, set_on, thousand};
+use crate::chip_ui::{
+    LINES, Look, assert_lines_as_before, click, height, is_changing, looks, panes, rest, set_on,
+    thousand,
+};
 use crate::files::{temp_dir, write_file};
 use crate::filter_ui::{Chip, Shown, Ui, file};
-use crate::scan_ui::{Mode, Scans as _, open};
+use crate::scan_ui::{Mode, open};
 use crate::split_ui::Split as _;
 
 const MODES: [Mode; 2] = [Mode::InPlace, Mode::Split];
-
-/// A click at `at` with this `click_count`, with a frame after each event.
-fn click(ui: &mut Ui, at: Point<Pixels>, click_count: usize) {
-    ui.act(|window, cx| window.pointer_move(at, None, cx));
-    ui.act(|window, cx| {
-        let down = MouseDownEvent {
-            button: MouseButton::Left,
-            position: at,
-            modifiers: Modifiers::default(),
-            click_count,
-            first_mouse: false,
-        };
-        window.dispatch_event(down.to_platform_input(), cx);
-    });
-    ui.act(|window, cx| {
-        let up = MouseUpEvent {
-            button: MouseButton::Left,
-            position: at,
-            modifiers: Modifiers::default(),
-            click_count,
-        };
-        window.dispatch_event(up.to_platform_input(), cx);
-    });
-}
 
 fn click_on_chip(ui: &mut Ui, n: usize, click_count: usize) {
     let at = ui.read(|window, _| window.within((CHIP, n)).find(SWITCH).bounds().center());
@@ -54,17 +30,6 @@ fn click_remove(ui: &mut Ui, n: usize) {
     let before = ui.chip_count();
     click(ui, at, 1);
     assert_eq!(ui.chip_count(), before - 1, "the × did not remove chip {n}");
-}
-
-/// How high chip `n` is. The border of a chip being changed is wider.
-fn height(ui: &mut Ui, n: usize) -> f32 {
-    f32::from(ui.chip_bounds(n).size.height)
-}
-
-/// Whether chip `n` has the border of a chip being changed, if one that is
-/// not is `plain` px high.
-fn is_changing(ui: &mut Ui, n: usize, plain: f32) -> bool {
-    height(ui, n) > plain + 1.0
 }
 
 #[track_caller]
@@ -201,21 +166,24 @@ async fn ac6_a_chip_that_is_off_after_a_single_click_and_a_remove(cx: &mut TestA
 /// to come.
 const PACES: [usize; 2] = [0, 5];
 
-/// 1,000 lines, every tenth with `ten`.
-fn tens() -> Vec<u8> {
+/// 1,000 lines, every tenth with `ten`, and `first` as the number of the
+/// first one.
+fn tens(first: u64) -> Vec<u8> {
     (0..LINES)
         .map(|index| {
             let word = if index % 10 == 0 { "ten" } else { "other" };
-            format!("{word} {index}\n")
+            format!("{word} {}\n", first + index)
         })
         .collect::<String>()
         .into_bytes()
 }
 
-/// What a window shows after a click on the chip, a switch of the mode, and
-/// a click with the `click_count` `last`.
+/// What a window shows after a click on the first chip, a switch of the mode,
+/// and a click on it with the `click_count` `last`.
 struct After {
     chip: Shown,
+    /// The other chips, before the first click and after the last one.
+    others: [Vec<Shown>; 2],
     field: String,
     changing: bool,
     looks: Vec<Look>,
@@ -223,16 +191,20 @@ struct After {
 
 async fn after_a_switch(
     mode: Mode,
+    log: &[u8],
+    chips: &[Chip],
     on: bool,
     pace: usize,
     last: usize,
     cx: &mut TestAppContext,
 ) -> After {
     let dir = temp_dir();
-    let path = write_file(&dir, "tens.log", &tens());
+    let path = write_file(&dir, "tens.log", log);
     let mut ui = open(mode, file(&path), cx).await;
     ui.wait_until_indexed(&status::lines(LINES), &path).await;
-    ui.add(&Chip::include("ten"));
+    for chip in chips {
+        ui.add(chip);
+    }
     ui.press("escape");
     rest(&mut ui).await;
     set_on(&mut ui, 0, on);
@@ -243,6 +215,7 @@ async fn after_a_switch(
         ui.scroll_in(pane, middle, 7.0);
     }
     rest(&mut ui).await;
+    let others = ui.chips()[1..].to_vec();
 
     click_on_chip(&mut ui, 0, 1);
     ui.idle(pace).await;
@@ -255,6 +228,7 @@ async fn after_a_switch(
     rest(&mut ui).await;
     let after = After {
         chip: ui.chip(0),
+        others: [others, ui.chips()[1..].to_vec()],
         field: ui.field(),
         changing: is_changing(&mut ui, 0, plain),
         looks: looks(&mut ui),
@@ -264,14 +238,15 @@ async fn after_a_switch(
 }
 
 async fn assert_only_the_chip_goes_back(mode: Mode, on: bool, cx: &mut TestAppContext) {
+    let (log, chips) = (tens(0), [Chip::include("ten")]);
     for pace in PACES {
         let when = format!("from {mode:?}, chip on: {on}, {pace} frames between");
-        let plain = after_a_switch(mode, on, pace, 1, cx).await;
+        let plain = after_a_switch(mode, &log, &chips, on, pace, 1, cx).await;
         assert_eq!(plain.chip.on, on, "{when}: after a plain click");
         assert!(!plain.changing, "{when}: a plain click started a change");
         assert_eq!(plain.field, "", "{when}: after a plain click");
 
-        let double = after_a_switch(mode, on, pace, 2, cx).await;
+        let double = after_a_switch(mode, &log, &chips, on, pace, 2, cx).await;
         assert_eq!(double.chip, plain.chip, "{when}: the chip");
         assert_eq!(double.field, "ten", "{when}: the field");
         assert!(double.changing, "{when}: no change started");
@@ -297,4 +272,48 @@ async fn ac7_from_in_place_with_a_chip_that_is_on(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn ac7_from_in_place_with_a_chip_that_is_off(cx: &mut TestAppContext) {
     assert_only_the_chip_goes_back(Mode::InPlace, false, cx).await;
+}
+
+// The same with two chips: spec 36, AC-6
+
+/// Chip A has every tenth line, chip B every line with a `5` in its number.
+/// Both include, and B is on.
+async fn assert_only_chip_a_goes_back(mode: Mode, on: bool, cx: &mut TestAppContext) {
+    let (log, chips) = (tens(1), [Chip::include("ten"), Chip::include("5")]);
+    for pace in PACES {
+        let when = format!("from {mode:?}, chip A on: {on}, {pace} frames between");
+        let plain = after_a_switch(mode, &log, &chips, on, pace, 1, cx).await;
+        assert_eq!(plain.chip.on, on, "{when}: chip A after a plain click");
+        assert!(!plain.changing, "{when}: a plain click started a change");
+
+        let double = after_a_switch(mode, &log, &chips, on, pace, 2, cx).await;
+        assert_eq!(double.chip, plain.chip, "{when}: chip A");
+        assert_eq!(double.field, "ten", "{when}: the field");
+        assert!(double.changing, "{when}: no change of chip A started");
+        let [before, after] = &double.others;
+        assert_eq!(before.len(), 1, "{when}: chips beside chip A");
+        assert!(before[0].on, "{when}: chip B was off before the clicks");
+        assert_eq!(after, before, "{when}: chip B");
+        assert_lines_as_before(&double.looks, &plain.looks, &when);
+    }
+}
+
+#[gpui_kit::test]
+async fn spec_36_ac6_from_split_with_chip_a_on(cx: &mut TestAppContext) {
+    assert_only_chip_a_goes_back(Mode::Split, true, cx).await;
+}
+
+#[gpui_kit::test]
+async fn spec_36_ac6_from_split_with_chip_a_off(cx: &mut TestAppContext) {
+    assert_only_chip_a_goes_back(Mode::Split, false, cx).await;
+}
+
+#[gpui_kit::test]
+async fn spec_36_ac6_from_in_place_with_chip_a_on(cx: &mut TestAppContext) {
+    assert_only_chip_a_goes_back(Mode::InPlace, true, cx).await;
+}
+
+#[gpui_kit::test]
+async fn spec_36_ac6_from_in_place_with_chip_a_off(cx: &mut TestAppContext) {
+    assert_only_chip_a_goes_back(Mode::InPlace, false, cx).await;
 }

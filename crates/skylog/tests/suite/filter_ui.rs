@@ -8,6 +8,10 @@
 //! The endless scan is a generated log of `u64::MAX` lines: a scan of it
 //! never ends. A test that starts one removes its chips or closes the window
 //! at its end.
+//!
+//! While a scan runs, something is due again and again: [`Ui::settle`] may
+//! run until the scan has ended, and never comes back from an endless one.
+//! The methods with `_now` in their name do the same without it.
 
 use std::{
     fmt::Debug,
@@ -45,6 +49,9 @@ use crate::files::{temp_dir, write_file};
 
 /// How long a wait may take, in test time.
 pub const LIMIT: Duration = Duration::from_secs(600);
+/// Frames that [`Ui::wait_in_scan`] and [`Ui::wait_in_frames`] draw at most,
+/// as many as [`Ui::wait`].
+const FRAMES: usize = 60_000;
 /// Frames the log may take to show what the chips found, once they have
 /// looked at every line.
 const CATCH_UP: usize = 500;
@@ -322,7 +329,8 @@ impl Ui {
         self.act(|window, cx| window.input(text, cx));
     }
 
-    /// Runs what is due and draws two frames.
+    /// Runs what is due until nothing is, and draws two frames. During a scan
+    /// that may take until its end.
     pub fn settle(&mut self) {
         self.cx.run_until_parked();
         self.act(|_, _| {});
@@ -341,6 +349,37 @@ impl Ui {
             ready
         })
         .await;
+    }
+
+    /// As [`Self::wait`], but the app runs only one task between two frames.
+    /// So a scan that keeps the app busy cannot go on, unseen, to its end, or
+    /// for ever if it has none.
+    pub fn wait_in_scan(&mut self, mut ready: impl FnMut(&mut Window, &mut App) -> bool) {
+        self.draw_until(|ui| {
+            let is_ready = ui.read(&mut ready);
+            if !is_ready {
+                ui.cx.executor().tick();
+            }
+            is_ready
+        });
+    }
+
+    /// Draws frames until `ready` holds in one, and runs no task of the app
+    /// between two of them. Each frame takes what the scans found, but the
+    /// lines shown stay: to combine millions of lines takes a debug build
+    /// longer than the rest of the scan.
+    pub fn wait_in_frames(&mut self, mut ready: impl FnMut(&mut Window, &mut App) -> bool) {
+        self.draw_until(|ui| ui.read(&mut ready));
+    }
+
+    fn draw_until(&mut self, mut ready: impl FnMut(&mut Self) -> bool) {
+        for _ in 0..FRAMES {
+            if ready(self) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        panic!("what the test waits for did not come in {FRAMES} frames");
     }
 
     /// Lets the app run for `frames` frames.
@@ -497,18 +536,29 @@ impl Ui {
     }
 
     pub fn submit(&mut self, way: Way) {
+        self.submit_now(way);
+        self.settle();
+    }
+
+    /// [`Self::submit`] without [`Self::settle`].
+    pub fn submit_now(&mut self, way: Way) {
         match way {
             Way::Enter => self.press("enter"),
             Way::ShiftEnter => self.press("shift-enter"),
             Way::IncludeButton => self.click(INCLUDE),
             Way::ExcludeButton => self.click(EXCLUDE),
         }
-        self.settle();
     }
 
     /// Sets the toggles, puts the text of `chip` in the field, and submits
     /// it in `way`.
     pub fn enter(&mut self, text: &str, regex: bool, case: bool, way: Way) {
+        self.enter_now(text, regex, case, way);
+        self.settle();
+    }
+
+    /// [`Self::enter`] without [`Self::settle`].
+    pub fn enter_now(&mut self, text: &str, regex: bool, case: bool, way: Way) {
         self.set_toggles(regex, case);
         if !self.field_focused() {
             self.focus_field();
@@ -516,12 +566,17 @@ impl Ui {
         self.clear();
         self.type_text(text);
         assert_eq!(self.field(), text, "typed into the field");
-        self.submit(way);
+        self.submit_now(way);
     }
 
     /// Adds `chip` with Enter or Shift-Enter.
     pub fn add(&mut self, chip: &Chip) {
         self.add_in(chip, chip.way());
+    }
+
+    /// [`Self::add`] without [`Self::settle`].
+    pub fn add_now(&mut self, chip: &Chip) {
+        self.enter_now(&chip.text, chip.regex, chip.case, chip.way());
     }
 
     /// Adds `chip` in `way`, whose kind wins over that of the chip.
@@ -568,18 +623,33 @@ impl Ui {
 
     /// Clicks what switches chip `n`.
     pub fn click_chip(&mut self, n: usize) {
-        self.act(|window, cx| window.within((CHIP, n)).click(SWITCH, cx));
+        self.click_chip_now(n);
         self.settle();
+    }
+
+    /// [`Self::click_chip`] without [`Self::settle`].
+    pub fn click_chip_now(&mut self, n: usize) {
+        self.act(|window, cx| window.within((CHIP, n)).click(SWITCH, cx));
     }
 
     pub fn double_click_chip(&mut self, n: usize) {
-        self.act(|window, cx| window.within((CHIP, n)).double_click(SWITCH, cx));
+        self.double_click_chip_now(n);
         self.settle();
     }
 
+    /// [`Self::double_click_chip`] without [`Self::settle`].
+    pub fn double_click_chip_now(&mut self, n: usize) {
+        self.act(|window, cx| window.within((CHIP, n)).double_click(SWITCH, cx));
+    }
+
     pub fn remove_chip(&mut self, n: usize) {
-        self.act(|window, cx| window.within((CHIP, n)).click(REMOVE, cx));
+        self.remove_chip_now(n);
         self.settle();
+    }
+
+    /// [`Self::remove_chip`] without [`Self::settle`].
+    pub fn remove_chip_now(&mut self, n: usize) {
+        self.act(|window, cx| window.within((CHIP, n)).click(REMOVE, cx));
     }
 
     pub fn remove_all(&mut self) {

@@ -7,6 +7,7 @@ mod bottom_scrollbar;
 mod chip_back;
 mod chip_changes;
 mod chip_clicks;
+mod chip_mark;
 mod chip_series;
 mod chip_ui;
 mod cli;

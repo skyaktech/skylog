@@ -150,7 +150,7 @@ async fn ac22_strips_come_only_with_the_lines_of_the_lower_pane(cx: &mut TestApp
 #[gpui_kit::test]
 async fn ac22_no_strip_after_the_stop(cx: &mut TestAppContext) {
     let mut ui = growing(Mode::Split, cx).await;
-    let found = stop_growing(&mut ui).await;
+    let found = stop_growing(&mut ui);
     ui.wait_for_lower_count(found).await;
     // Every line passes, up to where the scan stopped.
     let first = found.saturating_sub(5);

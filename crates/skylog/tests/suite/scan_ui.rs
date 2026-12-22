@@ -7,16 +7,19 @@
 //! The growing scan is a generated log of [`LINES`] lines with the chip
 //! [`ALL`], which every line matches: the number of the chip is the number
 //! of lines looked at, and its part is that number of [`LINES`]. Its scan
-//! takes seconds in a debug build.
+//! takes seconds in a debug build, and less than two when a test runs alone.
+//! So a test that stops it part of the way uses [`stop_above`], which stops
+//! it in the frame that shows it part of the way, and does not call
+//! `Ui::settle` before.
 
 use gpui_kit::{
-    Bounds, ElementId, OwnedMenuItem, Pixels, TestAppContext, Window, base::test_support::texts,
-    test::TestWindowExt as _,
+    Bounds, ElementId, Keystroke, OwnedMenuItem, Pixels, TestAppContext, Window,
+    base::test_support::texts, test::TestWindowExt as _,
 };
 use skylog::{
     args::{Options, Start},
     filter_bar::{CHIP, COUNT, PROGRESS},
-    main_view::STATUS_RIGHT,
+    main_view::{STATUS_LEFT, STATUS_RIGHT},
     status,
 };
 use skylog_core::source::{LineSource, SyntheticLog};
@@ -75,7 +78,7 @@ pub async fn growing_log(mode: Mode, cx: &mut TestAppContext) -> Ui {
 /// just added.
 pub async fn growing(mode: Mode, cx: &mut TestAppContext) -> Ui {
     let mut ui = growing_log(mode, cx).await;
-    ui.add(&Chip::include(ALL));
+    ui.add_now(&Chip::include(ALL));
     ui
 }
 
@@ -318,14 +321,38 @@ impl Scans for Ui {
     }
 }
 
+/// Stops the scan of chip `n`, which every line of the growing log matches,
+/// with Cmd-. once it has looked at more than `lines` lines and the panes show
+/// what the chips found first. Returns its number.
+///
+/// Cmd-. comes in the frame that showed the chip part of the way, before the
+/// app takes more from the scan. So the chip is stopped there, however fast
+/// the scan is.
+pub fn stop_above(ui: &mut Ui, n: usize, lines: u64) -> u64 {
+    let unfiltered = status::filtered(LINES, LINES);
+    ui.wait_in_scan(|window, _| status_text(window, STATUS_LEFT) != unfiltered);
+    let key = Keystroke::parse("cmd-.").expect("a keystroke");
+    ui.wait_in_frames(|window, cx| {
+        let count = count_in(window, n);
+        assert!(
+            is_scanning(&count) && count_of(&count) < LINES,
+            "chip {n} shows {count:?} before it was stopped after {lines} lines"
+        );
+        let ready = count_of(&count) > lines;
+        if ready {
+            window.dispatch_keystroke(key.clone(), cx);
+        }
+        ready
+    });
+    let count = ui.count_text(n);
+    assert!(is_stopped(&count), "chip {n} is not stopped: {count:?}");
+    count_of(&count)
+}
+
 /// Stops the growing scan with Cmd-. as soon as its chip has found a line,
 /// and asserts that it stopped part of the way.
-pub async fn stop_growing(ui: &mut Ui) -> u64 {
-    ui.wait_for_count_above(0, 0).await;
-    ui.stop_key();
-    let count = ui.count_text(0);
-    assert!(is_stopped(&count), "not stopped: {count:?}");
-    let found = count_of(&count);
+pub fn stop_growing(ui: &mut Ui) -> u64 {
+    let found = stop_above(ui, 0, 0);
     assert!(
         found > 0 && found < LINES,
         "stopped at {found} of {LINES} lines: the scan has to be stopped part of the way"
