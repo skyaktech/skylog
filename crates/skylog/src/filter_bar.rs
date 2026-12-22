@@ -35,8 +35,10 @@ pub const EXCLUDE: &str = "filter-exclude";
 /// Chip `n`, counted from 0 in the order on screen, is `(CHIP, n)`.
 pub const CHIP: &str = "filter-chip";
 /// Within a chip: what a click switches, with the accessible label and
-/// `checked`, the number, and the button that removes the chip.
+/// `checked`, the mark of `Match case`, the number, and the button that
+/// removes the chip.
 pub const SWITCH: &str = "switch";
+pub const CASE: &str = "case";
 pub const COUNT: &str = "count";
 pub const REMOVE: &str = "remove";
 /// Within a chip: the bar of a chip that scans or is stopped.
@@ -46,6 +48,9 @@ pub const PROGRESS: &str = "progress";
 const PROGRESS_LABEL: &str = "Scan progress";
 /// How high the bar is.
 const PROGRESS_HEIGHT: f32 = 3.;
+
+/// What a chip with `Match case` shows after its text.
+const CASE_MARK: &str = "Aa";
 
 /// The label of the field.
 const FIELD_LABEL: &str = "Filter";
@@ -498,9 +503,16 @@ impl FilterBar {
                     .text_ellipsis()
                     .when(strike, |text| text.line_through())
                     .when(chip.regex, |text| text.font_family(mono))
-                    .when(chip.case, |text| text.underline())
                     .child(chip.text.clone()),
             )
+            .when(chip.case, |switch| {
+                switch.child(
+                    div()
+                        .id(CASE)
+                        .flex_shrink_0()
+                        .child(Label::new(CASE_MARK).text_color(muted)),
+                )
+            })
             .child(
                 div()
                     .id(COUNT)
@@ -570,9 +582,15 @@ impl Focusable for FilterBar {
 
 impl Render for FilterBar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (danger, border, background) = {
+        let (danger, border, background, primary, primary_foreground) = {
             let theme = cx.theme();
-            (theme.danger, theme.border, theme.background)
+            (
+                theme.danger,
+                theme.border,
+                theme.background,
+                theme.primary,
+                theme.primary_foreground,
+            )
         };
         let this = cx.weak_entity();
         let field = Input::new(&self.input)
@@ -586,11 +604,15 @@ impl Render for FilterBar {
                 this.upgrade()
                     .is_some_and(|bar| bar.update(cx, |bar, cx| bar.paste(&text, window, cx)))
             });
+        // The colors of the kit for a toggle that is on hardly differ from
+        // those of one that is off.
+        let turned_on = |toggle: Toggle| toggle.bg(primary).text_color(primary_foreground);
         let regex = Toggle::new(REGEX)
             .outline()
             .small()
             .label("Regex")
             .checked(self.regex)
+            .when(self.regex, turned_on)
             .on_click(cx.listener(|this, checked: &bool, _, cx| {
                 this.set_toggles(*checked, this.case, cx);
             }));
@@ -599,6 +621,7 @@ impl Render for FilterBar {
             .small()
             .label("Match case")
             .checked(self.case)
+            .when(self.case, turned_on)
             .on_click(cx.listener(|this, checked: &bool, _, cx| {
                 this.set_toggles(this.regex, *checked, cx);
             }));

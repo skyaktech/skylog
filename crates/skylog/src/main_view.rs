@@ -349,6 +349,9 @@ impl MainView {
 
     /// Switches between split and in place, unless a dialog is shown.
     fn switch_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A dialog that has the keys gets the action first, and it does not
+        // come here. This is for a dialog that is open while something else
+        // has the keys.
         if window.has_active_dialog(cx) {
             return;
         }
