@@ -129,17 +129,18 @@ After M3 and the specs of #23 (commit ef5d446, the same benches and machine). Th
 | `FileLog`, 100,000 lines of 2,000 bytes | Full page | 4.07 ms | 3.63 ms |
 | A line of 100 MB, sideways from column 1,000,000 | 3.5 px | 0.14 ms | 0.10 ms |
 
-The running app (the same commit, through the `driver` feature with debug assertions for gpui-kit only, window of 1400x900, the 8 GB file, split, about 22 rows in each pane). `draw_time` of both panes of one frame together:
+The running app (the same commit, through the `driver` feature with debug assertions for gpui-kit only, window of 1400x900, the 8 GB file, split, about 22 rows in each pane). Layout and paint of both panes in one frame, timed apart and added. `draw_time` is not used for this: with two panes each one's value has part of the other's in it.
 
 | What | Frames | Median | 99 % | Longest | Over 8.3 ms |
 |---|---|---|---|---|---|
-| Include `INFO` and exclude `took 4\d{3}ms`, while they scan | 109 | 2.1 ms | 7.0 ms | 9.0 ms | 1 |
-| The same and include `worker-0\d.*user=7`, while they scan, three runs | 144 to 425 | 0.7 to 1.8 ms | 3.1 to 7.6 ms | 8.5 to 40 ms | 1 in each run |
-| Two chips, the lower pane down by a page per frame | 977 | 4.5 ms | 7.3 ms | 12.6 ms | 3 |
-| Two chips, the upper pane down by a page per frame | 978 | 4.6 ms | 6.8 ms | 31 ms | 4 |
-| Two chips, the lower pane up by a page per frame | 976 | 4.8 ms | 8.2 ms | 29 ms | 9 |
+| Include `INFO` and exclude `took 4\d{3}ms`, while they scan | 108 | 1.1 ms | 3.1 ms | 3.7 ms | 0 |
+| The same and include `worker-0\d.*user=7`, while they scan, three runs | 143 to 145 | 0.5 to 0.9 ms | 3.8 to 6.2 ms | 4.3 to 15 ms | 0, 1, 0 |
+| Two chips, the lower pane down by a page per frame | 978 | 2.4 ms | 4.0 ms | 17 ms | 1 |
+| Two chips, the upper pane down by a page per frame | 975 | 2.4 ms | 3.7 ms | 4.2 ms | 0 |
+| Two chips, the lower pane up by a page per frame | 975 | 2.3 ms | 3.7 ms | 16 ms | 2 |
+| Two chips, the upper pane down by 3.5 px per frame | 977 | 1.8 ms | 3.3 ms | 8.9 ms | 1 |
 
-So a few frames in a thousand are over 8.3 ms. In the longest of them both panes are slow in the same frame. Why was not looked for.
+So 99 % of the frames take under half of 8.3 ms, and one or two in a thousand are over: a layout of 14 or 15 ms twice, a paint of 8 to 15 ms three times. In about as many frames more the panes are fast, but 10 to 28 ms pass between the layout of a pane and the end of its paint, in code that is not theirs.
 
 Memory of the app (`footprint -p`, the same window and file) is not the same in every launch of the same build:
 
@@ -151,8 +152,9 @@ Memory of the app (`footprint -p`, the same window and file) is not the same in 
 | Peak, while opening the file | 332 to 349 MB | |
 
 - The 226 MB are `Owned physical footprint (unmapped) (graphics)`: memory of the renderer. Every launch has them while the file opens, which is the peak. After that, most launches count them again as soon as a frame is drawn, and some never do. The builds of the commits before M3-5 and before spec 23-1 do the same, and so does a small file. The renderer does not log that its instance buffer grew.
-- Malloc Large differs from launch to launch after the same scans, and gets less with time.
-- So the target of 200 MB holds only in a launch without the 226 MB, with two chips, and in none with three. What holds the memory is not known.
+- Malloc Large is mostly memory that the app has freed and the allocator of macOS still keeps: `vmmap` calls it `Malloc Large (empty)`. After opening the file that is 64 MB in 16 regions of 4 MiB, the buffers of the 16 threads that indexed. It differs from launch to launch after the same scans, and gets less with time. The launches with 140 and 203 MB were not looked at with `vmmap`.
+- What the app really holds (`ALLOCATED` of the default zone in `vmmap`) is 30 MB with the file open and 59 MB with three chips after the scans.
+- So the target of 200 MB holds for what the app holds, and not for the footprint. What the 226 MB of the renderer are is not known.
 
 ## Targets (8 GB file, M4 Max, cached)
 
