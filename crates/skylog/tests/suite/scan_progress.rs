@@ -56,8 +56,12 @@ async fn ac1_two_chips_that_scan_have_a_bar_each(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn ac2_the_bar_lies_along_the_bottom_of_the_chip(cx: &mut TestAppContext) {
     let mut ui = endless(Mode::InPlace, cx).await;
-    let chip = ui.chip_bounds(0);
-    let bar = ui.bar_bounds(0);
+    // From one frame: the chip gets wider with its number.
+    let (chip, bar) = ui.read(|window, _| {
+        let chip = window.find((CHIP, 0_usize)).bounds();
+        let bar = window.within((CHIP, 0_usize)).find(PROGRESS).bounds();
+        (chip, bar)
+    });
     assert!(
         lies_within(bar, chip),
         "the bar {bar:?} in the chip {chip:?}"
@@ -353,13 +357,14 @@ async fn ac21_a_chip_switched_off_does_not_scan(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn ac21_stop_does_not_stop_a_chip_that_is_off(cx: &mut TestAppContext) {
     let mut ui = endless(Mode::InPlace, cx).await;
-    ui.add(&Chip::include("ERROR"));
-    ui.wait_for_chip(1, |count| !count.is_empty()).await;
-    ui.click_chip(1);
+    // Without `Ui::settle`: a scan that never ends may keep it for ever.
+    ui.add_now(&Chip::include("ERROR"));
+    ui.wait_in_scan(|window, _| !count_in(window, 1).is_empty());
+    ui.click_chip_now(1);
     assert!(!ui.chip(1).on, "chip 1 is still on");
     ui.stop_key();
     assert!(is_stopped(&ui.count_text(0)), "chip 0 is not stopped");
-    ui.click_chip(1);
+    ui.click_chip_now(1);
     let count = ui.count_text(1);
     assert!(is_scanning(&count), "chip 1 on again: {count:?}");
     assert_eq!(ui.item(), (STOP.to_string(), false), "the item");

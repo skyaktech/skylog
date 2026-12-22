@@ -55,6 +55,7 @@ fn assert_mark(ui: &mut Ui, n: usize, marked: bool, when: &str) {
     });
     if marked {
         assert_eq!(marks, [(MARK.to_string(), true)], "{when}: the mark");
+        assert_eq!(elements, 1, "{when}: the element of the mark");
     } else {
         assert_eq!(marks, [], "{when}: a mark without `Match case`");
         assert_eq!(elements, 0, "{when}: an element without `Match case`");

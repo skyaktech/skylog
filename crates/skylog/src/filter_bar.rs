@@ -510,7 +510,8 @@ impl FilterBar {
                     div()
                         .id(CASE)
                         .flex_shrink_0()
-                        .child(Label::new(CASE_MARK).text_color(muted)),
+                        .child(Label::new(CASE_MARK).text_color(muted))
+                        .test_support(),
                 )
             })
             .child(

@@ -87,8 +87,8 @@ pub async fn growing(mode: Mode, cx: &mut TestAppContext) -> Ui {
 pub async fn endless(mode: Mode, cx: &mut TestAppContext) -> Ui {
     let mut ui = open(mode, generated(u64::MAX), cx).await;
     ui.wait_for_lines(1).await;
-    ui.add(&Chip::include("INFO"));
-    ui.wait_for_chip(0, |count| !count.is_empty()).await;
+    ui.add_now(&Chip::include("INFO"));
+    ui.wait_in_scan(|window, _| !count_in(window, 0).is_empty());
     ui
 }
 
@@ -149,7 +149,6 @@ pub trait Scans {
     fn bar(&mut self, n: usize) -> Option<f64>;
     /// How many bars the window has.
     fn bars(&mut self) -> usize;
-    fn bar_bounds(&mut self, n: usize) -> Bounds<Pixels>;
     fn bar_label(&mut self, n: usize) -> Option<String>;
     fn chip_bounds(&mut self, n: usize) -> Bounds<Pixels>;
     /// The name of the third item of the menu `Filter`, and whether it is
@@ -195,11 +194,6 @@ impl Scans for Ui {
 
     fn bars(&mut self) -> usize {
         self.read(|window, _| window.find_all(PROGRESS).len())
-    }
-
-    #[track_caller]
-    fn bar_bounds(&mut self, n: usize) -> Bounds<Pixels> {
-        self.read(|window, _| window.within((CHIP, n)).find(PROGRESS).bounds())
     }
 
     #[track_caller]
