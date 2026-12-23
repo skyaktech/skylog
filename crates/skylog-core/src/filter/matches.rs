@@ -141,6 +141,25 @@ impl Matches {
         self.parts.iter().flat_map(|part| part.lines())
     }
 
+    /// The lines in `range`, from either end. Looks only at the parts that
+    /// hold lines in it.
+    pub(crate) fn lines_in(&self, range: Range<u64>) -> impl DoubleEndedIterator<Item = u64> + '_ {
+        let first = self
+            .parts
+            .partition_point(|part| part.from <= range.start)
+            .saturating_sub(1);
+        let after = self.parts.partition_point(|part| part.from < range.end);
+        self.parts[first.min(after)..after]
+            .iter()
+            .flat_map(move |part| {
+                let mut offsets = part.offsets.iter();
+                offsets.advance_to(range.start.saturating_sub(part.from));
+                // The part starts before the end of the range.
+                offsets.advance_back_to(range.end - part.from - 1);
+                offsets.map(|offset| part.from + offset)
+            })
+    }
+
     /// The lines in `range`, as offsets from its start. Looks only at the
     /// parts that hold lines in it, and only at those lines.
     fn offsets_in(&self, range: Range<u64>) -> RoaringTreemap {

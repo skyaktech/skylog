@@ -50,6 +50,23 @@ impl Index {
         let after = self.checkpoints.partition_point(|point| point.line <= line);
         self.checkpoints[after - 1]
     }
+
+    /// The first checkpoint after `line` that is at `offset` or later.
+    pub fn checkpoint_after(&self, line: u64, offset: u64) -> Option<Checkpoint> {
+        let before = self
+            .checkpoints
+            .partition_point(|point| point.line <= line || point.offset < offset);
+        self.checkpoints.get(before).copied()
+    }
+
+    /// The last checkpoint at or before `line` that is at `offset` or
+    /// earlier, or the first of all.
+    pub fn checkpoint_before_both(&self, line: u64, offset: u64) -> Checkpoint {
+        let after = self
+            .checkpoints
+            .partition_point(|point| point.line <= line && point.offset <= offset);
+        self.checkpoints[after.max(1) - 1]
+    }
 }
 
 /// What one chunk holds.

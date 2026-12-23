@@ -156,6 +156,20 @@ Memory of the app (`footprint -p`, the same window and file) is not the same in 
 - What the app really holds (`ALLOCATED` of the default zone in `vmmap`) is 30 MB with the file open and 59 MB with three chips after the scans.
 - So the target of 200 MB holds for what the app holds, and not for the footprint. The target is for the first since then. What the 226 MB of the renderer are is not known.
 
+Searching (M4-1, `cargo bench -p skylog-core --bench search`, M4 Max, 16 threads, release build). The same 8 GB file, in the RAM cache. Each search starts a thread of its own, which is part of the time. Median:
+
+| Operation | Time | Limit |
+|---|---|---|
+| The next `INFO` from a random place, forward | 0.033 ms | 8 ms |
+| The same, backward | 0.035 ms | 8 ms |
+| A text that no line has, from the middle, forward | 0.098 s | 1 s |
+| The same, backward | 0.10 s | 1 s |
+| The regex `worker-0\d.*user=x`, which no line has, forward | 0.24 s | 1 s |
+| A text that no line has, among the 24M lines of `INFO`, forward | 0.10 s | 1 s |
+| The same, among one line in the middle of the file | 0.032 ms | 1 s |
+
+Against the baseline `before-m4-1`, no bench of `filter` got slower by more than 1 %. Those of `file` are within 6 %, but for `snapshot()` of the complete index: 8.8 ns where it was 8.0 ns.
+
 ## Targets (8 GB file, M4 Max, cached)
 
 - First screen: < 100 ms, before indexing ends
@@ -175,7 +189,7 @@ Two crates: `skylog-core` (no UI, fully testable) and `skylog` (app).
 - **Line index**: parallel newline scan. Stores one line number and offset per 128 lines: ~8 MB for 64M lines, versus 512 MB for one offset per line. Accepted: the whole app may take 200 MB. Published progressively.
 - **Filter**: each chip scans once and caches its matching lines as a compressed bitmap (`roaring`). Result = any include matches, minus all excludes. No includes = all lines. Toggling only recombines bitmaps.
 - **Matching**: line by line with `regex::bytes`, a matcher of its own per job, on the bytes of the line without its line ending. Exact where `grep-regex` over whole chunks is not (`\A`, `\z`, `\r`, `$` before `\r\n`), and as fast. Each chunk of 4 MiB is a job on the pool and holds the lines that start in it; matches are merged in file order, so they grow from the start. No lookaround or backreferences.
-- **Find**: separate from filter. Searches forward/back from the cursor, stops at first hit.
+- **Find**: separate from filter. Searches forward/back from the cursor, stops at first hit. If there is none up to the end of the log, it goes on from the other end, back to where it started, and the hit tells so. It can be kept to the lines of a set, such as those that pass the chips. Pieces start small and one at a time, and grow while nothing is found.
 - **Follow**: file events + polling fallback. Append: index and filter only the new bytes, redo the last partial line. Shrunk or replaced file: reload.
 - **Threads**: work on a `rayon` pool, every job cancellable. UI receives immutable snapshots, at most one per frame.
 
@@ -197,7 +211,7 @@ Riskiest first. Each ends in something runnable. From M1 on, built with skymill,
 | M1 | Core: reader, index, line lookup | Matches naive implementation in property tests, index target met |
 | M2 | Open real files, select, copy, go to line, horizontal scroll, themes | 8 GB file usable while indexing |
 | M3 | Chips, split pane, sync, in-place toggle, progress, cancel. Coloring what a chip matches is a spec of its own after the in-place toggle. Chips, split pane, sync and the in-place toggle are done (M3-1 to M3-3), progress and cancel with M3-4, coloring what a chip matches with M3-5, and with it M3 | Filter targets met, UI never blocks |
-| M4 | Find with highlight, next/previous | Works in both panes |
+| M4 | Find with highlight, next/previous. The search in core is done (M4-1), the find bar in the app is a spec of its own | Works in both panes |
 | M5 | Follow, rotation, truncation | Survives append, truncate and replace tests |
 | M6 | Highlighters, marks, minimap | Rules saved and reloaded |
 | M7 | Tabs, session restore, CLI args, drag and drop. One path as argument works since M2; dropping files and more than one path are still to do. With a second window, `Filter in Place` gets the checkmark of the window in front: today it has that of the window that switched last (finding 23 of #23) | Restart restores files, filters, marks, position |

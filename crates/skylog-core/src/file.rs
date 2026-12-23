@@ -783,7 +783,7 @@ impl FileLog {
     }
 }
 
-/// What a scan of the file needs, past the block cache.
+/// What a scan or a search of the file needs, past the block cache.
 impl FileLog {
     pub(crate) fn chunk_size(&self) -> u64 {
         self.shared.chunk_size
@@ -801,10 +801,55 @@ impl FileLog {
         (checkpoint.line, checkpoint.offset)
     }
 
+    /// Lines from the last known start at or before `line` on, to past
+    /// `line`: at least `bytes` bytes, or up to the end of the log.
+    pub(crate) fn known_lines_from(&self, line: u64, bytes: u64) -> KnownLines {
+        let index = self.shared.read_index();
+        let start = index.checkpoint_before(line);
+        let end = self.known_end(&index, line, start.offset.saturating_add(bytes));
+        KnownLines::between(start, end)
+    }
+
+    /// Lines up to the first known start after `line`: at least `bytes`
+    /// bytes and from `line` or before it, or from the start of the log.
+    pub(crate) fn known_lines_to(&self, line: u64, bytes: u64) -> KnownLines {
+        let index = self.shared.read_index();
+        let end = self.known_end(&index, line, 0);
+        let start = index.checkpoint_before_both(line, end.offset.saturating_sub(bytes));
+        KnownLines::between(start, end)
+    }
+
+    /// The first known start after `line` and not before `offset`, or the
+    /// end of this log. The index may have grown past it.
+    fn known_end(&self, index: &Index, line: u64, offset: u64) -> index::Checkpoint {
+        index
+            .checkpoint_after(line, offset)
+            .filter(|end| end.line < self.line_count)
+            .unwrap_or(index::Checkpoint {
+                line: self.line_count,
+                offset: self.end,
+            })
+    }
+
     /// Reads at `offset` until `buf` is full or the file ends. Returns how
     /// many bytes were read.
     pub(crate) fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<usize> {
         sys::read_at(&self.shared.file, buf, offset)
+    }
+}
+
+/// Whole lines whose first and last byte are known without reading the file.
+pub(crate) struct KnownLines {
+    pub lines: Range<u64>,
+    pub bytes: Range<u64>,
+}
+
+impl KnownLines {
+    fn between(start: index::Checkpoint, end: index::Checkpoint) -> Self {
+        Self {
+            lines: start.line..end.line,
+            bytes: start.offset..end.offset,
+        }
     }
 }
 
