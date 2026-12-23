@@ -169,7 +169,9 @@ impl Scan {
         Self::file_after(log, pattern, &Matches::new([], 0))
     }
 
-    /// Like `file`, but takes the lines that `earlier` covers from it.
+    /// Like `file`, but takes the lines that `earlier` covers from it. When
+    /// the file has grown since, cut `earlier` to the complete lines of its
+    /// log first: `earlier.first(before.complete_lines())`.
     pub fn file_after(log: &FileLog, pattern: &Pattern, earlier: &Matches) -> Self {
         let source = Source::File {
             log: log.clone(),
@@ -194,7 +196,7 @@ impl Scan {
     }
 
     fn start(source: Source, line_count: u64, pattern: &Pattern, earlier: &Matches) -> Self {
-        let earlier = earlier.truncate(line_count);
+        let earlier = earlier.first(line_count);
         let first_line = earlier.scanned();
         let done = first_line >= line_count;
         let task = Arc::new(Task {
@@ -326,7 +328,9 @@ impl Task {
             Source::File { log, .. } => {
                 let start = self.line_start(log)?;
                 let chunk_size = log.chunk_size();
-                let end = log.end();
+                // No line starts after the end of the last complete one, and an
+                // open line is not read further than needed.
+                let end = log.end().min(log.complete_end().saturating_add(1));
                 let chunks = if start < end {
                     start / chunk_size..end.div_ceil(chunk_size)
                 } else {

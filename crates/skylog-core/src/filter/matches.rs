@@ -70,7 +70,7 @@ impl Matches {
     }
 
     /// The lines below `lines`, covering no more than them.
-    pub(super) fn truncate(&self, lines: u64) -> Self {
+    pub fn first(&self, lines: u64) -> Self {
         if lines >= self.scanned {
             return self.clone();
         }
@@ -286,7 +286,7 @@ pub fn combine_after(sets: &[(Role, &Matches)], lines: u64, earlier: &Matches) -
         .fold(lines, u64::min);
     let from = earlier.scanned();
     if scanned <= from {
-        return earlier.truncate(scanned);
+        return earlier.first(scanned);
     }
     let range = from..scanned;
     let mut includes = sets.iter().filter(|(role, _)| *role == Role::Include);

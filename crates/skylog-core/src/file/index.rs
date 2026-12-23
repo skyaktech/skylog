@@ -25,6 +25,10 @@ pub(super) struct Checkpoint {
 #[derive(Debug)]
 pub(super) struct Index {
     pub line_count: u64,
+    /// The lines that have their line ending.
+    pub complete_lines: u64,
+    /// Where the last of them ends, or the first line starts.
+    pub complete_end: u64,
     /// Where the bytes indexed end.
     pub end: u64,
     /// Sorted, and the first one is line 0.
@@ -36,6 +40,8 @@ impl Index {
     pub fn new(start: u64) -> Self {
         Self {
             line_count: 0,
+            complete_lines: 0,
+            complete_end: start,
             end: start,
             checkpoints: vec![Checkpoint {
                 line: 0,
@@ -115,7 +121,8 @@ pub(super) fn scan_chunk(
     Ok(scan)
 }
 
-/// Merges chunk scans, in file order, into checkpoints for the index.
+/// Merges chunk scans, in file order, into checkpoints for the index. When
+/// the file grows, it goes on where it was.
 pub(super) struct Assembler {
     /// Newlines merged so far.
     newlines: u64,
@@ -158,11 +165,14 @@ impl Assembler {
 
     /// Adds what was merged to `index`, which then covers the bytes up to
     /// `end`. Text after the last newline is a line only if `end` is the end
-    /// of the file.
+    /// of the file, or if it was one before: then more of it was appended.
     pub fn publish(&mut self, index: &mut Index, end: u64, file_end: bool) {
         index.checkpoints.append(&mut self.new);
-        let open_last = file_end && end > self.line_start;
+        let counted = index.line_count > self.newlines;
+        let open_last = (file_end || counted) && end > self.line_start;
         index.line_count = self.newlines + u64::from(open_last);
+        index.complete_lines = self.newlines;
+        index.complete_end = self.line_start;
         index.end = end;
     }
 }

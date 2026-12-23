@@ -1,10 +1,12 @@
 //! Lines of a UTF-8 log file of any size.
 //!
-//! The file is taken as it was when opened: bytes appended later are never
-//! read, and a file deleted or renamed over keeps reading through its open
-//! handle.
+//! A file that is opened is taken as it was then: bytes appended later are
+//! never read. A file that is followed (`FileLog::follow`) is read on as it
+//! grows, and each snapshot of it is taken as the file was at that moment. A
+//! file deleted or renamed over keeps reading through its open handle.
 
 mod cache;
+mod follow;
 mod index;
 mod indexing;
 mod line_maps;
@@ -16,16 +18,18 @@ use std::io;
 use std::num::NonZeroUsize;
 use std::ops::{ControlFlow, Range};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use crate::columns::{self, Collector, Counter, Decoder, Drawing, NearPart, Unit};
 use crate::filter::{LINE_LIMIT, Pattern};
 use crate::source::{Character, LinePart, LineSource};
 use cache::{Block, BlockCache};
+pub use follow::{FollowOptions, Following};
 use index::Index;
 use indexing::Task;
 pub use indexing::{IndexError, Indexing, Progress};
-use line_maps::{LONG_LINE, LineMap, LineMaps, MAX_CHECKPOINTS, SPACING};
+use line_maps::{LONG_LINE, LineMap, LineMaps, MAX_CHECKPOINTS, MapKey, SPACING};
 
 const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
 /// Bytes of a long line read at a time when it is read only as far as
@@ -33,20 +37,27 @@ const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
 const READ_AT_ONCE: usize = 64 * 1024;
 
 /// A log file, indexed when opened, or the lines of it found so far: a
-/// snapshot of an `Indexing`. It never changes.
+/// snapshot of an `Indexing` or a `Following`. It never changes. A clone is the
+/// same snapshot, and shares the file, the index and the cache.
+#[derive(Clone)]
 pub struct FileLog {
     shared: Arc<Shared>,
     line_count: u64,
+    complete_lines: u64,
+    /// Where the last complete line ends, or the first line starts.
+    complete_end: u64,
     /// Where the bytes indexed end. Nothing at or after it is read.
     end: u64,
+    /// The length of the file when this was taken.
+    file_len: u64,
 }
 
 /// What all snapshots of one log share.
 struct Shared {
     file: File,
-    /// The length of the file when it was opened. Nothing at or after it is
-    /// read.
-    len: u64,
+    /// The length of the file when it was opened, or looked at last if it is
+    /// followed. Nothing at or after it is read. It never gets less.
+    len: AtomicU64,
     chunk_size: u64,
     index: RwLock<Index>,
     cache: BlockCache,
@@ -114,6 +125,23 @@ impl FileLog {
         indexing::start(shared, start)
     }
 
+    /// Opens the file and returns at once. It is indexed in the background,
+    /// and so is what is appended to it later, until the `Following` is
+    /// dropped. `on_change` is called after each change of what the
+    /// `Following` tells, on a thread of its own.
+    ///
+    /// It may be called many times a second, and holds up the indexing
+    /// meanwhile, so it should do next to nothing.
+    pub fn follow(
+        path: impl AsRef<Path>,
+        options: FollowOptions,
+        on_change: impl Fn() + Send + Sync + 'static,
+    ) -> Result<Following, OpenError> {
+        let path = path.as_ref();
+        let (shared, start) = Shared::open(path, options.chunk_size)?;
+        follow::start(shared, start, path, &options, on_change)
+    }
+
     fn default_chunk_size() -> NonZeroUsize {
         NonZeroUsize::new(Self::DEFAULT_CHUNK_SIZE).expect("not 0")
     }
@@ -124,7 +152,11 @@ impl FileLog {
         Self {
             shared: Arc::clone(shared),
             line_count: index.line_count,
+            complete_lines: index.complete_lines,
+            complete_end: index.complete_end,
             end: index.end,
+            // With the lock, so that it is not less than `end`.
+            file_len: shared.len(),
         }
     }
 }
@@ -162,7 +194,7 @@ impl Shared {
             file,
             // The byte order mark may have been written after the length was
             // read.
-            len: metadata.len().max(start),
+            len: AtomicU64::new(metadata.len().max(start)),
             chunk_size,
             index: RwLock::new(Index::new(start)),
             cache: BlockCache::new(chunk_size as usize),
@@ -182,13 +214,23 @@ impl Shared {
         self.index.write().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn len(&self) -> u64 {
+        self.len.load(Ordering::Acquire)
+    }
+
+    /// Notes a new length of the file. Returns whether it is longer than
+    /// before.
+    fn grow(&self, len: u64) -> bool {
+        self.len.fetch_max(len, Ordering::AcqRel) < len
+    }
+
     /// Block `number`: `chunk_size` bytes from `number * chunk_size`, or fewer
-    /// at the end. Shorter than that if the file was cut. `None` if reading
-    /// failed.
-    fn block(&self, number: u64) -> Option<Block> {
-        self.cache.get_or_read(number, || {
-            let start = number * self.chunk_size;
-            let len = self.len.saturating_sub(start).min(self.chunk_size) as usize;
+    /// at the end, but `needed` at least, which are before it. Shorter than
+    /// that if the file was cut. `None` if reading failed.
+    fn block(&self, number: u64, needed: usize) -> Option<Block> {
+        let start = number * self.chunk_size;
+        let len = self.len().saturating_sub(start).min(self.chunk_size) as usize;
+        self.cache.get_or_read(number, needed, len, || {
             let mut buf = vec![0; len];
             let read = sys::read_at(&self.file, &mut buf, start).ok()?;
             buf.truncate(read);
@@ -212,9 +254,9 @@ impl FileLog {
         while pos < until {
             let number = pos / chunk_size;
             let block_start = number * chunk_size;
-            let block = self.shared.block(number)?;
             // A block may go on past the end of this log: never read that.
             let full_len = (until - block_start).min(chunk_size);
+            let block = self.shared.block(number, full_len as usize)?;
             let block = &block[..block.len().min(full_len as usize)];
             let data = block.get((pos - block_start) as usize..)?;
             if visit(pos, data).is_break() {
@@ -289,13 +331,23 @@ impl FileLog {
         Some(start)
     }
 
-    /// Line `index`, which starts at `start`: its text if it has no more than
+    /// The map of line `index`, which starts at `start`, is kept by this.
+    fn map_key(&self, index: u64, start: u64) -> MapKey {
+        MapKey {
+            start,
+            open_end: (index >= self.complete_lines).then_some(self.end),
+        }
+    }
+
+    /// The line `key` tells of: its text if it has no more than
     /// `LONG_LINE` bytes, or else its map. With `columns`, a long line is read
     /// only as far as needed for the characters in them, and a map of what
     /// was read is enough. With where the next line starts, once known.
-    fn read_line(&self, start: u64, columns: Option<&Range<u64>>) -> Option<(Read, Option<u64>)> {
+    fn read_line(&self, key: MapKey, columns: Option<&Range<u64>>) -> Option<(Read, Option<u64>)> {
+        let start = key.start;
         // Another line leaves it as it is, so that reading on in it does not
-        // start over.
+        // start over. One that a later snapshot has read past the end of this
+        // one is of no use here.
         let resumed = {
             let mut stored = self
                 .shared
@@ -304,7 +356,7 @@ impl FileLog {
                 .unwrap_or_else(PoisonError::into_inner);
             if stored
                 .as_ref()
-                .is_some_and(|reading| reading.start == start)
+                .is_some_and(|reading| reading.start == start && reading.next <= self.end)
             {
                 stored.take()
             } else {
@@ -357,7 +409,7 @@ impl FileLog {
         }
         let next = newline.then_some(reading.next);
         let map = Arc::new(reading.line.finish(newline));
-        self.shared.line_maps.insert(start, Arc::clone(&map));
+        self.shared.line_maps.insert(key, Arc::clone(&map));
         Some((Read::Long(map), next))
     }
 
@@ -406,10 +458,11 @@ impl FileLog {
     /// before, or else its text. With `columns`, as `read_line`.
     fn long_or_short(&self, index: u64, columns: Option<&Range<u64>>) -> Option<Read> {
         let start = self.line_start(index)?;
-        if let Some(map) = self.shared.line_maps.get(start) {
+        let key = self.map_key(index, start);
+        if let Some(map) = self.shared.line_maps.get(key) {
             return Some(Read::Long(map));
         }
-        let (read, next) = self.read_line(start, columns)?;
+        let (read, next) = self.read_line(key, columns)?;
         if let Some(offset) = next {
             *self
                 .shared
@@ -756,23 +809,18 @@ impl LineSource for FileLog {
     }
 }
 
-/// A clone is the same snapshot, and shares the file, the index and the
-/// cache.
-impl Clone for FileLog {
-    fn clone(&self) -> Self {
-        Self {
-            shared: Arc::clone(&self.shared),
-            line_count: self.line_count,
-            end: self.end,
-        }
-    }
-}
-
-/// How far into the file a line is, without reading the file.
+/// What is known of the lines without reading the file.
 impl FileLog {
-    /// The length of the file when it was opened.
+    /// How many lines, from the first on, have their line ending. Their
+    /// text is the same in every later snapshot.
+    pub fn complete_lines(&self) -> u64 {
+        self.complete_lines
+    }
+
+    /// The length of the file when it was opened. For a snapshot of a
+    /// `Following`: when it was looked at last before the snapshot.
     pub fn file_len(&self) -> u64 {
-        self.shared.len
+        self.file_len
     }
 
     /// Where line `line` starts, or a little before: where the last line
@@ -792,6 +840,12 @@ impl FileLog {
     /// Where the bytes of this log end.
     pub(crate) fn end(&self) -> u64 {
         self.end
+    }
+
+    /// Where the last complete line ends: the last line starts there if it
+    /// is open.
+    pub(crate) fn complete_end(&self) -> u64 {
+        self.complete_end
     }
 
     /// The last line at or before `line` whose start is known, and that
