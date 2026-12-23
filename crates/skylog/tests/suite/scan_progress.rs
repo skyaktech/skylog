@@ -9,11 +9,11 @@ use skylog::{
 };
 
 use crate::files::huge_file;
-use crate::filter_ui::{Chip, Ui, cut, file, generated, grouped, is_final, status_text};
+use crate::filter_ui::{Chip, Ui, count_of, cut, file, generated, grouped, is_final, status_text};
 use crate::scan_ui::{
     ALL, CONTINUE, LINES, Mode, SCAN_LABEL, STOP, Scans as _, VALUE_TOLERANCE, assert_near,
     count_in, endless, filtering_for, growing, is_scanning, is_stopped, part_of_growing, size_of,
-    stop_growing,
+    stop_above, stop_growing,
 };
 use crate::split_ui::lies_within;
 
@@ -22,7 +22,7 @@ use crate::split_ui::lies_within;
 #[gpui_kit::test]
 async fn ac1_a_stopped_scan_has_a_bar_with_its_part(cx: &mut TestAppContext) {
     let mut ui = growing(Mode::InPlace, cx).await;
-    let count = stop_growing(&mut ui).await;
+    let count = stop_growing(&mut ui);
     let value = ui.bar(0).expect("the stopped chip has no bar");
     assert_near(
         value,
@@ -56,8 +56,12 @@ async fn ac1_two_chips_that_scan_have_a_bar_each(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn ac2_the_bar_lies_along_the_bottom_of_the_chip(cx: &mut TestAppContext) {
     let mut ui = endless(Mode::InPlace, cx).await;
-    let chip = ui.chip_bounds(0);
-    let bar = ui.bar_bounds(0);
+    // From one frame: the chip gets wider with its number.
+    let (chip, bar) = ui.read(|window, _| {
+        let chip = window.find((CHIP, 0_usize)).bounds();
+        let bar = window.within((CHIP, 0_usize)).find(PROGRESS).bounds();
+        (chip, bar)
+    });
     assert!(
         lies_within(bar, chip),
         "the bar {bar:?} in the chip {chip:?}"
@@ -197,10 +201,7 @@ async fn ac5_the_endless_scan_shows_filtering_0(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn ac5_the_percent_is_the_bar_rounded_down(cx: &mut TestAppContext) {
     let mut ui = growing(Mode::InPlace, cx).await;
-    ui.wait_for_count_above(0, LINES / 3).await;
-    ui.stop_key();
-    let count = ui.count_text(0);
-    assert!(is_stopped(&count), "not stopped: {count:?}");
+    stop_above(&mut ui, 0, LINES / 3);
     assert_eq!(ui.item(), (CONTINUE.to_string(), false));
     ui.run_item();
     let mut checked = 0;
@@ -296,31 +297,23 @@ async fn ac6_a_small_file_after_its_scan_shows_its_size(cx: &mut TestAppContext)
 async fn ac6_the_left_text_while_running_stopped_and_ended(cx: &mut TestAppContext) {
     let mut ui = growing(Mode::InPlace, cx).await;
     // Running.
-    let mut running = false;
-    for _ in 0..50 {
-        let main = ui.main.clone();
-        let (count, left, shown) = ui.read(|window, cx| {
-            let shown = main
-                .read(cx)
-                .log_view()
-                .map(|view| view.read(cx).viewport().line_count)
-                .expect("a log is open");
-            (count_in(window, 0), status_text(window, STATUS_LEFT), shown)
-        });
-        if is_scanning(&count) && left == status::filtered(shown, LINES) {
-            running = true;
-            break;
-        }
-        ui.idle(1).await;
-    }
-    assert!(
-        running,
-        "the left text never counted the shown lines while the chip scanned"
-    );
+    let main = ui.main.clone();
+    ui.wait_in_scan(|window, cx| {
+        let shown = main
+            .read(cx)
+            .log_view()
+            .map(|view| view.read(cx).viewport().line_count)
+            .expect("a log is open");
+        let count = count_in(window, 0);
+        assert!(
+            is_scanning(&count),
+            "the left text never counted the shown lines while the chip scanned: {count:?}"
+        );
+        shown < LINES && status_text(window, STATUS_LEFT) == status::filtered(shown, LINES)
+    });
 
     // Stopped.
-    ui.stop_key();
-    assert!(is_stopped(&ui.count_text(0)), "not stopped");
+    stop_above(&mut ui, 0, 0);
     ui.idle(2).await;
     let count = ui.count(0);
     assert_eq!(
@@ -364,13 +357,14 @@ async fn ac21_a_chip_switched_off_does_not_scan(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn ac21_stop_does_not_stop_a_chip_that_is_off(cx: &mut TestAppContext) {
     let mut ui = endless(Mode::InPlace, cx).await;
-    ui.add(&Chip::include("ERROR"));
-    ui.wait_for_chip(1, |count| !count.is_empty()).await;
-    ui.click_chip(1);
+    // Without `Ui::settle`: a scan that never ends may keep it for ever.
+    ui.add_now(&Chip::include("ERROR"));
+    ui.wait_in_scan(|window, _| !count_in(window, 1).is_empty());
+    ui.click_chip_now(1);
     assert!(!ui.chip(1).on, "chip 1 is still on");
     ui.stop_key();
     assert!(is_stopped(&ui.count_text(0)), "chip 0 is not stopped");
-    ui.click_chip(1);
+    ui.click_chip_now(1);
     let count = ui.count_text(1);
     assert!(is_scanning(&count), "chip 1 on again: {count:?}");
     assert_eq!(ui.item(), (STOP.to_string(), false), "the item");
@@ -380,9 +374,17 @@ async fn ac21_stop_does_not_stop_a_chip_that_is_off(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn ac21_a_chip_that_is_off_does_not_count_for_the_percent(cx: &mut TestAppContext) {
     let mut ui = growing(Mode::InPlace, cx).await;
-    ui.wait_for_count_above(0, LINES * 2 / 5).await;
-    ui.add(&Chip::include("INFO"));
-    ui.click_chip(1);
+    // As in `ac5_the_least_part_of_two_chips`: only Enter comes while chip 0
+    // scans, and then a click, both without `Ui::settle`.
+    ui.focus_field();
+    ui.type_text("INFO");
+    ui.wait_in_frames(|window, _| {
+        let count = count_in(window, 0);
+        assert!(is_scanning(&count), "chip 0 has to scan: {count:?}");
+        count_of(&count) > LINES * 2 / 5
+    });
+    ui.press("enter");
+    ui.click_chip_now(1);
     assert!(!ui.chip(1).on, "chip 1 is still on");
     let (count, value, right) = ui.at_once(0);
     assert!(is_scanning(&count), "chip 0 has to scan: {count:?}");

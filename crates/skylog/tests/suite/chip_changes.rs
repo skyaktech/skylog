@@ -11,7 +11,9 @@ use tempfile::TempDir;
 use crate::chip_ui::{rest, table};
 use crate::files::{temp_dir, write_file};
 use crate::filter_ui::{Chip, Ui, Way, count_of, cut, file, grouped, is_final, keep_drop};
-use crate::scan_ui::{ALL, LINES, Mode, Scans as _, growing_log, is_scanning, is_stopped, open};
+use crate::scan_ui::{
+    ALL, LINES, Mode, Scans as _, growing_log, is_scanning, is_stopped, open, stop_above,
+};
 
 /// The table of AC-10 of spec M3-2 with `chips`, which have looked at all
 /// lines, and then the file cut to 0 bytes.
@@ -204,15 +206,12 @@ async fn ac14_an_incomplete_chip_is_still_incomplete_with_another_role(cx: &mut 
 
 /// Adds `chip`, which every line matches, to the growing log, and stops it
 /// once it has looked at half the lines. Returns its number and its bar.
-async fn stop_half_way(ui: &mut Ui, chip: &Chip) -> (u64, f64) {
+fn stop_half_way(ui: &mut Ui, chip: &Chip) -> (u64, f64) {
     let n = ui.chip_count();
-    ui.add(chip);
-    ui.wait_for_count_above(n, LINES / 2).await;
-    ui.stop_key();
-    let count = ui.count_text(n);
-    assert!(is_stopped(&count), "chip {n} is not stopped: {count:?}");
+    ui.add_now(chip);
+    let count = stop_above(ui, n, LINES / 2);
     let bar = ui.bar(n).expect("the stopped chip has no bar");
-    (count_of(&count), bar)
+    (count, bar)
 }
 
 /// Submits a change of chip `n` in `way`, with its text and toggles as they
@@ -226,7 +225,7 @@ async fn assert_scans_on(
     other: Option<(usize, String, Option<f64>)>,
 ) {
     ui.double_click_chip(n);
-    ui.submit(way);
+    ui.submit_now(way);
     let mut frame = 0;
     loop {
         let (count, bar, _) = ui.at_once(n);
@@ -274,7 +273,7 @@ async fn assert_only_chip_scans_on(
     cx: &mut TestAppContext,
 ) {
     let mut ui = growing_log(mode, cx).await;
-    let stop = stop_half_way(&mut ui, &chip).await;
+    let stop = stop_half_way(&mut ui, &chip);
     if off {
         ui.click_chip(0);
         assert!(!ui.chip(0).on, "the chip is still on");
@@ -323,7 +322,7 @@ async fn assert_other_stays_stopped(way: Way, cx: &mut TestAppContext) {
     let other = (0, ui.count_text(0), ui.bar(0));
     assert!(is_stopped(&other.1), "chip 0 shows {:?}", other.1);
     assert!(other.2.is_some(), "the stopped chip 0 has no bar");
-    let stop = stop_half_way(&mut ui, &Chip::include(ALL)).await;
+    let stop = stop_half_way(&mut ui, &Chip::include(ALL));
     assert_scans_on(&mut ui, 1, way, stop, Some(other)).await;
 }
 

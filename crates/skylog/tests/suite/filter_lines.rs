@@ -20,9 +20,10 @@ use skylog_core::{
 
 use crate::files::{GUARD, file_id, huge_file, is_open, numbered, temp_dir, write_file};
 use crate::filter_ui::{
-    Chip, NO_MATCH, TABLE, Ui, count_of, cut, file, generated, grouped, is_final, keep_drop,
+    Chip, NO_MATCH, TABLE, Ui, Way, count_of, cut, file, generated, grouped, is_final, keep_drop,
     keep_drop_line, lines_file, status_text,
 };
+use crate::scan_ui::count_in;
 
 /// Lines of the file of 20 MB at most.
 const BIG_LINES: u64 = 1_500_000;
@@ -695,6 +696,16 @@ async fn ac33_lines_come_in_order_and_only_after_the_last(cx: &mut TestAppContex
     ui.close();
 }
 
+/// Waits until the number of chip 0, which scans, gets no other comma soon.
+/// With one it is so much wider that the × of the chip, and every chip after
+/// it, may move away from under a click.
+fn wait_until_the_bar_is_steady(ui: &mut Ui) {
+    ui.wait_in_scan(|window, _| {
+        let found = count_of(&count_in(window, 0));
+        (1_000..500_000).contains(&found) || found >= 1_000_000
+    });
+}
+
 #[gpui_kit::test]
 async fn ac34_the_window_works_during_an_endless_scan(cx: &mut TestAppContext) {
     let mut ui = endless(100, cx).await;
@@ -702,7 +713,8 @@ async fn ac34_the_window_works_during_an_endless_scan(cx: &mut TestAppContext) {
     ui.press("pagedown");
     assert!(ui.position().0 > 0, "Page Down did not scroll");
 
-    ui.add(&Chip::include("ERROR"));
+    // Nothing here calls `Ui::settle`: during this scan it may never end.
+    ui.add_now(&Chip::include("ERROR"));
     assert_eq!(
         ui.labels(),
         [
@@ -711,22 +723,25 @@ async fn ac34_the_window_works_during_an_endless_scan(cx: &mut TestAppContext) {
         ],
         "adding"
     );
-    ui.click_chip(1);
+    ui.click_chip_now(1);
     assert!(!ui.chip(1).on, "switching");
-    ui.double_click_chip(1);
-    ui.enter("WARN", false, false, crate::filter_ui::Way::Enter);
-    assert_eq!(ui.chip(1).label, "Include WARN", "changing");
-    ui.remove_chip(1);
+    ui.double_click_chip_now(1);
+    // No line matches, so its own number stays as wide as it is.
+    ui.enter_now("no such text", false, false, Way::Enter);
+    assert_eq!(ui.chip(1).label, "Include no such text", "changing");
+    wait_until_the_bar_is_steady(&mut ui);
+    ui.remove_chip_now(1);
     assert_eq!(ui.chip_count(), 1, "removing");
 
-    ui.click_chip(0);
+    ui.click_chip_now(0);
     ui.wait_for_line_count(u64::MAX).await;
-    ui.click_chip(0);
+    ui.click_chip_now(0);
     let view = ui.view();
-    ui.wait(move |_, cx| view.read(cx).viewport().line_count < u64::MAX)
-        .await;
-    ui.remove_chip(0);
+    ui.wait_in_scan(|_, cx| view.read(cx).viewport().line_count < u64::MAX);
+    wait_until_the_bar_is_steady(&mut ui);
+    ui.remove_chip_now(0);
     ui.wait_for_line_count(u64::MAX).await;
+    ui.close();
 }
 
 #[gpui_kit::test]

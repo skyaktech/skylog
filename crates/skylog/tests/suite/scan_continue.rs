@@ -9,7 +9,7 @@ use crate::files::{huge_file, temp_dir};
 use crate::filter_ui::{Chip, TABLE, Ui, Way, count_of, file, grouped, lines_file};
 use crate::scan_ui::{
     ALL, CONTINUE, LINES, Mode, STOP, Scans as _, endless, growing, is_scanning, is_stopped,
-    size_of, stop_growing,
+    size_of, stop_above, stop_growing,
 };
 use crate::split_ui::{Pane, Split as _};
 
@@ -26,7 +26,7 @@ fn filtered_pane(ui: &mut Ui) -> Pane {
 
 async fn check_continue(mode: Mode, cx: &mut TestAppContext) {
     let mut ui = growing(mode, cx).await;
-    let count = stop_growing(&mut ui).await;
+    let count = stop_growing(&mut ui);
     let before = ui.seen(0);
     let value = before.bar.expect("the stopped chip has no bar");
     assert!(!before.numbers.is_empty(), "no rows drawn at the stop");
@@ -128,14 +128,10 @@ async fn ac14_a_stopped_chip_that_is_off_scans_when_on_after_continuing(cx: &mut
 
 async fn check_stop_and_continue(mode: Mode, cx: &mut TestAppContext) {
     let mut ui = growing(mode, cx).await;
-    let mut last = stop_growing(&mut ui).await;
+    let mut last = stop_growing(&mut ui);
     ui.run_item();
     for round in 1..3 {
-        ui.wait_for_count_above(0, last + LINES / 20).await;
-        ui.stop_key();
-        let count = ui.count_text(0);
-        assert!(is_stopped(&count), "round {round}: not stopped, {count:?}");
-        last = count_of(&count);
+        last = stop_above(&mut ui, 0, last + LINES / 20);
         assert_eq!(ui.item(), (CONTINUE.to_string(), false), "round {round}");
         ui.run_item();
         assert!(
@@ -183,7 +179,7 @@ async fn ac24_ac15_split(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn ac16_a_stopped_chip_stays_stopped(cx: &mut TestAppContext) {
     let mut ui = growing(Mode::InPlace, cx).await;
-    stop_growing(&mut ui).await;
+    stop_growing(&mut ui);
     let kept = (ui.count_text(0), ui.bar(0));
     assert!(kept.1.is_some(), "the stopped chip has no bar");
 
@@ -256,9 +252,9 @@ async fn ac17_a_chip_added_while_others_are_stopped_scans(cx: &mut TestAppContex
 #[gpui_kit::test]
 async fn ac17_continue_filtering_again_once_the_new_chip_ended(cx: &mut TestAppContext) {
     let mut ui = growing(Mode::InPlace, cx).await;
-    stop_growing(&mut ui).await;
+    stop_growing(&mut ui);
     let stopped = ui.count_text(0);
-    ui.add(&Chip::include("INFO"));
+    ui.add_now(&Chip::include("INFO"));
     assert!(is_scanning(&ui.count_text(1)), "the new chip does not scan");
     assert_eq!(
         ui.item(),
@@ -281,7 +277,7 @@ async fn ac17_continue_filtering_again_once_the_new_chip_ended(cx: &mut TestAppC
 #[gpui_kit::test]
 async fn ac18_a_stopped_chip_changed_to_another_text(cx: &mut TestAppContext) {
     let mut ui = growing(Mode::InPlace, cx).await;
-    stop_growing(&mut ui).await;
+    stop_growing(&mut ui);
     ui.double_click_chip(0);
     ui.enter("erver", false, false, Way::Enter);
     assert_eq!(ui.chip(0).label, Chip::include("erver").label(), "changed");
@@ -294,7 +290,7 @@ async fn ac18_a_stopped_chip_changed_to_another_text(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn ac18_a_stopped_chip_changed_to_the_same_text_as_exclude(cx: &mut TestAppContext) {
     let mut ui = growing(Mode::InPlace, cx).await;
-    stop_growing(&mut ui).await;
+    stop_growing(&mut ui);
     ui.double_click_chip(0);
     ui.enter(ALL, false, false, Way::ShiftEnter);
     assert_eq!(ui.chip(0).label, Chip::exclude(ALL).label(), "changed");

@@ -179,7 +179,7 @@ async fn ac8_two_chips_that_scan_are_both_stopped(cx: &mut TestAppContext) {
 async fn ac24_ac8_split(cx: &mut TestAppContext) {
     let mut ui = growing(Mode::Split, cx).await;
     assert!(!ui.is_in_place(), "the window is not split");
-    stop_growing(&mut ui).await;
+    stop_growing(&mut ui);
     let seen = ui.seen(0);
     assert!(seen.bar.is_some(), "the stopped chip has no bar");
     ui.assert_stays(0, &seen, "split").await;
@@ -215,7 +215,7 @@ async fn ac24_ac8_a_file_that_is_still_indexed(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn ac9_no_line_is_added_after_the_stop(cx: &mut TestAppContext) {
     let mut ui = growing(Mode::InPlace, cx).await;
-    let count = stop_growing(&mut ui).await;
+    let count = stop_growing(&mut ui);
     let seen = ui.seen(0);
     assert_eq!(
         seen.lines, count,
@@ -382,7 +382,7 @@ async fn ac12_nothing_while_go_to_line_is_open(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn ac13_everything_else_works_with_a_stopped_chip(cx: &mut TestAppContext) {
     let mut ui = growing(Mode::Split, cx).await;
-    let count = stop_growing(&mut ui).await;
+    let count = stop_growing(&mut ui);
     let stopped = ui.count_text(0);
 
     // Page Down and End in the lower pane.

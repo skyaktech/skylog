@@ -1,12 +1,14 @@
-//! What the tests of spec 23-2 in the modules `chip_*.rs` share: clicks of a
-//! series on a chip, and what the panes show once everything is at rest.
+//! What the tests of the specs 23-2, 23-3 and 36 in the modules `chip_*.rs`
+//! share: clicks of a series on a chip, and what the panes show once
+//! everything is at rest.
 //!
 //! The window is the `Ui` of `filter_ui.rs`, in place or split.
 
 use std::ops::Range;
 
 use gpui_kit::{
-    InputEvent as _, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext,
+    InputEvent as _, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point,
+    TestAppContext,
     test::{TestEventExt as _, TestWindowExt as _},
 };
 use skylog::{
@@ -18,7 +20,7 @@ use tempfile::TempDir;
 
 use crate::files::{temp_dir, write_file};
 use crate::filter_ui::{Shown, TABLE, Ui, file, keep_drop, lines_file};
-use crate::scan_ui::{Mode, open};
+use crate::scan_ui::{Mode, Scans as _, open};
 use crate::split_ui::{Pane, Split as _};
 
 /// Frames in a row without a change that count as rest.
@@ -184,6 +186,41 @@ pub async fn series(ui: &mut Ui, n: usize, clicks: usize, frames: usize) {
         }
     }
     ui.settle();
+}
+
+/// A click at `at` with this `click_count`, with a frame after each event.
+pub fn click(ui: &mut Ui, at: Point<Pixels>, click_count: usize) {
+    ui.act(|window, cx| window.pointer_move(at, None, cx));
+    ui.act(|window, cx| {
+        let down = MouseDownEvent {
+            button: MouseButton::Left,
+            position: at,
+            modifiers: Modifiers::default(),
+            click_count,
+            first_mouse: false,
+        };
+        window.dispatch_event(down.to_platform_input(), cx);
+    });
+    ui.act(|window, cx| {
+        let up = MouseUpEvent {
+            button: MouseButton::Left,
+            position: at,
+            modifiers: Modifiers::default(),
+            click_count,
+        };
+        window.dispatch_event(up.to_platform_input(), cx);
+    });
+}
+
+/// How high chip `n` is. The border of a chip being changed is wider.
+pub fn height(ui: &mut Ui, n: usize) -> f32 {
+    f32::from(ui.chip_bounds(n).size.height)
+}
+
+/// Whether chip `n` has the border of a chip being changed, if one that is
+/// not is `plain` px high.
+pub fn is_changing(ui: &mut Ui, n: usize, plain: f32) -> bool {
+    height(ui, n) > plain + 1.0
 }
 
 /// Switches chip `n` on or off with a click, if it is not.
