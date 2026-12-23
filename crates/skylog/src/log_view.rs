@@ -113,6 +113,8 @@ pub struct LogView {
     style: LogStyle,
     /// What to color in every line. Later ones lie over earlier ones.
     highlights: Vec<Highlight>,
+    /// The hits to color in every line, over the highlights.
+    hits: Option<Hits>,
     strips: Option<Strips>,
     /// The color of the strips, kept while there are none.
     strip_color: Hsla,
@@ -148,6 +150,8 @@ pub struct Selecting {
     anchor: Range<TextPosition>,
     head: Range<TextPosition>,
     unit: Unit,
+    /// For the hit a search went to: `Hits::version` then.
+    hit: Option<u64>,
 }
 
 impl Selecting {
@@ -156,6 +160,7 @@ impl Selecting {
             anchor: range.clone(),
             head: range,
             unit,
+            hit: None,
         }
     }
 
@@ -181,7 +186,19 @@ impl Selecting {
             anchor: moved(&self.anchor),
             head: moved(&self.head),
             unit: self.unit,
+            hit: self.hit,
         }
+    }
+
+    /// Whether it is of whole lines, not of characters or words.
+    pub fn is_of_lines(&self) -> bool {
+        self.unit == Unit::Lines
+    }
+
+    /// Whether it is the hit a search went to, as [`LogView::go_to_hit`]
+    /// selected it.
+    pub fn is_hit(&self) -> bool {
+        self.hit.is_some()
     }
 }
 
@@ -252,6 +269,18 @@ pub struct Highlight {
     pub color: Hsla,
 }
 
+/// A pattern that is searched. Its matches get a color in every line, over
+/// those of every [`Highlight`].
+#[derive(Clone, Debug)]
+pub struct Hits {
+    pub pattern: Pattern,
+    /// Tells the pattern apart from the ones before.
+    pub version: u64,
+    pub color: Hsla,
+    /// For the hit that is selected, see [`LogView::go_to_hit`].
+    pub current_color: Hsla,
+}
+
 /// The lines that get a strip, by their index in the source.
 #[derive(Clone)]
 pub struct Strips {
@@ -286,6 +315,9 @@ pub struct Frame {
     /// `None` when every visible line fits and the log is at column 0.
     pub bottom_thumb: Option<Bounds<Pixels>>,
     pub strip_color: Hsla,
+    /// Whether the selection is a hit with a color of its own, which is
+    /// drawn over the color of the selection.
+    pub selection_is_hit: bool,
 }
 
 pub struct Row {
@@ -324,6 +356,7 @@ impl LogView {
             source,
             style,
             highlights: Vec::new(),
+            hits: None,
             strips: None,
             strip_color: Hsla::transparent_black(),
             position: ScrollPosition::TOP,
@@ -438,6 +471,12 @@ impl LogView {
         cx.notify();
     }
 
+    /// The hits to color in every line, or none.
+    pub fn set_hits(&mut self, hits: Option<Hits>, cx: &mut Context<Self>) {
+        self.hits = hits;
+        cx.notify();
+    }
+
     /// The lines that get a strip at the left edge, or none. Strips without
     /// lines only set their color.
     pub fn set_strips(&mut self, strips: Option<Strips>, cx: &mut Context<Self>) {
@@ -468,6 +507,95 @@ impl LogView {
         }
         self.selecting = None;
         self.center(line, cx);
+    }
+
+    /// Selects `columns` of `line`, counted from 0, as a hit of the pattern
+    /// of [`LogView::set_hits`]. Scrolls as [`LogView::go_to_line`] unless
+    /// the line is completely visible, and sideways unless the columns are.
+    /// Does nothing past the last line.
+    pub fn go_to_hit(&mut self, line: u64, columns: Range<u64>, cx: &mut Context<Self>) {
+        if line >= self.source.line_count() {
+            return;
+        }
+        let at = |column| TextPosition { line, column };
+        self.selecting = Some(Selecting {
+            hit: Some(self.hits.as_ref().map_or(0, |hits| hits.version)),
+            ..Selecting::new(at(columns.start)..at(columns.end), Unit::Characters)
+        });
+        if self.shows_whole_line(line) {
+            self.moves += 1;
+        } else {
+            self.center(line, cx);
+        }
+        self.show_columns(columns, cx);
+        cx.notify();
+    }
+
+    fn shows_whole_line(&self, line: u64) -> bool {
+        let Viewport {
+            line_height,
+            height,
+            ..
+        } = self.viewport;
+        self.is_visible(line) && {
+            let top = (line - self.position.line) as f32 * line_height - self.position.offset;
+            top >= 0. && top + line_height <= height
+        }
+    }
+
+    /// Whether `line` is at least partly visible.
+    fn is_visible(&self, line: u64) -> bool {
+        self.viewport.visible_lines(self.position).contains(&line)
+    }
+
+    /// Scrolls sideways to where all of `columns` are visible, or the first
+    /// of them if they are wider than the text: to column 0 if that will do.
+    /// Not limited by the longest visible line, which is that of the last
+    /// frame.
+    fn show_columns(&mut self, columns: Range<u64>, cx: &mut Context<Self>) {
+        let Sideways {
+            column_width,
+            width,
+            ..
+        } = self.sideways;
+        let start = columns.start as f64 * column_width;
+        let end = columns.end as f64 * column_width;
+        let left = self.pixels(self.column);
+        if left <= start && end <= left + width {
+            return;
+        }
+        // Some of the columns after them are visible, too.
+        let room = (width - (end - start)).max(0.);
+        let after = (ARROW_COLUMNS as f64 * column_width).min(room / 2.);
+        let left = if end <= width {
+            0.
+        } else {
+            (end + after - width).min(start)
+        };
+        self.set_column(self.column_at(left), cx);
+    }
+
+    /// Where a search from here starts: before the first place for one back,
+    /// and after the second for one forward. That is the selection if its
+    /// first line is at least partly visible, or else where the last click
+    /// selected nothing, or else the start of the top line. For whole lines,
+    /// both are the start of the first one.
+    pub fn search_place(&self) -> Range<TextPosition> {
+        let selecting = self.selecting.as_ref();
+        let range = selecting.map(|selecting| (selecting.range(), selecting.is_of_lines()));
+        match range {
+            Some((range, whole)) if self.is_visible(range.start.line) => {
+                let end = if whole { range.start } else { range.end };
+                range.start..end
+            }
+            _ => {
+                let top = TextPosition {
+                    line: self.position.line,
+                    column: 0,
+                };
+                top..top
+            }
+        }
     }
 
     fn center(&mut self, line: u64, cx: &mut Context<Self>) {
@@ -795,6 +923,7 @@ impl LogView {
             let head = self.unit_at(unit, at);
             if let (Some(selecting), Some(head)) = (&mut self.selecting, head) {
                 selecting.head = head;
+                selecting.hit = None;
             }
         } else {
             let unit = match event.click_count {
@@ -838,6 +967,7 @@ impl LogView {
                 selecting.anchor = TextPosition::whole_line(selecting.anchor.start.line);
                 selecting.head = line;
                 selecting.unit = Unit::Lines;
+                selecting.hit = None;
             }
             _ => self.selecting = Some(Selecting::new(line, Unit::Lines)),
         }
@@ -874,6 +1004,7 @@ impl LogView {
             && selecting.head != head
         {
             selecting.head = head;
+            selecting.hit = None;
             self.moves += 1;
             cx.notify();
         }
@@ -952,6 +1083,7 @@ impl LogView {
             anchor: TextPosition::whole_line(0),
             head: TextPosition::whole_line(last),
             unit: Unit::Lines,
+            hit: None,
         });
         self.moves += 1;
         cx.notify();
@@ -1060,6 +1192,13 @@ impl LogView {
         };
 
         let selection = self.selection();
+        let hits = self.hits.as_ref();
+        // The hit that is selected, and whether the pattern is still that of
+        // its search.
+        let current = hits.zip(self.selecting.as_ref()).and_then(|(hits, found)| {
+            let columns = found.anchor.start.column..found.anchor.end.column;
+            Some((found.line()?, columns, found.hit? == hits.version))
+        });
         let line_height = style.line_height;
         let mut top = pane.top() - px(self.position.offset);
         let mut longest = 0;
@@ -1086,6 +1225,10 @@ impl LogView {
                 let highlights = highlighted(
                     self.source.as_ref(),
                     &self.highlights,
+                    hits.map(|hits| {
+                        let current = current.as_ref().filter(|(hit, ..)| *hit == line);
+                        (hits, current.map(|(_, found, is_match)| (found, *is_match)))
+                    }),
                     line,
                     &columns,
                     |columns: &Range<u64>| {
@@ -1164,6 +1307,7 @@ impl LogView {
             bottom_track,
             bottom_thumb,
             strip_color: self.strip_color,
+            selection_is_hit: current.is_some(),
         });
         self.frame = Some(frame.clone());
         frame
@@ -1354,20 +1498,44 @@ fn pieces(
     }
 }
 
-/// What `highlights` color in `columns` of `line`, without overlaps: a
-/// later highlight lies over an earlier one. `bounds` tells where columns
-/// are drawn.
+/// The columns of the current hit, and whether the pattern found it.
+type CurrentHit<'a> = (&'a Range<u64>, bool);
+
+/// What `highlights` and `hits` color in `columns` of `line`, without
+/// overlaps: a later highlight lies over an earlier one, and hits over all of
+/// them. With `hits` comes the current hit if it is in this line. If it is of
+/// another pattern, only what matches now has its color. `bounds` tells where
+/// columns are drawn.
 fn highlighted(
     source: &dyn LineSource,
     highlights: &[Highlight],
+    hits: Option<(&Hits, Option<CurrentHit>)>,
     line: u64,
     columns: &Range<u64>,
     bounds: impl Fn(&Range<u64>) -> Bounds<Pixels>,
 ) -> Vec<Highlighted> {
-    if highlights.is_empty() || columns.is_empty() {
+    if (highlights.is_empty() && hits.is_none()) || columns.is_empty() {
         return Vec::new();
     }
-    let patterns: Vec<&Pattern> = highlights.iter().map(|each| &each.pattern).collect();
+    let (hits, current) = hits.map_or((None, None), |(hits, current)| (Some(hits), current));
+    let patterns: Vec<&Pattern> = highlights
+        .iter()
+        .map(|each| &each.pattern)
+        .chain(hits.map(|hits| &hits.pattern))
+        .collect();
+    // What the colors are counted by: the highlights, the hits, and the
+    // current hit.
+    let (hit, current_hit) = (highlights.len(), highlights.len() + 1);
+    let color_of = |n: usize| match hits {
+        Some(hits) if n == hit => hits.color,
+        Some(hits) if n == current_hit => hits.current_color,
+        _ => highlights[n].color,
+    };
+    let within = |range: &Range<u64>| {
+        let start = range.start.clamp(columns.start, columns.end) - columns.start;
+        let end = range.end.clamp(columns.start, columns.end) - columns.start;
+        start as usize..end.max(start) as usize
+    };
     let Some(matched) = source.matched_each(line, &patterns, columns.clone()) else {
         // The line can no longer be read.
         return Vec::new();
@@ -1379,10 +1547,20 @@ fn highlighted(
             if colors.is_empty() {
                 colors = vec![None; (columns.end - columns.start) as usize];
             }
-            let start = range.start.max(columns.start) - columns.start;
-            let end = range.end.min(columns.end).max(columns.start) - columns.start;
-            for color in &mut colors[start as usize..end.max(start) as usize] {
+            for color in &mut colors[within(&range)] {
                 *color = Some(n);
+            }
+        }
+    }
+    if let Some((range, is_match)) = current {
+        if colors.is_empty() && is_match {
+            colors = vec![None; (columns.end - columns.start) as usize];
+        }
+        if !colors.is_empty() {
+            for color in &mut colors[within(range)] {
+                if is_match || *color == Some(hit) {
+                    *color = Some(current_hit);
+                }
             }
         }
     }
@@ -1392,7 +1570,7 @@ fn highlighted(
         found.push(Highlighted {
             bounds: bounds(&columns),
             columns,
-            color: highlights[n].color,
+            color: color_of(n),
         });
     };
     for (column, color) in (columns.start..).zip(colors) {
@@ -1635,11 +1813,19 @@ impl Element for LogElement {
             });
             let mask = Some(ContentMask { bounds: frame.text });
             window.with_content_mask(mask, |window| {
+                let paint_selection = |window: &mut Window| {
+                    for selected in frame.rows.iter().filter_map(|row| row.selected) {
+                        window.paint_quad(fill(selected, style.selection));
+                    }
+                };
+                if frame.selection_is_hit {
+                    paint_selection(window);
+                }
                 for highlighted in frame.rows.iter().flat_map(|row| &row.highlights) {
                     window.paint_quad(fill(highlighted.bounds, highlighted.color));
                 }
-                for selected in frame.rows.iter().filter_map(|row| row.selected) {
-                    window.paint_quad(fill(selected, style.selection));
+                if !frame.selection_is_hit {
+                    paint_selection(window);
                 }
                 for row in &frame.rows {
                     for piece in &row.text {

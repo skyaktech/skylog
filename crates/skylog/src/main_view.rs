@@ -2,15 +2,18 @@
 //! one, and the status bar. Opens files in the background and explains why
 //! one cannot be opened. Scans the log for the chips of the bar, and shows
 //! the lines that pass them: split, in a pane below the whole log, or in
-//! place of it.
+//! place of it. Searches the log for the text of the find bar, and goes to
+//! what was found.
 
 use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
     io, mem,
+    ops::Range,
     path::PathBuf,
     rc::Rc,
     sync::Arc,
+    time::{Duration, Instant},
 };
 
 use gpui_kit::{
@@ -26,7 +29,7 @@ use gpui_kit::{
         status_bar::StatusBar,
         v_flex,
     },
-    div, font,
+    div, font, hsla,
     prelude::*,
     px,
 };
@@ -34,18 +37,20 @@ use skylog_core::{
     file::{FileLog, Indexing, OpenError, Progress},
     filter::{Filtered, Matches, Pattern, Role, Scan, ScanError, combine, combine_after},
     scroll::{ColumnPosition, ScrollPosition, Viewport},
-    selection::CopyError,
+    search::{Direction, Hit, Search},
+    selection::{self, CopyError, TextPosition},
     source::{LineSource, SyntheticLog},
 };
 
 use crate::{
     app::{
-        self, AddFilter, FilterInPlace, FocusLogPane, FocusMatchesPane, GoToLine, Open, ScanItem,
-        StopFiltering,
+        self, AddFilter, FilterInPlace, Find, FindNext, FindPrevious, FocusLogPane,
+        FocusMatchesPane, GoToLine, Open, ScanItem, StopFiltering,
     },
     filter_bar::{BarEvent, Chip, ChipStatus, FilterBar, Switched},
+    find_bar::{FindBar, FindEvent},
     go_to_line::{self, Form},
-    log_view::{Highlight, LogStyle, LogView, Place, Pressed, Selecting, Strips},
+    log_view::{Highlight, Hits, LogStyle, LogView, Place, Pressed, Selecting, Strips},
     status,
 };
 
@@ -71,6 +76,17 @@ const MATCH_OPACITY: f32 = 0.35;
 /// How far above the line between the panes the border is caught. The upper
 /// pane ends above that, so that its scrollbar is not covered.
 const BORDER_REACH: Pixels = px(4.);
+
+/// The most bytes of selected text that Cmd-F puts in the find field.
+const FIND_LIMIT: usize = 1_000;
+/// How long a search runs before the find bar tells how far it is.
+const SEARCH_SHOWN_AFTER: Duration = Duration::from_millis(200);
+/// Notices of the find bar.
+const FROM_START: &str = "Continued from the start";
+const FROM_END: &str = "Continued from the end";
+const NOT_FOUND: &str = "Not found";
+const NOT_FOUND_SO_FAR: &str = "Not found so far";
+const UNREADABLE: &str = "Some lines can no longer be read";
 
 pub struct MainView {
     style: LogStyle,
@@ -106,9 +122,15 @@ pub struct MainView {
     /// What the menus show: `Filter in Place` checked, and the item that
     /// stops and continues scans.
     menus: (bool, ScanItem),
+    find_bar: Entity<FindBar>,
+    /// Whether the find bar is shown.
+    finding: bool,
+    searching: Option<Searching>,
+    /// Where a changed text is searched from.
+    origin: Option<Origin>,
     /// Follows the light or dark appearance of the window, and the theme,
-    /// and the bar.
-    _subscriptions: [Subscription; 3],
+    /// and the two bars.
+    _subscriptions: [Subscription; 4],
 }
 
 /// One of the two panes.
@@ -118,6 +140,45 @@ enum Pane {
     Log,
     /// The lower pane, with the lines that pass.
     Matches,
+}
+
+/// A search that runs.
+struct Searching {
+    /// Dropping it stops the work.
+    search: Search,
+    pane: Pane,
+    /// The place it started from, in the whole log.
+    place: Range<TextPosition>,
+    direction: Direction,
+    /// If it is among shown lines: the chips that were on, and those of the
+    /// lines shown.
+    chips: Option<(Key, Key)>,
+    /// The lines of the log when it started.
+    lines: u64,
+    /// Whether it does not cover all lines there will be, as the log or a
+    /// chip had not come to its end.
+    partial: bool,
+    started: Instant,
+    /// Whether the panes have the size they have with the find bar.
+    laid_out: bool,
+}
+
+/// Where the search for a changed text starts, until the user goes
+/// elsewhere.
+struct Origin {
+    pane: Pane,
+    /// In the whole log.
+    at: TextPosition,
+    /// `Origin::seen` of the pane when a search last looked at it or moved
+    /// it.
+    seen: (u64, ColumnPosition),
+}
+
+impl Origin {
+    /// Changes when the user scrolls or selects in the pane.
+    fn seen(view: &LogView) -> (u64, ColumnPosition) {
+        (view.moves(), view.column_position())
+    }
 }
 
 /// The chips that are on: the version and the role of each, sorted by
@@ -156,6 +217,8 @@ struct Log {
     /// What the chips that are on color in the panes, and the version and
     /// color of each.
     highlights: (Vec<(u64, Hsla)>, Vec<Highlight>),
+    /// What the find bar colors in the panes.
+    hits: Option<Hits>,
 }
 
 /// The pane below the whole log, with the lines that pass. Kept while it is
@@ -209,6 +272,20 @@ impl Base {
         match self {
             Self::Generated(log) => Scan::lines_after(Arc::new(*log), pattern, earlier),
             Self::File(log) => Scan::file_after(log, pattern, earlier),
+        }
+    }
+
+    /// Searches the lines there are now, or those `among` them.
+    fn search(
+        &self,
+        pattern: &Pattern,
+        from: TextPosition,
+        direction: Direction,
+        among: Option<&Matches>,
+    ) -> Search {
+        match self {
+            Self::Generated(log) => Search::lines(Arc::new(*log), pattern, from, direction, among),
+            Self::File(log) => Search::file(log, pattern, from, direction, among),
         }
     }
 
@@ -301,6 +378,7 @@ impl MainView {
         focus_handle.focus(window, cx);
         window.set_window_title(TITLE);
         let bar = cx.new(|cx| FilterBar::new(window, cx));
+        let find_bar = cx.new(|cx| FindBar::new(window, cx));
         let subscriptions = [
             window.observe_window_appearance(|window, cx| {
                 Theme::sync_system_appearance(Some(window), cx);
@@ -310,6 +388,15 @@ impl MainView {
                 BarEvent::Changed => cx.notify(),
                 BarEvent::Done => this.focus_last_pane(window, cx),
             }),
+            cx.subscribe_in(
+                &find_bar,
+                window,
+                |this, _, event, window, cx| match event {
+                    FindEvent::Changed => this.search_changed(window, cx),
+                    FindEvent::Go(direction) => this.search_on(*direction, window, cx),
+                    FindEvent::Close => this.close_find(window, cx),
+                },
+            ),
         ];
         Self {
             style: log_style(cx),
@@ -328,6 +415,10 @@ impl MainView {
             keys_due: false,
             before: None,
             menus: (false, ScanItem::Grey),
+            find_bar,
+            finding: false,
+            searching: None,
+            origin: None,
             _subscriptions: subscriptions,
         }
     }
@@ -358,6 +449,9 @@ impl MainView {
         self.in_place = !self.in_place;
         self.sync_menus(cx);
         self.before = None;
+        if self.searching.is_some() {
+            self.stop_search(cx);
+        }
         let Some(log) = &mut self.log else { return };
         // Without chips both modes show the same.
         if !log.key.is_empty() {
@@ -399,9 +493,11 @@ impl MainView {
         if log.lower.is_none() {
             let style = self.style.clone();
             let highlights = log.highlights.1.clone();
+            let hits = log.hits.clone();
             let view = cx.new(|cx| {
                 let mut view = LogView::new(Rc::new(SyntheticLog::new(0)), style, cx);
                 view.set_highlights(highlights, cx);
+                view.set_hits(hits, cx);
                 view
             });
             let copy_failed = subscribe_copy_failed(&view, window, cx);
@@ -492,12 +588,16 @@ impl MainView {
     /// Gives the keys to the pane that had them last, or to the upper pane
     /// if that one is gone.
     fn focus_last_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(log) = &self.log else { return };
-        let view = match (self.last_pane, log.shown_lower()) {
-            (Pane::Matches, Some(lower)) => &lower.view,
-            _ => &log.view,
-        };
-        view.focus_handle(cx).focus(window, cx);
+        self.focus_pane(self.search_pane(), window, cx);
+    }
+
+    /// The pane that had the keys last, or the upper pane if that one is
+    /// gone. It is the one that is searched.
+    fn search_pane(&self) -> Pane {
+        match self.log.as_ref().and_then(Log::shown_lower) {
+            Some(_) => self.last_pane,
+            None => Pane::Log,
+        }
     }
 
     /// Gives the keys to a log that was just shown, once no dialog has them.
@@ -534,12 +634,7 @@ impl MainView {
 
     /// Gives the keys to `pane`, if it is on screen.
     fn focus_pane(&mut self, pane: Pane, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(log) = &self.log else { return };
-        let view = match pane {
-            Pane::Log => Some(&log.view),
-            Pane::Matches => log.shown_lower().map(|lower| &lower.view),
-        };
-        if let Some(view) = view {
+        if let Some(view) = self.log.as_ref().and_then(|log| log.pane(pane)) {
             view.focus_handle(cx).focus(window, cx);
         }
     }
@@ -566,6 +661,277 @@ impl MainView {
         self.bar.update(cx, |bar, cx| bar.focus_field(window, cx));
     }
 
+    /// The color of the hits in the log, as it is in `Highlighted::color`.
+    pub fn find_color(&self, cx: &App) -> Hsla {
+        if cx.theme().is_dark() {
+            hsla(80. / 360., 1., 0.22, 1.)
+        } else {
+            hsla(75. / 360., 1., 0.5, 1.)
+        }
+    }
+
+    /// The color of the current hit.
+    pub fn current_hit_color(&self, cx: &App) -> Hsla {
+        if cx.theme().is_dark() {
+            hsla(18. / 360., 1., 0.4, 1.)
+        } else {
+            hsla(28. / 360., 1., 0.52, 1.)
+        }
+    }
+
+    /// Shows the find bar and gives the keys to its field, with the selected
+    /// text in it if it can be. Nothing without a log, or while a dialog is
+    /// shown.
+    fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.log.is_none() || window.has_active_dialog(cx) {
+            return;
+        }
+        self.note_focus(window, cx);
+        let selected = self.selected_text(cx);
+        let changed = self.find_bar.update(cx, |bar, cx| {
+            let changed = selected.is_some_and(|text| bar.fill(text, window, cx));
+            bar.focus_field(window, cx);
+            changed
+        });
+        // Nothing is searched: opening the bar moves nothing.
+        if changed {
+            self.stop_search(cx);
+        }
+        self.finding = true;
+        cx.notify();
+    }
+
+    /// The text that Cmd-F puts in the field: characters or words selected
+    /// within one line of the search pane, other than the current hit.
+    fn selected_text(&self, cx: &App) -> Option<String> {
+        let view = self.log.as_ref()?.pane(self.search_pane())?.read(cx);
+        let range = view.selection()?;
+        let selecting = view.selecting()?;
+        // No character takes more columns than bytes, but for a tab.
+        let columns = range.end.column.saturating_sub(range.start.column);
+        if selecting.is_of_lines()
+            || selecting.is_hit()
+            || selecting.line().is_none()
+            || columns > FIND_LIMIT as u64
+        {
+            return None;
+        }
+        let text = selection::text(view.source().as_ref(), range, FIND_LIMIT).ok()?;
+        (!text.is_empty() && !text.contains(char::is_control)).then_some(text)
+    }
+
+    /// Cmd-G and Cmd-Shift-G: to the next hit or the previous one, with the
+    /// bar shown and the keys where they are. Without a text as Cmd-F.
+    fn find_next(&mut self, direction: Direction, window: &mut Window, cx: &mut Context<Self>) {
+        if self.log.is_none() || window.has_active_dialog(cx) {
+            return;
+        }
+        if self.find_bar.read(cx).is_empty() {
+            self.open_find(window, cx);
+            return;
+        }
+        self.search_on(direction, window, cx);
+        self.finding = true;
+        cx.notify();
+    }
+
+    /// Hides the find bar. Its keys go to the search pane.
+    fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop_search(cx);
+        self.origin = None;
+        self.finding = false;
+        if FindBar::has_keys(window) {
+            self.focus_last_pane(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Stops the search that runs, if any. No notice is left.
+    fn stop_search(&mut self, cx: &mut Context<Self>) {
+        self.searching = None;
+        self.find_bar.update(cx, |bar, cx| bar.set_notice("", cx));
+    }
+
+    /// Searches for a changed text, from where the first of these changes
+    /// was made. The notice stays until the search tells its own.
+    fn search_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.notify();
+        self.note_focus(window, cx);
+        let pane = self.search_pane();
+        let Some(view) = self.log.as_ref().and_then(|log| log.pane(pane)) else {
+            return;
+        };
+        let view = view.read(cx);
+        let seen = Origin::seen(view);
+        let at = match &self.origin {
+            Some(origin) if origin.pane == pane && origin.seen == seen => origin.at,
+            _ => in_whole_log(view).start,
+        };
+        self.origin = Some(Origin { pane, at, seen });
+        if self.find_bar.read(cx).pattern().is_some() {
+            self.search(pane, at..at, Direction::Forward, window, cx);
+        } else {
+            self.stop_search(cx);
+        }
+    }
+
+    /// Goes to the next hit or the previous one. While a search runs, only
+    /// the other direction does something, from the place of that search.
+    fn search_on(&mut self, direction: Direction, window: &mut Window, cx: &mut Context<Self>) {
+        if self.find_bar.read(cx).pattern().is_none() {
+            return;
+        }
+        self.note_focus(window, cx);
+        let (pane, place) = match &self.searching {
+            Some(running) if running.direction == direction => return,
+            Some(running) => (running.pane, running.place.clone()),
+            None => {
+                let pane = self.search_pane();
+                let Some(view) = self.log.as_ref().and_then(|log| log.pane(pane)) else {
+                    return;
+                };
+                (pane, in_whole_log(view.read(cx)))
+            }
+        };
+        self.origin = None;
+        self.search(pane, place, direction, window, cx);
+    }
+
+    /// Searches the lines of `pane`, in place of the search that runs.
+    fn search(
+        &mut self,
+        pane: Pane,
+        place: Range<TextPosition>,
+        direction: Direction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(log), Some((pattern, _))) = (&self.log, self.find_bar.read(cx).pattern()) else {
+            return;
+        };
+        let among = log.shown_matches(pane, self.in_place);
+        let from = match direction {
+            Direction::Forward => place.end,
+            Direction::Backward => place.start,
+        };
+        let lines = log.base.line_count();
+        let is_filtered = pane == Pane::Matches || self.in_place;
+        self.searching = Some(Searching {
+            search: log.base.search(pattern, from, direction, among),
+            pane,
+            place,
+            direction,
+            chips: is_filtered.then(|| (log.key.clone(), log.applied.key.clone())),
+            lines,
+            partial: log.indexing.is_some() || among.is_some_and(|set| set.scanned() < lines),
+            started: cx.background_executor().now(),
+            laid_out: self.finding,
+        });
+        self.watch_next_frame(window, cx);
+    }
+
+    /// Stops a search among shown lines once other chips are on.
+    fn stop_outdated_search(&mut self, cx: &mut Context<Self>) {
+        let (Some(log), Some(running)) = (&self.log, &self.searching) else {
+            return;
+        };
+        let outdated = running.chips.as_ref().is_some_and(|(on, shown)| {
+            *on != key_of(self.bar.read(cx).chips()) || *shown != log.applied.key
+        });
+        if outdated {
+            self.stop_search(cx);
+        }
+    }
+
+    /// Looks at the search that runs: takes its outcome, or tells how far it
+    /// is. Gives whether something changed on screen, and `None` if no
+    /// search runs. Only between two frames, so that the panes have their
+    /// size.
+    fn follow_search(&mut self, cx: &mut Context<Self>) -> Option<bool> {
+        self.searching.as_ref()?;
+        self.stop_outdated_search(cx);
+        let Some(running) = &self.searching else {
+            return Some(true);
+        };
+        if !running.laid_out {
+            return Some(false);
+        }
+        let Some(result) = running.search.result() else {
+            let now = cx.background_executor().now();
+            if now.duration_since(running.started) >= SEARCH_SHOWN_AFTER {
+                let notice = status::searching(running.search.searched(), running.lines);
+                self.find_bar
+                    .update(cx, |bar, cx| bar.set_notice(notice, cx));
+            }
+            return Some(false);
+        };
+        let running = self.searching.take()?;
+        let notice = match result {
+            Ok(Some(hit)) => {
+                self.go_to_hit(running.pane, &hit, cx);
+                match running.direction {
+                    _ if !hit.wrapped => "",
+                    Direction::Forward => FROM_START,
+                    Direction::Backward => FROM_END,
+                }
+            }
+            Ok(None) if running.partial => NOT_FOUND_SO_FAR,
+            Ok(None) => NOT_FOUND,
+            Err(ScanError::Unreadable) => UNREADABLE,
+            Err(ScanError::Cancelled) => "",
+        };
+        self.find_bar
+            .update(cx, |bar, cx| bar.set_notice(notice, cx));
+        Some(true)
+    }
+
+    /// Selects `hit` in `pane`, and shows its line in the other pane.
+    fn go_to_hit(&mut self, pane: Pane, hit: &Hit, cx: &mut Context<Self>) {
+        let Some(log) = &self.log else { return };
+        let Some(view) = log.pane(pane).cloned() else {
+            return;
+        };
+        let line = match log.shown_matches(pane, self.in_place) {
+            None => hit.line,
+            Some(matches) if matches.contains(hit.line) => matches.rank(hit.line),
+            Some(_) => return,
+        };
+        // The user may have gone elsewhere while it was searched.
+        let mut origin = self
+            .origin
+            .take()
+            .filter(|origin| origin.pane == pane && origin.seen == Origin::seen(view.read(cx)));
+        view.update(cx, |view, cx| view.go_to_hit(line, hit.columns.clone(), cx));
+        if let Some(origin) = &mut origin {
+            origin.seen = Origin::seen(view.read(cx));
+        }
+        self.origin = origin;
+        self.pressed(pane, line, cx);
+    }
+
+    /// Colors the hits in every pane while the find bar is shown.
+    fn color_hits(&mut self, cx: &mut Context<Self>) {
+        let (color, current_color) = (self.find_color(cx), self.current_hit_color(cx));
+        let bar = self.find_bar.read(cx);
+        let found = bar.pattern().filter(|_| self.finding);
+        let Some(log) = &mut self.log else { return };
+        let key = |hits: &Hits| (hits.version, hits.color, hits.current_color);
+        let wanted = found.map(|(_, version)| (version, color, current_color));
+        if log.hits.as_ref().map(key) == wanted {
+            return;
+        }
+        log.hits = found.map(|(pattern, version)| Hits {
+            pattern: pattern.clone(),
+            version,
+            color,
+            current_color,
+        });
+        for view in log.views() {
+            let hits = log.hits.clone();
+            view.update(cx, |view, cx| view.set_hits(hits, cx));
+        }
+    }
+
     /// Opens the file in the background, and shows it in place of the log on
     /// screen. Replaces a file still being opened.
     pub fn open_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -588,8 +954,7 @@ impl MainView {
     fn restyle(&mut self, cx: &mut Context<Self>) {
         self.style = log_style(cx);
         if let Some(log) = &self.log {
-            let views = log.lower.iter().map(|lower| &lower.view);
-            for view in [&log.view].into_iter().chain(views) {
+            for view in log.views() {
                 let style = self.style.clone();
                 view.update(cx, |view, cx| view.set_style(style, cx));
             }
@@ -766,6 +1131,8 @@ impl MainView {
             window.close_dialog_by_id(id, cx);
         }
         self.last_pane = Pane::Log;
+        self.stop_search(cx);
+        self.origin = None;
         // With the next frame, unless a dialog that tells of an error has
         // them.
         self.keys_due = true;
@@ -802,6 +1169,7 @@ impl MainView {
             combining: None,
             fixed: None,
             highlights: Default::default(),
+            hits: None,
         });
         if let Some(log) = &self.log {
             log.push_strips(cx);
@@ -848,6 +1216,7 @@ impl MainView {
         let bar = self.bar.read(cx);
         let colors: Vec<Option<Hsla>> = (0..chips.len()).map(|n| bar.chip_color(n)).collect();
         log.highlight(&chips, &colors, cx);
+        self.color_hits(cx);
         self.sync_lower(window, cx);
         let Some(log) = &mut self.log else { return };
         log.advance_scans();
@@ -857,6 +1226,7 @@ impl MainView {
         if let Some(before) = undone {
             self.put_back(before, cx);
         }
+        self.stop_outdated_search(cx);
     }
 
     /// Remembers the panes when a click switched a chip, before the lines
@@ -980,8 +1350,8 @@ impl MainView {
         cx.notify();
     }
 
-    /// Draws again at the next frame if indexing or a scan went on, and
-    /// looks again at the frame after that otherwise.
+    /// Draws again at the next frame if indexing, a scan or a search went
+    /// on, and looks again at the frame after that otherwise.
     fn watch_next_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.watching {
             return;
@@ -991,11 +1361,12 @@ impl MainView {
         window.on_next_frame(move |window, cx| {
             let _ = this.update(cx, |this, cx| {
                 this.watching = false;
+                let searched = this.follow_search(cx);
                 let Some(log) = &this.log else { return };
-                match log.news() {
-                    Some(true) => cx.notify(),
-                    Some(false) => this.watch_next_frame(window, cx),
-                    None => {}
+                match (log.news(), searched) {
+                    (Some(true), _) | (_, Some(true)) => cx.notify(),
+                    (None, None) => {}
+                    _ => this.watch_next_frame(window, cx),
                 }
             });
         });
@@ -1082,13 +1453,7 @@ impl Log {
                 scan.scan = None;
             }
         }
-        let mut key: Key = chips
-            .iter()
-            .filter(|chip| chip.on)
-            .map(|chip| (chip.version, chip.role))
-            .collect();
-        key.sort_unstable_by_key(|(version, _)| *version);
-        self.key = key;
+        self.key = key_of(chips);
         // Those of chips that are gone never come back.
         let gone = |(version, _): &(u64, Role)| !versions.contains(version);
         if self.previous.key.iter().any(gone) {
@@ -1136,8 +1501,7 @@ impl Log {
                 color,
             })
             .collect();
-        let views = self.lower.iter().map(|lower| &lower.view);
-        for view in [&self.view].into_iter().chain(views) {
+        for view in self.views() {
             let highlights = highlights.clone();
             view.update(cx, |view, cx| view.set_highlights(highlights, cx));
         }
@@ -1417,6 +1781,30 @@ impl Log {
         }
     }
 
+    /// The view of `pane`, if it is on screen.
+    fn pane(&self, pane: Pane) -> Option<&Entity<LogView>> {
+        match pane {
+            Pane::Log => Some(&self.view),
+            Pane::Matches => self.shown_lower().map(|lower| &lower.view),
+        }
+    }
+
+    /// The views of both panes, also while the lower one is not on screen.
+    fn views(&self) -> impl Iterator<Item = &Entity<LogView>> {
+        [&self.view]
+            .into_iter()
+            .chain(self.lower.iter().map(|lower| &lower.view))
+    }
+
+    /// The lines that `pane` shows. `None` for all lines.
+    fn shown_matches(&self, pane: Pane, in_place: bool) -> Option<&Matches> {
+        match pane {
+            Pane::Matches => self.shown_lower().map(|lower| &lower.matches),
+            Pane::Log if in_place => self.applied.matches.as_ref(),
+            Pane::Log => None,
+        }
+    }
+
     /// The lower pane, while it is on screen.
     fn shown_lower(&self) -> Option<&Lower> {
         self.lower.as_ref().filter(|lower| lower.shown)
@@ -1590,6 +1978,28 @@ impl Fixed {
     }
 }
 
+/// The chips that are on.
+fn key_of(chips: &[Chip]) -> Key {
+    let mut key: Key = chips
+        .iter()
+        .filter(|chip| chip.on)
+        .map(|chip| (chip.version, chip.role))
+        .collect();
+    key.sort_unstable_by_key(|(version, _)| *version);
+    key
+}
+
+/// Where a search from `view` starts, with the lines counted in the whole
+/// log.
+fn in_whole_log(view: &LogView) -> Range<TextPosition> {
+    let place = view.search_place();
+    let number = |at: TextPosition| TextPosition {
+        line: view.source().number(at.line),
+        ..at
+    };
+    number(place.start)..number(place.end)
+}
+
 /// Follows presses on the lines of `pane`.
 fn follow_pane(pane: Pane, view: &Entity<LogView>, cx: &mut Context<MainView>) -> Subscription {
     cx.subscribe(view, move |this, _, event: &Pressed, cx| {
@@ -1642,11 +2052,17 @@ impl Focusable for MainView {
 
 impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.note_focus(window, cx);
         self.update_log(cx);
         self.update_filters(window, cx);
         self.take_due_keys(window, cx);
         self.sync_menus(cx);
-        if self.log.as_ref().and_then(Log::news).is_some() {
+        let search_pane = self.search_pane();
+        self.origin.take_if(|origin| origin.pane != search_pane);
+        if let Some(running) = &mut self.searching {
+            running.laid_out |= self.finding;
+        }
+        if self.searching.is_some() || self.log.as_ref().and_then(Log::news).is_some() {
             self.watch_next_frame(window, cx);
         }
         let (left, right) = self.status_texts();
@@ -1713,8 +2129,18 @@ impl Render for MainView {
             .on_action(cx.listener(|this, _: &FocusMatchesPane, window, cx| {
                 this.focus_pane(Pane::Matches, window, cx);
             }))
+            .on_action(cx.listener(|this, _: &Find, window, cx| this.open_find(window, cx)))
+            .on_action(cx.listener(|this, _: &FindNext, window, cx| {
+                this.find_next(Direction::Forward, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &FindPrevious, window, cx| {
+                this.find_next(Direction::Backward, window, cx);
+            }))
             .when(self.log.is_some(), |main| main.child(self.bar.clone()))
             .child(content)
+            .when(self.log.is_some() && self.finding, |main| {
+                main.child(self.find_bar.clone())
+            })
             .child(
                 StatusBar::new()
                     .left(div().id(STATUS_LEFT).child(Label::new(left)).test_support())

@@ -26,6 +26,10 @@ Without a file, the window offers to open one. `--lines` shows a generated log i
 | Cmd-Option-S | Show the lines that pass in place of the whole log, or in a pane below it again |
 | Cmd-. | Stop the chips that are still looking, or let them go on |
 | Cmd-Option-Up, Cmd-Option-Down | Go to the upper pane, the lower pane |
+| Cmd-F | Find: show the bar, with the selected text in it |
+| Cmd-G, Cmd-Shift-G | Go to the next hit, the previous one |
+| Enter, Shift-Enter | In the find field: the same |
+| Escape | In the find bar: close it, and go back to the log |
 | Up, Down | One line |
 | Page Up, Page Down | One screen |
 | Home, End or Cmd-Up, Cmd-Down | Start, end |
@@ -45,7 +49,7 @@ The wheel, the trackpad and the scrollbars work too.
 | Click or drag on line numbers | Whole lines |
 | Shift-click | Up to there, from the first press |
 
-Dragging above, below or beside the text scrolls the log, faster the further away the pointer is. Copy and Select All are in the Edit menu, too, and Go to Line in the Go menu.
+Dragging above, below or beside the text scrolls the log, faster the further away the pointer is. Copy, Select All and the items to find are in the Edit menu, too, and Go to Line in the Go menu.
 
 ## Filter
 
@@ -62,6 +66,14 @@ What a chip that is on matches has the color of the chip, in every line on scree
 | Click | Switch it off or on |
 | Double-click | Change it: its text goes into the field, and Enter, Shift-Enter or the buttons change it |
 | × | Remove it |
+
+## Find
+
+Cmd-F shows a bar below the log. What is typed there is searched at once, from where the log is, and every hit on screen gets a color, in both panes. The hit that the search went to is selected and has a color of its own. `Regex` and `Match case` do the same as for a filter. Text that is selected within one line goes into the field.
+
+With two panes, the one that had the keys last is searched. Only the lines it shows are: all of them in the upper pane, those that pass in the lower one, or in the only one with `Filter in Place`. The other pane shows the line of the hit, too, as after a click.
+
+Next and previous start from the selection if it is on screen, or else from the top line. After the last hit it goes on from the start of the log, and before the first one from its end. The bar tells so: `Continued from the start`, `Continued from the end`. It also tells when there is no hit, `Not found`, or `Not found so far` while the file is still being read or a chip is still looking, and how far a search is that takes longer, `Searching 42%`.
 
 The window follows the light and dark mode of macOS, also when it changes while skylog runs. It cannot get smaller than 480 by 320 pixels.
 

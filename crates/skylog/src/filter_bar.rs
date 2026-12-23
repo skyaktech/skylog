@@ -232,24 +232,10 @@ impl FilterBar {
         if text.is_empty() {
             return;
         }
-        let case = if self.case {
-            Case::Sensitive
-        } else {
-            Case::Insensitive
-        };
-        let pattern = if self.regex {
-            Pattern::regex(&text, case)
-        } else {
-            Pattern::text(&text, case)
-        };
-        let pattern = match pattern {
+        let pattern = match pattern(&text, self.regex, self.case) {
             Ok(pattern) => pattern,
-            Err(error) => {
-                let reason = match error {
-                    PatternError::Invalid(reason) => reason,
-                    PatternError::Empty => error.to_string(),
-                };
-                self.message = Some(format!("Invalid regex: {reason}").into());
+            Err(message) => {
+                self.message = Some(message);
                 cx.notify();
                 return;
             }
@@ -436,14 +422,13 @@ impl FilterBar {
 
     /// A paste with line breaks at its end leaves them out.
     fn paste(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let trimmed = text.trim_end_matches(['\r', '\n']);
-        if trimmed.len() == text.len() {
-            return false;
+        let trimmed = without_last_breaks(text);
+        let changed = trimmed.is_some();
+        if let Some(trimmed) = trimmed {
+            self.input
+                .update(cx, |input, cx| input.replace(trimmed, window, cx));
         }
-        let trimmed = trimmed.replace("\r\n", " ").replace(['\r', '\n'], " ");
-        self.input
-            .update(cx, |input, cx| input.replace(trimmed, window, cx));
-        true
+        changed
     }
 
     fn render_chip(&self, n: usize, chip: &Chip, cx: &mut Context<Self>) -> impl IntoElement {
@@ -569,6 +554,51 @@ impl FilterBar {
     }
 }
 
+/// The pattern of a text in a field, or why it cannot be used.
+pub(crate) fn pattern(text: &str, regex: bool, case: bool) -> Result<Pattern, SharedString> {
+    let case = if case {
+        Case::Sensitive
+    } else {
+        Case::Insensitive
+    };
+    let pattern = if regex {
+        Pattern::regex(text, case)
+    } else {
+        Pattern::text(text, case)
+    };
+    pattern.map_err(|error| {
+        let reason = match error {
+            PatternError::Invalid(reason) => reason,
+            PatternError::Empty => error.to_string(),
+        };
+        format!("Invalid regex: {reason}").into()
+    })
+}
+
+/// A pasted text without the line breaks at its end, and with spaces for the
+/// others. `None` if it has none at its end.
+pub(crate) fn without_last_breaks(text: &str) -> Option<String> {
+    let trimmed = text.trim_end_matches(['\r', '\n']);
+    (trimmed.len() < text.len()).then(|| trimmed.replace("\r\n", " ").replace(['\r', '\n'], " "))
+}
+
+/// A toggle beside a field.
+pub(crate) fn toggle(id: &'static str, label: &'static str, on: bool, cx: &App) -> Toggle {
+    let theme = cx.theme();
+    Toggle::new(id)
+        .outline()
+        .small()
+        .label(label)
+        .checked(on)
+        // The colors of the kit for a toggle that is on hardly differ from
+        // those of one that is off.
+        .when(on, |toggle| {
+            toggle
+                .bg(theme.primary)
+                .text_color(theme.primary_foreground)
+        })
+}
+
 /// The color of the `index`-th hue.
 fn color(index: usize) -> Hsla {
     hsla(HUES[index % HUES.len()] / 360., 0.65, 0.5, 1.)
@@ -583,15 +613,9 @@ impl Focusable for FilterBar {
 
 impl Render for FilterBar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (danger, border, background, primary, primary_foreground) = {
+        let (danger, border, background) = {
             let theme = cx.theme();
-            (
-                theme.danger,
-                theme.border,
-                theme.background,
-                theme.primary,
-                theme.primary_foreground,
-            )
+            (theme.danger, theme.border, theme.background)
         };
         let this = cx.weak_entity();
         let field = Input::new(&self.input)
@@ -605,27 +629,16 @@ impl Render for FilterBar {
                 this.upgrade()
                     .is_some_and(|bar| bar.update(cx, |bar, cx| bar.paste(&text, window, cx)))
             });
-        // The colors of the kit for a toggle that is on hardly differ from
-        // those of one that is off.
-        let turned_on = |toggle: Toggle| toggle.bg(primary).text_color(primary_foreground);
-        let regex = Toggle::new(REGEX)
-            .outline()
-            .small()
-            .label("Regex")
-            .checked(self.regex)
-            .when(self.regex, turned_on)
-            .on_click(cx.listener(|this, checked: &bool, _, cx| {
+        let regex = toggle(REGEX, "Regex", self.regex, cx).on_click(cx.listener(
+            |this, checked: &bool, _, cx| {
                 this.set_toggles(*checked, this.case, cx);
-            }));
-        let case = Toggle::new(MATCH_CASE)
-            .outline()
-            .small()
-            .label("Match case")
-            .checked(self.case)
-            .when(self.case, turned_on)
-            .on_click(cx.listener(|this, checked: &bool, _, cx| {
+            },
+        ));
+        let case = toggle(MATCH_CASE, "Match case", self.case, cx).on_click(cx.listener(
+            |this, checked: &bool, _, cx| {
                 this.set_toggles(this.regex, *checked, cx);
-            }));
+            },
+        ));
         let include = Button::new(INCLUDE)
             .small()
             .label("Include")
