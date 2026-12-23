@@ -10,6 +10,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
+use std::time::Duration;
 
 use follow_support::*;
 use skylog_core::file::{FileLog, FollowOptions, Following};
@@ -17,17 +18,36 @@ use skylog_core::source::LineSource;
 
 // AC-28
 
+/// How often an entry of `/dev/fd` is tried before it counts as no file.
+const TRIES: usize = 20;
+
+/// The metadata of an entry of `/dev/fd`, or `None` if it is no file.
+///
+/// Reading an open file fails now and then while other threads open and close
+/// files, so one failure tells nothing. A descriptor that is no file, as the
+/// kqueue of a watcher on macOS, fails each time, and so does a closed one.
+fn entry_metadata(entry: &Path) -> Option<fs::Metadata> {
+    (0..TRIES).find_map(|attempt| {
+        if attempt > 0 {
+            thread::sleep(Duration::from_millis(1));
+        }
+        fs::metadata(entry).ok()
+    })
+}
+
 /// How many entries of `/dev/fd` are this file. Opens no handle to it. On
 /// macOS such an entry has the inode of its file but the device of `/dev`,
 /// so the length tells the file apart instead.
 ///
-/// `None` if an entry could not be read, which happens now and then while
-/// other threads open and close files: the file may hide behind it.
+/// `None` if `/dev/fd` could not be listed to its end: the file may be among
+/// the rest.
 fn handles(path: &Path) -> Option<usize> {
     let file = fs::metadata(path).expect("stat the test file");
     let mut found = 0;
     for entry in fs::read_dir("/dev/fd").expect("list /dev/fd") {
-        let entry = entry.and_then(|entry| fs::metadata(entry.path())).ok()?;
+        let Some(entry) = entry_metadata(&entry.ok()?.path()) else {
+            continue;
+        };
         if entry.is_file() && entry.ino() == file.ino() && entry.len() == file.len() {
             found += 1;
         }
