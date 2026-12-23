@@ -25,12 +25,12 @@ use crate::file::FileLog;
 use crate::source::LineSource;
 
 /// Most lines of a log other than a file that one job looks at.
-const LINES_PER_JOB: u64 = 64 * 1024;
+pub(crate) const LINES_PER_JOB: u64 = 64 * 1024;
 /// Lines of the first jobs, before it is known how long a line takes.
 const FIRST_LINES_PER_JOB: u64 = 64;
 /// About how long a job of lines takes, so that matches come steadily also
 /// from a log whose lines are slow to read.
-const JOB_TIME: Duration = Duration::from_millis(10);
+pub(crate) const JOB_TIME: Duration = Duration::from_millis(10);
 /// Bytes of a line read at first past the end of its chunk. Doubles until
 /// the line ends or `LINE_LIMIT` is reached.
 const FIRST_READ: usize = 64 * 1024;
@@ -603,7 +603,7 @@ fn open_line(log: &FileLog, pattern: &Pattern, at: u64, head: &[u8]) -> Result<b
 }
 
 /// The text of a line that ended with `\n`.
-fn without_return(text: &[u8]) -> &[u8] {
+pub(crate) fn without_return(text: &[u8]) -> &[u8] {
     text.strip_suffix(b"\r").unwrap_or(text)
 }
 
@@ -612,7 +612,7 @@ fn limit(text: &[u8]) -> &[u8] {
     &text[..text.len().min(LINE_LIMIT)]
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 

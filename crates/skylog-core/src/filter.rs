@@ -10,7 +10,7 @@ mod matches;
 mod scan;
 
 use std::fmt;
-use std::ops::Range;
+use std::ops::{ControlFlow, Range};
 
 use memchr::memmem::Finder;
 use regex::bytes::{Regex, RegexBuilder};
@@ -18,6 +18,7 @@ use regex_automata::{Input, meta, util::syntax};
 
 pub use filtered::Filtered;
 pub use matches::{Matches, Role, combine, combine_after};
+pub(crate) use scan::{JOB_TIME, LINES_PER_JOB, lock, without_return};
 pub use scan::{Scan, ScanError};
 
 /// Bytes of a line that a scan looks at.
@@ -93,34 +94,43 @@ impl Pattern {
     /// to its end. `^`, `$`, `\b` and the like see the bytes around it.
     pub(crate) fn find_in(&self, text: &[u8], span: Range<usize>) -> Vec<Range<usize>> {
         let mut found = Vec::new();
+        let _ = self.find_each(text, span, |range| {
+            found.push(range);
+            ControlFlow::Continue(())
+        });
+        found
+    }
+
+    /// Calls `visit` with each match that `find_in` gives, until it breaks.
+    pub(crate) fn find_each(
+        &self,
+        text: &[u8],
+        span: Range<usize>,
+        visit: impl FnMut(Range<usize>) -> ControlFlow<()>,
+    ) -> ControlFlow<()> {
         match &self.matcher {
             Matcher::Text(finder) => {
+                let mut visit = visit;
                 let mut at = span.start;
                 while let Some(start) = finder.find(&text[at..span.end]) {
                     let start = at + start;
                     let end = start + finder.needle().len();
-                    found.push(start..end);
+                    visit(start..end)?;
                     at = end;
                 }
+                ControlFlow::Continue(())
             }
-            Matcher::Regex { regex, .. } if span == (0..text.len()) => {
-                found.extend(
-                    regex
-                        .find_iter(text)
-                        .map(|found| found.range())
-                        .filter(|range| !range.is_empty()),
-                );
-            }
-            Matcher::Regex { bounded, .. } => {
-                found.extend(
-                    bounded
-                        .find_iter(Input::new(text).span(span))
-                        .map(|found| found.range())
-                        .filter(|range| !range.is_empty()),
-                );
-            }
+            Matcher::Regex { regex, .. } if span == (0..text.len()) => regex
+                .find_iter(text)
+                .map(|found| found.range())
+                .filter(|range| !range.is_empty())
+                .try_for_each(visit),
+            Matcher::Regex { bounded, .. } => bounded
+                .find_iter(Input::new(text).span(span))
+                .map(|found| found.range())
+                .filter(|range| !range.is_empty())
+                .try_for_each(visit),
         }
-        found
     }
 }
 

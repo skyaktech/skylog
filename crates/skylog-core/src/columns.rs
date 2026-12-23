@@ -3,6 +3,7 @@
 //! character can be put in its place by its column alone.
 
 use std::ops::{ControlFlow, Range};
+use std::str::Utf8Chunks;
 
 use unicode_width::UnicodeWidthChar as _;
 
@@ -758,4 +759,79 @@ pub(crate) fn matched_in(
         }
     }
     colored
+}
+
+/// Turns bytes of a line into columns, from left to right.
+pub(crate) struct ColumnWalk<'a> {
+    chunks: Utf8Chunks<'a>,
+    /// What is left of the chunk the walk is in: text, then bytes that are
+    /// not UTF-8, as one character.
+    text: &'a str,
+    invalid: usize,
+    /// The next character starts at this byte and column.
+    at: usize,
+    column: u64,
+}
+
+impl<'a> ColumnWalk<'a> {
+    pub fn new(line: &'a [u8]) -> Self {
+        Self {
+            chunks: line.utf8_chunks(),
+            text: "",
+            invalid: 0,
+            at: 0,
+            column: 0,
+        }
+    }
+
+    /// The columns of every character that has at least one byte in `bytes`,
+    /// or `None` if they have no width. Never before the bytes asked for the
+    /// last time.
+    pub fn columns(&mut self, bytes: Range<usize>) -> Option<Range<u64>> {
+        self.walk_to(bytes.start);
+        let start = self.column;
+        // The character that `bytes` end in stays the next one: the bytes
+        // asked for next may start in it too.
+        let width = self.walk_to(bytes.end);
+        let end = self.column + width;
+        (start < end).then_some(start..end)
+    }
+
+    /// Goes past every character that ends at or before `until`. Returns the
+    /// width of the character that `until` is inside of, or 0.
+    fn walk_to(&mut self, until: usize) -> u64 {
+        while self.at < until {
+            let room = until - self.at;
+            let bytes = self.text.as_bytes();
+            let plain = plain_len(&bytes[..bytes.len().min(room)]);
+            let (len, width) = if plain > 0 {
+                (plain, plain as u64)
+            } else if let Some(c) = self.text.chars().next() {
+                let width = match drawn(c) {
+                    Drawn::Tab => TAB_STOP - self.column % TAB_STOP,
+                    Drawn::Char(_, width) => width,
+                };
+                (c.len_utf8(), width)
+            } else if self.invalid > 0 {
+                (self.invalid, 1)
+            } else if let Some(chunk) = self.chunks.next() {
+                self.text = chunk.valid();
+                self.invalid = chunk.invalid().len();
+                continue;
+            } else {
+                return 0;
+            };
+            if len > room {
+                return width;
+            }
+            if self.text.is_empty() {
+                self.invalid = 0;
+            } else {
+                self.text = &self.text[len..];
+            }
+            self.at += len;
+            self.column += width;
+        }
+        0
+    }
 }
