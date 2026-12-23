@@ -26,7 +26,10 @@ actions!(
         FilterInPlace,
         FocusLogPane,
         FocusMatchesPane,
-        StopFiltering
+        StopFiltering,
+        Find,
+        FindNext,
+        FindPrevious
     ]
 );
 
@@ -66,6 +69,9 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-alt-f", AddFilter, None),
         KeyBinding::new("cmd-alt-s", FilterInPlace, None),
         KeyBinding::new("cmd-.", StopFiltering, None),
+        KeyBinding::new("cmd-f", Find, None),
+        KeyBinding::new("cmd-g", FindNext, None),
+        KeyBinding::new("cmd-shift-g", FindPrevious, None),
         // Only in a pane: the filter field keeps what it makes of them.
         KeyBinding::new("cmd-alt-up", FocusLogPane, Some(log_view::KEY_CONTEXT)),
         KeyBinding::new(
@@ -107,6 +113,9 @@ pub(crate) fn set_menus(in_place: bool, scan: ScanItem, cx: &mut App) {
         Menu::new("Edit").items([
             MenuItem::action("Copy", log_view::Copy),
             MenuItem::action("Select All", log_view::SelectAll),
+            MenuItem::action("Find…", Find),
+            MenuItem::action("Find Next", FindNext),
+            MenuItem::action("Find Previous", FindPrevious),
         ]),
         Menu::new("Filter").items([
             MenuItem::action("Add Filter", AddFilter),

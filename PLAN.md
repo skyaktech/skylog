@@ -211,7 +211,7 @@ Riskiest first. Each ends in something runnable. From M1 on, built with skymill,
 | M1 | Core: reader, index, line lookup | Matches naive implementation in property tests, index target met |
 | M2 | Open real files, select, copy, go to line, horizontal scroll, themes | 8 GB file usable while indexing |
 | M3 | Chips, split pane, sync, in-place toggle, progress, cancel. Coloring what a chip matches is a spec of its own after the in-place toggle. Chips, split pane, sync and the in-place toggle are done (M3-1 to M3-3), progress and cancel with M3-4, coloring what a chip matches with M3-5, and with it M3 | Filter targets met, UI never blocks |
-| M4 | Find with highlight, next/previous. The search in core is done (M4-1), the find bar in the app is a spec of its own | Works in both panes |
+| M4 | Find with highlight, next/previous. The search in core is done (M4-1), the find bar in the app with M4-2, and with it M4 | Works in both panes |
 | M5 | Follow, rotation, truncation | Survives append, truncate and replace tests |
 | M6 | Highlighters, marks, minimap | Rules saved and reloaded |
 | M7 | Tabs, session restore, CLI args, drag and drop. One path as argument works since M2; dropping files and more than one path are still to do. With a second window, `Filter in Place` gets the checkmark of the window in front: today it has that of the window that switched last (finding 23 of #23) | Restart restores files, filters, marks, position |

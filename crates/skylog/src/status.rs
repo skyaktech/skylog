@@ -45,6 +45,11 @@ pub fn filtering(done: u64, total: u64) -> String {
     format!("Filtering {}%", percent(done, total))
 }
 
+/// How far a search is, rounded down: `Searching 42%`. As `filtering`.
+pub fn searching(done: u64, total: u64) -> String {
+    format!("Searching {}%", percent(done, total))
+}
+
 /// `done` of `total` in percent, rounded down, at most 100. 0 of 0 is 0.
 fn percent(done: u64, total: u64) -> u128 {
     if total == 0 {
