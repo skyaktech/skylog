@@ -1,0 +1,243 @@
+//! A followed file that gets shorter, and the numbers that start anew with
+//! each load. Spec M5-2, AC-1, AC-2, AC-17 and AC-18. By hand.
+
+mod follow_load_support;
+mod follow_support;
+
+use std::fs;
+
+use follow_load_support::*;
+use follow_support::*;
+use skylog_core::file::{FileLog, Progress, Status};
+
+const SIZES: [Option<usize>; 3] = [Some(1), Some(3), None];
+
+enum Then {
+    Cut(usize),
+    Append(&'static [u8]),
+}
+
+/// The rows of AC-1: what is done, the lines, how many are complete and the
+/// generation.
+const ROWS: [(Then, &[&str], u64, u64); 5] = [
+    (Then::Cut(3), &["a", "b"], 1, 1),
+    (Then::Append(b"x\n"), &["a", "bx"], 2, 1),
+    (Then::Cut(4), &["a", "bx"], 1, 2),
+    (Then::Cut(0), &[], 0, 3),
+    (Then::Append(b"d\n"), &["d"], 1, 3),
+];
+
+/// Goes through the rows, and gives the snapshot after each to `look`, the
+/// first one included.
+fn go_through_rows(size: Option<usize>, mut look: impl FnMut(FileLog, Progress)) {
+    let (_dir, path, mut writer) = new_file(b"a\nb\nc\n");
+    let following = follow(&path, by_hand(size));
+    let first = check_settled(&following, &writer, size, 0, Status::Followed, "at first");
+    look(first, following.progress());
+    for (row, (then, lines, complete, generation)) in ROWS.iter().enumerate() {
+        match then {
+            Then::Cut(len) => writer.cut(*len),
+            Then::Append(bytes) => writer.append(bytes),
+        }
+        let what = format!("row {row}, chunk size {size:?}");
+        let status = Status::Followed;
+        let snapshot = check_settled(&following, &writer, size, *generation, status, &what);
+        let found: Vec<_> = lines_of(&snapshot).into_iter().flatten().collect();
+        assert_eq!(found, *lines, "{what}");
+        assert_eq!(snapshot.complete_lines(), *complete, "{what}");
+        look(snapshot, following.progress());
+    }
+}
+
+// AC-1
+
+#[test]
+fn ac1_the_table() {
+    for size in SIZES {
+        go_through_rows(size, |_, _| ());
+    }
+}
+
+#[test]
+fn ac1_a_file_of_300_lines_is_cut() {
+    let bytes = varied_content(300);
+    let start = bytes
+        .windows(9)
+        .position(|window| window == b"line 151 ")
+        .expect("the line is there");
+    for size in [Some(1), Some(3), Some(64), None] {
+        for (place, len) in [
+            ("in the middle of a line", start + 6),
+            ("at the end of a line", start),
+            ("by one byte", bytes.len() - 1),
+        ] {
+            let what = format!("cut {place}, chunk size {size:?}");
+            let (_dir, path, mut writer) = new_file(&bytes);
+            let following = follow(&path, by_hand(size));
+            check_settled(&following, &writer, size, 0, Status::Followed, &what);
+            writer.cut(len);
+            check_settled(&following, &writer, size, 1, Status::Followed, &what);
+            // It goes on as a file that grows.
+            writer.append(b" goes on\nand on\n");
+            check_settled(&following, &writer, size, 1, Status::Followed, &what);
+        }
+    }
+}
+
+// AC-2
+
+#[test]
+fn ac2_cut_and_written_again_before_the_look() {
+    // The last one holds the same as before, only less of it.
+    for again in [&b"z\n"[..], b"vw\nxy", b"a\nb\nc"] {
+        for size in SIZES {
+            let (_dir, path, mut writer) = new_file(b"a\nb\nc\n");
+            let following = follow(&path, by_hand(size));
+            settle(&following);
+            writer.cut(0);
+            writer.append(again);
+            let what = format!("{again:?}, chunk size {size:?}");
+            check_settled(&following, &writer, size, 1, Status::Followed, &what);
+        }
+    }
+}
+
+// AC-17
+
+#[test]
+fn ac17_the_generation_of_a_snapshot_never_changes_over_cuts() {
+    for size in SIZES {
+        let mut kept: Vec<(FileLog, u64)> = Vec::new();
+        go_through_rows(size, |snapshot, _| {
+            let generation = snapshot.generation();
+            kept.push((snapshot, generation));
+            for (snapshot, generation) in &kept {
+                assert_eq!(snapshot.generation(), *generation);
+                assert_eq!(snapshot.clone().generation(), *generation);
+            }
+        });
+        let generations: Vec<_> = kept.iter().map(|(log, _)| log.generation()).collect();
+        assert_eq!(generations, [0, 1, 1, 2, 3, 3]);
+    }
+}
+
+#[test]
+fn ac17_snapshots_of_one_generation_go_on_from_each_other() {
+    let (_dir, path, mut writer) = new_file(&varied_content(100));
+    let following = follow(&path, by_hand(Some(16)));
+    settle(&following);
+    let mut cut_to = writer.bytes.len() / 2;
+    for generation in 1..=3 {
+        writer.cut(cut_to);
+        cut_to /= 2;
+        let mut kept: Vec<Kept> = Vec::new();
+        for piece in [&b""[..], b"open", b" and closed\n", b"\nopen again"] {
+            writer.append(piece);
+            settle(&following);
+            let snapshot = Kept::new(following.snapshot());
+            assert_eq!(snapshot.log.generation(), generation);
+            if let Some(earlier) = kept.last() {
+                snapshot.assert_goes_on_from(earlier);
+            }
+            kept.push(snapshot);
+        }
+        for snapshot in &kept {
+            snapshot.assert_unchanged("before the next cut");
+        }
+    }
+}
+
+#[test]
+fn ac17_the_generation_is_0_for_every_other_log() {
+    let (_dir, path, _writer) = new_file(b"a\nb\n");
+    assert_eq!(FileLog::open(&path).expect("open").generation(), 0);
+    assert_eq!(fresh_load(&path, Some(1)).generation(), 0);
+    let indexing = FileLog::open_in_background(&path).expect("open");
+    assert_eq!(indexing.snapshot().generation(), 0);
+    let log = guarded("indexing", move || indexing.wait()).expect("index the file");
+    assert_eq!(log.generation(), 0);
+}
+
+// AC-18
+
+#[test]
+fn ac18_progress_starts_anew_with_each_cut() {
+    for size in SIZES {
+        let mut seen = Vec::new();
+        go_through_rows(size, |_, progress| {
+            assert_eq!(progress.indexed, progress.total);
+            seen.push(progress.total);
+        });
+        assert_eq!(seen, [6, 3, 5, 4, 0, 2]);
+    }
+}
+
+#[test]
+fn ac18_progress_when_a_file_with_a_mark_is_replaced_by_one_without() {
+    for size in SIZES {
+        let (_dir, path, mut writer) = new_file(b"\xEF\xBB\xBFa\nb\n");
+        let following = follow(&path, by_hand(size));
+        let what = format!("chunk size {size:?}");
+        check_settled(&following, &writer, size, 0, Status::Followed, &what);
+        for (generation, bytes) in [(1, &b"c\n"[..]), (2, b""), (3, b"\xEF\xBB\xBF")] {
+            writer = Writer::rename_over(&path, bytes);
+            // Compares both numbers with the length.
+            check_settled(
+                &following,
+                &writer,
+                size,
+                generation,
+                Status::Followed,
+                &what,
+            );
+        }
+    }
+}
+
+#[test]
+fn ac18_progress_never_goes_down_within_a_load() {
+    let large = some_mb();
+    let (_dir, path, _writer) = new_file(&large);
+    let following = follow(&path, by_hand(Some(SMALL_CHUNK)));
+    settle(&following);
+    for part in [2, 3, 1] {
+        let bytes = &large[..large.len() / part];
+        let other = Writer::rename_over(&path, bytes);
+        assert_eq!(following.check().expect("look"), other.len());
+        let mut before = following.progress();
+        assert_eq!(before.total, other.len(), "right after check()");
+        poll_until("the load to end", || {
+            let now = following.progress();
+            assert_eq!(now.total, other.len());
+            assert!(now.indexed <= now.total, "{now:?}");
+            assert!(now.indexed >= before.indexed, "{now:?} after {before:?}");
+            before = now;
+            now.indexed == now.total
+        });
+    }
+}
+
+#[test]
+fn ac18_progress_over_a_rotation() {
+    let (_dir, path, mut old) = new_file(b"a\nb\n");
+    let following = follow(&path, by_hand(None));
+    let mut seen = Vec::new();
+    let mut note = || {
+        settle(&following);
+        let progress = following.progress();
+        assert_eq!(progress.indexed, progress.total);
+        seen.push(progress.total);
+    };
+    note();
+    fs::rename(&path, path.with_file_name("app.log.1")).expect("rename");
+    note();
+    old.append(b"c\n");
+    note();
+    let mut new = Writer::create(&path, b"d\n");
+    note();
+    old.append(b"e\n");
+    note();
+    new.append(b"f\n");
+    note();
+    assert_eq!(seen, [4, 4, 6, 2, 2, 4]);
+}
