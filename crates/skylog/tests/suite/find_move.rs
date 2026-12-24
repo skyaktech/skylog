@@ -6,7 +6,7 @@ use skylog_core::{scroll::ColumnPosition, selection::TextPosition};
 
 use crate::chip_ui::table;
 use crate::files::numbered;
-use crate::filter_ui::{Chip, Ui};
+use crate::filter_ui::{Chip, NO_MATCH, Ui};
 use crate::find_ui::{Find as _, NOT_FOUND, columns_of};
 use crate::match_ui::left_of;
 use crate::scan_ui::Mode;
@@ -296,6 +296,10 @@ async fn ac20_a_chip_that_matches_nothing(cx: &mut TestAppContext) {
     let (_dir, mut ui) = table(Mode::InPlace, cx).await;
     ui.add(&Chip::include("zebra"));
     ui.press("escape");
+    // No lines are shown before the chip has looked at any, too. The message
+    // comes once what is shown is the result for the whole log.
+    ui.wait_for("the message", true, |ui| ui.shows(NO_MATCH))
+        .await;
     ui.wait_for_shown(&[]).await;
     ui.type_find("error");
     ui.wait_notice(NOT_FOUND, "in place").await;
