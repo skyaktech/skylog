@@ -19,7 +19,9 @@ gpui_platform = "=0.3.0"
 criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 memchr = "2"
 # kqueue: FSEvents of macOS tells of a write only when the writer closes the
-# file, which a program that logs does not do.
+# file, which a program that logs does not do. The feature holds for the whole
+# build: gpui-component watches a folder of themes with it, if it is asked to,
+# which skylog does not do.
 notify = { version = "9", default-features = false, features = ["macos_kqueue"] }
 proptest = "1"
 rayon = "1"

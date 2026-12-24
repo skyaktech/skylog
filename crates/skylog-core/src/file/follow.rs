@@ -9,6 +9,7 @@ use std::fmt;
 use std::io;
 use std::num::NonZeroUsize;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -30,7 +31,9 @@ const LEAST_POLL: Duration = Duration::from_millis(1);
 pub struct FollowOptions {
     /// Bytes read at a time, for indexing and for looking up lines.
     pub chunk_size: NonZeroUsize,
-    /// Whether the system is asked to tell when the file is written to.
+    /// Whether the system is asked to tell when the file is written to. It
+    /// may refuse, or never tell, and neither is reported: without `poll`,
+    /// only `Following::check` notices anything then.
     pub events: bool,
     /// How often the length of the file is read anyway. `None`: never.
     pub poll: Option<Duration>,
@@ -53,6 +56,10 @@ struct Follower {
     state: Mutex<State>,
     /// Told when an event came, the file got longer or the work is stopped.
     changed: Condvar,
+    /// Whether the `Following` is dropped, after which nobody is called.
+    /// Not the same as a stopped `reader`, which stops itself when a read
+    /// fails.
+    dropped: AtomicBool,
 }
 
 struct State {
@@ -75,7 +82,7 @@ impl Follower {
     /// read.
     fn run(&self, start: u64, on_change: impl Fn()) {
         let on_change = || {
-            if !self.reader.is_stopped() {
+            if !self.dropped.load(Ordering::Relaxed) {
                 on_change();
             }
         };
@@ -223,6 +230,7 @@ pub(super) fn start(
             watcher: None,
         }),
         changed: Condvar::new(),
+        dropped: AtomicBool::new(false),
     });
     // Dropped if a thread does not start, which ends the other one.
     let following = Following {
@@ -278,6 +286,7 @@ impl Following {
 
 impl Drop for Following {
     fn drop(&mut self) {
+        self.follower.dropped.store(true, Ordering::Relaxed);
         {
             // With the lock, so that the thread does not miss it right
             // before it waits.
