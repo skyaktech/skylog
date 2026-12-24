@@ -1,7 +1,7 @@
 ---
 id: M5-1
 title: Follow a file that grows, in skylog-core: watch it, index and filter only what is new
-status: approved     # draft | approved | implemented
+status: implemented  # draft | approved | implemented
 ui: false            # true = user-facing change, QA step runs
 risk: medium         # low | medium | high (informs who merges, and how carefully)
 source: https://github.com/skyaktech/skylog/issues/5
