@@ -1,7 +1,7 @@
 ---
 id: M5-3
 title: Show what is appended to the open file, keep chips up to date, and follow the end
-status: approved     # draft | approved | implemented
+status: implemented  # draft | approved | implemented
 ui: false            # true = user-facing change, QA step runs
 risk: medium         # low | medium | high (informs who merges, and how carefully)
 source: https://github.com/skyaktech/skylog/issues/5
