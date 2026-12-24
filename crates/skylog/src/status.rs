@@ -1,6 +1,8 @@
 //! The texts of the status bar.
 
-use skylog_core::file::Progress;
+use std::io::ErrorKind;
+
+use skylog_core::file::{Progress, Status};
 
 /// The number of lines, with a comma every three digits: `1,000 lines`.
 pub fn lines(count: u64) -> String {
@@ -34,6 +36,22 @@ pub fn size(bytes: u64) -> String {
 pub fn indexing(progress: Progress) -> String {
     format!("Indexing {}%", percent(progress.indexed, progress.total))
 }
+
+/// The right text for a file that is not at its path. `None` for
+/// `Status::Followed`.
+pub fn file_status(status: Status) -> Option<&'static str> {
+    match status {
+        Status::Followed => None,
+        Status::Missing => Some("File is gone"),
+        Status::NotAFile => Some("Not a file any more"),
+        Status::Utf16 => Some("New file is UTF-16"),
+        Status::Unreadable(ErrorKind::PermissionDenied) => Some("New file: no permission"),
+        Status::Unreadable(_) => Some("New file cannot be read"),
+    }
+}
+
+/// The right text once a followed file could not be read.
+pub const FILE_UNREADABLE: &str = "File can no longer be read";
 
 /// `Filtering stopped`
 pub const FILTERING_STOPPED: &str = "Filtering stopped";

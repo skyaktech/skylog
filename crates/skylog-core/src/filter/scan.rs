@@ -133,6 +133,8 @@ struct Task {
     /// The first line to look at. The ones before come from an earlier
     /// result.
     first_line: u64,
+    /// How many parts that result has.
+    earlier_parts: usize,
     line_count: u64,
     /// Pieces not yet looked at are skipped once it is set.
     stop: AtomicBool,
@@ -203,6 +205,7 @@ impl Scan {
             source,
             pattern: pattern.clone(),
             first_line,
+            earlier_parts: earlier.parts().len(),
             line_count,
             stop: AtomicBool::new(false),
             state: Mutex::new(State {
@@ -296,11 +299,11 @@ impl Task {
         if let Source::File { buffers, .. } = &self.source {
             lock(buffers).clear();
         }
-        // In one part, so that combining it is fast. Made without the lock,
+        // In few parts, so that combining it is fast. Made without the lock,
         // so that snapshots can be taken meanwhile.
         let compacted = if result.is_ok() {
             let snapshot = lock(&self.state).snapshot();
-            Some(snapshot.compacted())
+            Some(snapshot.compacted_after(self.earlier_parts))
         } else {
             None
         };
