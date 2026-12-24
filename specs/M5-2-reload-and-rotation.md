@@ -1,7 +1,7 @@
 ---
 id: M5-2
 title: Load a followed file again when it shrinks, is rewritten or replaced, and wait for one that is gone
-status: approved     # draft | approved | implemented
+status: implemented  # draft | approved | implemented
 ui: false            # true = user-facing change, QA step runs
 risk: medium         # low | medium | high (informs who merges, and how carefully)
 source: https://github.com/skyaktech/skylog/issues/5

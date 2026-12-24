@@ -5,13 +5,45 @@ use std::fs::File;
 use std::io;
 use std::ops::Range;
 
-use super::sys;
+use super::{UTF8_BOM, sys};
 
 /// Lines between two checkpoints, at least.
 const LINES_PER_CHECKPOINT: u64 = 128;
 /// Bytes after which a checkpoint is kept even if it is fewer lines on, so
 /// that the lines after a very long one are found without reading it again.
 const BYTES_PER_CHECKPOINT: u64 = 4 * 1024 * 1024;
+/// Bytes at the start of the file, and at the end of what is indexed, that are
+/// kept to notice a rewrite.
+const END_BYTES: usize = 1024;
+
+/// The first and the last bytes of what is indexed, as they were read then.
+#[derive(Clone, Debug)]
+pub(super) struct Ends {
+    pub first: Vec<u8>,
+    pub last: Vec<u8>,
+}
+
+impl Ends {
+    /// Before anything is indexed: only the byte order mark, if the first
+    /// line starts after one.
+    fn new(start: u64) -> Self {
+        let mark = &UTF8_BOM[..start as usize];
+        Self {
+            first: mark.to_vec(),
+            last: mark.to_vec(),
+        }
+    }
+
+    /// Takes in the ends of the bytes that come next.
+    fn add(&mut self, next: &Self) {
+        let room = END_BYTES - self.first.len();
+        self.first
+            .extend_from_slice(&next.first[..next.first.len().min(room)]);
+        let too_many = (self.last.len() + next.last.len()).saturating_sub(END_BYTES);
+        self.last.drain(..too_many);
+        self.last.extend_from_slice(&next.last);
+    }
+}
 
 /// A line and the offset of its first byte.
 #[derive(Clone, Copy, Debug)]
@@ -31,6 +63,8 @@ pub(super) struct Index {
     pub complete_end: u64,
     /// Where the bytes indexed end.
     pub end: u64,
+    /// The first and the last bytes before `end`.
+    pub ends: Ends,
     /// Sorted, and the first one is line 0.
     checkpoints: Vec<Checkpoint>,
 }
@@ -43,6 +77,7 @@ impl Index {
             complete_lines: 0,
             complete_end: start,
             end: start,
+            ends: Ends::new(start),
             checkpoints: vec![Checkpoint {
                 line: 0,
                 offset: start,
@@ -86,6 +121,8 @@ pub(super) struct ChunkScan {
     /// Where the bytes read end. Before the end of the range if the file
     /// was cut.
     pub end: u64,
+    /// The first and the last bytes read.
+    ends: Ends,
 }
 
 /// The bytes of chunk `number`, from `start` up to `end`.
@@ -109,6 +146,10 @@ pub(super) fn scan_chunk(
         starts: Vec::new(),
         last_line_start: None,
         end: range.start + read as u64,
+        ends: Ends {
+            first: data[..read.min(END_BYTES)].to_vec(),
+            last: data[read.saturating_sub(END_BYTES)..].to_vec(),
+        },
     };
     for at in memchr::memchr_iter(b'\n', data) {
         let line_start = range.start + at as u64 + 1;
@@ -129,6 +170,8 @@ pub(super) struct Assembler {
     /// Where the line after the last newline starts.
     line_start: u64,
     last: Checkpoint,
+    /// Of the bytes merged so far.
+    ends: Ends,
     /// Checkpoints not yet added to the index.
     new: Vec<Checkpoint>,
 }
@@ -142,6 +185,7 @@ impl Assembler {
                 line: 0,
                 offset: start,
             },
+            ends: Ends::new(start),
             new: Vec::new(),
         }
     }
@@ -157,6 +201,7 @@ impl Assembler {
                 self.new.push(self.last);
             }
         }
+        self.ends.add(&scan.ends);
         self.newlines += scan.newlines;
         if let Some(line_start) = scan.last_line_start {
             self.line_start = line_start;
@@ -174,5 +219,7 @@ impl Assembler {
         index.complete_lines = self.newlines;
         index.complete_end = self.line_start;
         index.end = end;
+        index.ends.first.clone_from(&self.ends.first);
+        index.ends.last.clone_from(&self.ends.last);
     }
 }

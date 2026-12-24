@@ -2,8 +2,9 @@
 //!
 //! A file that is opened is taken as it was then: bytes appended later are
 //! never read. A file that is followed (`FileLog::follow`) is read on as it
-//! grows, and each snapshot of it is taken as the file was at that moment. A
-//! file deleted or renamed over keeps reading through its open handle.
+//! grows, and each snapshot of it is taken as the file was at that moment. When
+//! it is cut, rewritten or replaced, it is loaded anew, as another log. A file
+//! deleted or renamed over keeps reading through its open handle.
 
 mod cache;
 mod follow;
@@ -25,7 +26,7 @@ use crate::columns::{self, Collector, Counter, Decoder, Drawing, NearPart, Unit}
 use crate::filter::{LINE_LIMIT, Pattern};
 use crate::source::{Character, LinePart, LineSource};
 use cache::{Block, BlockCache};
-pub use follow::{FollowOptions, Following};
+pub use follow::{FollowOptions, Following, Status};
 use index::Index;
 use indexing::Task;
 pub use indexing::{IndexError, Indexing, Progress};
@@ -52,9 +53,33 @@ pub struct FileLog {
     file_len: u64,
 }
 
+/// Opens a regular file. Never waits for the writer of a named pipe.
+fn open_file(path: &Path) -> Result<File, OpenError> {
+    // Checked before opening too, so that nothing else is opened, unless it
+    // comes to the path in between.
+    if !fs::metadata(path)?.is_file() {
+        return Err(OpenError::NotAFile);
+    }
+    let file = sys::open_at_once(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(OpenError::NotAFile);
+    }
+    Ok(file)
+}
+
+/// Whether the file starts with a UTF-16 byte order mark.
+fn is_utf16(file: &File) -> io::Result<bool> {
+    let mut head = [0; 2];
+    let read = sys::read_at(file, &mut head, 0)?;
+    Ok(matches!(&head[..read], b"\xFF\xFE" | b"\xFE\xFF"))
+}
+
 /// What all snapshots of one log share.
 struct Shared {
-    file: File,
+    /// Another load of the same file shares it.
+    file: Arc<File>,
+    /// Which load of its `Following` this is, or else 0.
+    generation: u64,
     /// The length of the file when it was opened, or looked at last if it is
     /// followed. Nothing at or after it is read. It never gets less.
     len: AtomicU64,
@@ -127,8 +152,9 @@ impl FileLog {
 
     /// Opens the file and returns at once. It is indexed in the background,
     /// and so is what is appended to it later, until the `Following` is
-    /// dropped. `on_change` is called after each change of what the
-    /// `Following` tells, on a thread of its own.
+    /// dropped. A file that is cut or rewritten is loaded again, and so is
+    /// another one that comes to the path. `on_change` is called after each
+    /// change of what the `Following` tells, on a thread of its own.
     ///
     /// It may be called many times a second, and holds up the indexing
     /// meanwhile, so it should do next to nothing.
@@ -165,25 +191,24 @@ impl Shared {
     /// Opens the file and checks that it can be indexed. Returns where its
     /// first line starts, after a byte order mark.
     fn open(path: &Path, chunk_size: NonZeroUsize) -> Result<(Arc<Self>, u64), OpenError> {
-        // Checked before opening: opening a named pipe waits for a writer. If
-        // the path is replaced by one between this check and the opening, the
-        // call waits for a writer. That is accepted.
-        if !fs::metadata(path)?.is_file() {
-            return Err(OpenError::NotAFile);
-        }
-        let file = File::open(path)?;
-        let metadata = file.metadata()?;
-        if !metadata.is_file() {
-            return Err(OpenError::NotAFile);
-        }
-
-        let mut head = [0; UTF8_BOM.len()];
-        let read = sys::read_at(&file, &mut head, 0)?;
-        let head = &head[..read];
-        if head.starts_with(b"\xFF\xFE") || head.starts_with(b"\xFE\xFF") {
+        let file = open_file(path)?;
+        if is_utf16(&file)? {
             return Err(OpenError::Utf16);
         }
-        let start = if head == UTF8_BOM {
+        Ok(Self::load(Arc::new(file), chunk_size, 0)?)
+    }
+
+    /// Begins a load of an open file as it is now. Returns where its first
+    /// line starts, after a byte order mark.
+    fn load(
+        file: Arc<File>,
+        chunk_size: NonZeroUsize,
+        generation: u64,
+    ) -> io::Result<(Arc<Self>, u64)> {
+        let len = file.metadata()?.len();
+        let mut head = [0; UTF8_BOM.len()];
+        let read = sys::read_at(&file, &mut head, 0)?;
+        let start = if head[..read] == *UTF8_BOM {
             UTF8_BOM.len() as u64
         } else {
             0
@@ -192,9 +217,10 @@ impl Shared {
         let chunk_size = chunk_size.get() as u64;
         let shared = Self {
             file,
+            generation,
             // The byte order mark may have been written after the length was
             // read.
-            len: AtomicU64::new(metadata.len().max(start)),
+            len: AtomicU64::new(len.max(start)),
             chunk_size,
             index: RwLock::new(Index::new(start)),
             cache: BlockCache::new(chunk_size as usize),
@@ -222,6 +248,21 @@ impl Shared {
     /// before.
     fn grow(&self, len: u64) -> bool {
         self.len.fetch_max(len, Ordering::AcqRel) < len
+    }
+
+    /// Whether the first or the last bytes of what is indexed are not what
+    /// they were then. Reads no more than those.
+    fn is_rewritten(&self) -> io::Result<bool> {
+        let (ends, end) = {
+            let index = self.read_index();
+            (index.ends.clone(), index.end)
+        };
+        let differs = |before: &[u8], offset| {
+            let mut now = vec![0; before.len()];
+            let read = sys::read_at(&self.file, &mut now, offset)?;
+            Ok::<_, io::Error>(now[..read] != *before)
+        };
+        Ok(differs(&ends.first, 0)? || differs(&ends.last, end - ends.last.len() as u64)?)
     }
 
     /// Block `number`: `chunk_size` bytes from `number * chunk_size`, or fewer
@@ -812,9 +853,18 @@ impl LineSource for FileLog {
 /// What is known of the lines without reading the file.
 impl FileLog {
     /// How many lines, from the first on, have their line ending. Their
-    /// text is the same in every later snapshot.
+    /// text is the same in every later snapshot of the same generation.
     pub fn complete_lines(&self) -> u64 {
         self.complete_lines
+    }
+
+    /// Which load of its `Following` this is a snapshot of: 0 for the
+    /// first, one more for each one after it. 0 for every other log.
+    ///
+    /// Lines, and matches found in them, are only good for snapshots of the
+    /// same generation.
+    pub fn generation(&self) -> u64 {
+        self.shared.generation
     }
 
     /// The length of the file when it was opened. For a snapshot of a
@@ -825,7 +875,7 @@ impl FileLog {
 
     /// Where line `line` starts, or a little before: where the last line
     /// at or before it whose start is known starts. Never gets less for a
-    /// later line, also in a later snapshot.
+    /// later line, also in a later snapshot of the same generation.
     pub fn position_before(&self, line: u64) -> u64 {
         self.known_start_before(line).1
     }
