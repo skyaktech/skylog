@@ -1,7 +1,8 @@
 //! Filtering the 8 GB log of 64M lines of the bench `file`, in the RAM
 //! cache: scans to their end, the first matches of a scan, combining
 //! results, complete ones and snapshots of running scans, and reading the
-//! matching lines as a log. Also a scan of a generated log.
+//! matching lines as a log. Also a scan of a generated log, and one that goes
+//! on from an earlier result.
 //!
 //! Run with `cargo bench -p skylog-core --bench filter`. The file is what
 //! `generate-log` writes without options, made if it is missing or of
@@ -25,6 +26,8 @@ const FILE_BYTES: u64 = 8_000_000_000;
 const GENERATED_LINES: u64 = 16_000_000;
 /// Lines that `combine_after` adds to an earlier result.
 const LINES_MORE: u64 = 1_000_000;
+/// Lines that `file_after` looks at after an earlier result.
+const LINES_AFTER: u64 = 1_000;
 /// Lines on one screen.
 const SCREEN: u64 = 100;
 /// How many places `jump` goes to before it starts over.
@@ -156,6 +159,18 @@ fn filter(c: &mut Criterion) {
     });
 
     let info_matches = scan(&log, &info);
+    let cut = info_matches.first(LINES - LINES_AFTER);
+    group.bench_function("file_after INFO, the last 1,000 lines", |b| {
+        b.iter(|| {
+            Scan::file_after(&log, black_box(&info), black_box(&cut))
+                .wait()
+                .expect("the scan completes")
+        });
+    });
+    assert_eq!(
+        Scan::file_after(&log, &info, &cut).wait().as_ref(),
+        Ok(&info_matches)
+    );
     let worker_matches = scan(&log, &worker);
     let took = regex(r"took 4\d{3}ms");
     let took_matches = scan(&log, &took);

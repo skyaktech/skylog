@@ -20,6 +20,7 @@ bench = false
 
 [dependencies]
 memchr.workspace = true
+notify.workspace = true
 rayon.workspace = true
 regex.workspace = true
 regex-automata.workspace = true

@@ -39,8 +39,17 @@ impl LineMap {
     }
 }
 
-/// The maps of the long lines read last, by the offset where each line
-/// starts. The least recently used goes first.
+/// Which line a map is of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(super) struct MapKey {
+    /// Where the line starts.
+    pub start: u64,
+    /// Where the log ends, if that is in the line. It may grow, and then
+    /// has another map.
+    pub open_end: Option<u64>,
+}
+
+/// The maps of the long lines read last. The least recently used goes first.
 #[derive(Debug, Default)]
 pub(super) struct LineMaps {
     maps: Mutex<Maps>,
@@ -48,42 +57,42 @@ pub(super) struct LineMaps {
 
 #[derive(Debug, Default)]
 struct Maps {
-    /// Line start to the map and when it was last used.
-    by_start: HashMap<u64, (Arc<LineMap>, u64)>,
-    /// When each map was last used, to its line start.
-    by_use: BTreeMap<u64, u64>,
+    /// Line to the map and when it was last used.
+    by_line: HashMap<MapKey, (Arc<LineMap>, u64)>,
+    /// When each map was last used, to its line.
+    by_use: BTreeMap<u64, MapKey>,
     bytes: usize,
     clock: u64,
 }
 
 impl LineMaps {
-    pub fn get(&self, start: u64) -> Option<Arc<LineMap>> {
+    pub fn get(&self, line: MapKey) -> Option<Arc<LineMap>> {
         let mut guard = self.lock();
         let maps = &mut *guard;
         maps.clock += 1;
-        let (map, used) = maps.by_start.get_mut(&start)?;
+        let (map, used) = maps.by_line.get_mut(&line)?;
         maps.by_use.remove(used);
         *used = maps.clock;
-        maps.by_use.insert(maps.clock, start);
+        maps.by_use.insert(maps.clock, line);
         Some(Arc::clone(map))
     }
 
-    pub fn insert(&self, start: u64, map: Arc<LineMap>) {
+    pub fn insert(&self, line: MapKey, map: Arc<LineMap>) {
         let mut guard = self.lock();
         let maps = &mut *guard;
         maps.clock += 1;
         let now = maps.clock;
         maps.bytes += map.bytes();
-        if let Some((old, used)) = maps.by_start.insert(start, (map, now)) {
+        if let Some((old, used)) = maps.by_line.insert(line, (map, now)) {
             maps.bytes -= old.bytes();
             maps.by_use.remove(&used);
         }
-        maps.by_use.insert(now, start);
-        while maps.bytes > MAPS_BYTES && maps.by_start.len() > 1 {
+        maps.by_use.insert(now, line);
+        while maps.bytes > MAPS_BYTES && maps.by_line.len() > 1 {
             let Some((_, oldest)) = maps.by_use.pop_first() else {
                 break;
             };
-            if let Some((old, _)) = maps.by_start.remove(&oldest) {
+            if let Some((old, _)) = maps.by_line.remove(&oldest) {
                 maps.bytes -= old.bytes();
             }
         }

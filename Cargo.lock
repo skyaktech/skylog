@@ -6716,6 +6716,7 @@ version = "0.1.0"
 dependencies = [
  "criterion",
  "memchr",
+ "notify",
  "proptest",
  "rayon",
  "regex",

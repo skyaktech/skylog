@@ -1,21 +1,25 @@
 //! Opening an 8 GB log of 64M lines and reading lines from it, with the file
-//! in the RAM cache, at once and in the background. Then parts of a line of
-//! 100 MB, as a frame draws them.
+//! in the RAM cache, at once, in the background and followed. Then parts of a
+//! line of 100 MB, as a frame draws them, and lines appended to a file of 1M
+//! lines that is followed.
 //!
 //! Run with `cargo bench -p skylog-core`. The files are what `generate-log`
 //! writes without options, and with `--lines 1 --line-bytes 100000000`. They
 //! stay in cargo's target folder for the next run, and are made again if
-//! missing or of another size.
+//! missing or of another size. The file that grows is written for each run and
+//! removed after it.
 
 use std::hint::black_box;
+use std::io::Write;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Arc, OnceLock, Weak, mpsc};
 use std::time::Duration;
 use std::{fs, io, thread};
 
 use criterion::{BatchSize, Criterion, SamplingMode, criterion_group, criterion_main};
-use skylog_core::file::{FileLog, Indexing};
+use skylog_core::file::{FileLog, FollowOptions, Following, Indexing};
 use skylog_core::source::LineSource;
 
 const LINES: u64 = 64_000_000;
@@ -26,6 +30,10 @@ const SCREEN: u64 = 100;
 const LONG_LINE_BYTES: u64 = 100_000_000;
 /// Columns of one wide screen.
 const SCREEN_COLUMNS: u64 = 400;
+/// Lines of the file that grows, before it does.
+const GROWING_LINES: u64 = 1_000_000;
+/// What is appended to it in all stays below this.
+const MOST_APPENDED: u64 = 1_000_000_000;
 /// How many places `jump` goes to before it starts over.
 const PLACES: usize = 4096;
 
@@ -64,6 +72,51 @@ fn generated(name: &str, size: u64, options: &[&str]) -> PathBuf {
     path
 }
 
+/// A log of `GROWING_LINES` lines that a bench appends to, through a handle
+/// that stays open. It is removed at the end.
+struct Growing {
+    path: PathBuf,
+    file: fs::File,
+    lines: u64,
+    appended: u64,
+}
+
+impl Growing {
+    fn new() -> Self {
+        let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("skylog-bench-growing.log");
+        let mut bytes = Vec::new();
+        for i in 0..GROWING_LINES {
+            writeln!(bytes, "{i:>10} a line of a log that grows").expect("write to memory");
+        }
+        fs::write(&path, bytes).expect("write the log that grows");
+        let file = fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .expect("open the log that grows");
+        Self {
+            path,
+            file,
+            lines: GROWING_LINES,
+            appended: 0,
+        }
+    }
+
+    /// Appends `count` lines with one write.
+    fn append(&mut self, count: u64) {
+        let text = "an appended line of a log that grows\n".repeat(count as usize);
+        self.file.write_all(text.as_bytes()).expect("append lines");
+        self.lines += count;
+        self.appended += text.len() as u64;
+        assert!(self.appended < MOST_APPENDED, "appended too much");
+    }
+}
+
+impl Drop for Growing {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
 /// `PLACES` numbers below `below`, spread evenly, the same in every run.
 fn places(below: u64) -> Vec<u64> {
     // SplitMix64 from a fixed seed.
@@ -97,6 +150,20 @@ fn wait_until_finished(indexing: &Indexing) {
     }
 }
 
+fn follow(path: &Path) -> Following {
+    FileLog::follow(path, FollowOptions::default(), || ()).expect("follow the log")
+}
+
+fn wait_until_caught_up(following: &Following) {
+    loop {
+        let progress = following.progress();
+        if progress.indexed == progress.total {
+            return;
+        }
+        thread::yield_now();
+    }
+}
+
 fn file(c: &mut Criterion) {
     let path = log_file();
     let mut group = c.benchmark_group("file");
@@ -116,6 +183,13 @@ fn file(c: &mut Criterion) {
                 .expect("index the log")
         });
     });
+    group.bench_function("follow until it has caught up", |b| {
+        b.iter(|| {
+            let following = follow(black_box(&path));
+            wait_until_caught_up(&following);
+            following
+        });
+    });
 
     group.sampling_mode(SamplingMode::Auto);
     group.sample_size(100);
@@ -125,6 +199,19 @@ fn file(c: &mut Criterion) {
             let indexing = FileLog::open_in_background(black_box(&path)).expect("open the log");
             let snapshot = loop {
                 let snapshot = indexing.snapshot();
+                if snapshot.line_count() >= SCREEN {
+                    break snapshot;
+                }
+                thread::yield_now();
+            };
+            read_screen(&snapshot, 0)
+        });
+    });
+    group.bench_function("follow, first 100 lines", |b| {
+        b.iter(|| {
+            let following = follow(black_box(&path));
+            let snapshot = loop {
+                let snapshot = following.snapshot();
                 if snapshot.line_count() >= SCREEN {
                     break snapshot;
                 }
@@ -209,5 +296,58 @@ fn long_line(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, file, long_line);
+fn growing(c: &mut Criterion) {
+    let mut group = c.benchmark_group("growing");
+    // Short, so that not too much is appended.
+    group.warm_up_time(Duration::from_millis(500));
+    group.measurement_time(Duration::from_secs(2));
+
+    let mut log = Growing::new();
+    let options = FollowOptions {
+        events: false,
+        poll: None,
+        ..FollowOptions::default()
+    };
+    let following = FileLog::follow(&log.path, options, || ()).expect("follow the log");
+    wait_until_caught_up(&following);
+    group.bench_function("100 lines appended, check until indexed", |b| {
+        b.iter(|| {
+            log.append(SCREEN);
+            let len = following.check().expect("read the length");
+            while following.progress().indexed < len {
+                thread::yield_now();
+            }
+        });
+    });
+    assert_eq!(following.snapshot().line_count(), log.lines);
+    drop(following);
+
+    let options = FollowOptions {
+        poll: None,
+        ..FollowOptions::default()
+    };
+    let (sender, receiver) = mpsc::channel();
+    let known = Arc::new(OnceLock::<Weak<Following>>::new());
+    let of_callback = Arc::clone(&known);
+    let following = FileLog::follow(&log.path, options, move || {
+        if let Some(following) = of_callback.get().and_then(Weak::upgrade) {
+            let _ = sender.send(following.snapshot().line_count());
+        }
+    });
+    let following = Arc::new(following.expect("follow the log"));
+    known.set(Arc::downgrade(&following)).expect("set once");
+    wait_until_caught_up(&following);
+    // Long enough for the watcher to start.
+    thread::sleep(Duration::from_millis(500));
+    group.bench_function("1 line appended, events until a callback has it", |b| {
+        b.iter(|| {
+            log.append(1);
+            while receiver.recv().expect("the log is followed") < log.lines {}
+        });
+    });
+
+    group.finish();
+}
+
+criterion_group!(benches, file, long_line, growing);
 criterion_main!(benches);

@@ -170,6 +170,21 @@ Searching (M4-1, `cargo bench -p skylog-core --bench search`, M4 Max, 16 threads
 
 Against the baseline `before-m4-1`, no bench of `filter` got slower by more than 1 %. Those of `file` are within 6 %, but for `snapshot()` of the complete index: 8.8 ns where it was 8.0 ns.
 
+Following a file (M5-1, `cargo bench -p skylog-core`, M4 Max, 16 threads, release build). The 8 GB file, in the RAM cache, and for what is appended a file of 1M lines. Median:
+
+| Operation | Time | Limit |
+|---|---|---|
+| `follow` until it has caught up | 0.091 s | 0.5 s |
+| `follow` until the first 100 lines are read | 3.9 to 4.9 ms | 20 % more than `open_in_background` |
+| By hand: 100 lines appended, `check()`, until they are indexed | 0.024 ms | 5 ms |
+| Events only: one line appended, until a snapshot in the callback has it | 6.0 ms | 100 ms |
+| `Scan::file_after` of `INFO`, the last 1,000 lines after an earlier result | 0.23 ms | 10 ms |
+
+- The first 100 lines: four runs of the benches of opening took 33 %, 13 %, 2 % and 5 % more than `open_in_background`, which itself took 3.5 to 4.6 ms in them. Run alone, three times, with and without events, the two were within 4 % of each other. So the 33 % of the first run was the drift between two benches, not the watcher.
+- Most of the 6 ms after an event is a pause on purpose: events cause a look at the file every 5 ms at most.
+- Against the baseline `before-m5-1`, no bench of `file`, `filter` or `search` got slower by more than 3 %.
+- On macOS 27, FSEvents told of no write in 3 s while the writer kept the file open, only once it was closed. kqueue told of each write within 0.2 ms. So `notify` is built with `macos_kqueue`.
+
 ## Targets (8 GB file, M4 Max, cached)
 
 - First screen: < 100 ms, before indexing ends
@@ -190,7 +205,7 @@ Two crates: `skylog-core` (no UI, fully testable) and `skylog` (app).
 - **Filter**: each chip scans once and caches its matching lines as a compressed bitmap (`roaring`). Result = any include matches, minus all excludes. No includes = all lines. Toggling only recombines bitmaps.
 - **Matching**: line by line with `regex::bytes`, a matcher of its own per job, on the bytes of the line without its line ending. Exact where `grep-regex` over whole chunks is not (`\A`, `\z`, `\r`, `$` before `\r\n`), and as fast. Each chunk of 4 MiB is a job on the pool and holds the lines that start in it; matches are merged in file order, so they grow from the start. No lookaround or backreferences.
 - **Find**: separate from filter. Searches forward/back from the cursor, stops at first hit. If there is none up to the end of the log, it goes on from the other end, back to where it started, and the hit tells so. It can be kept to the lines of a set, such as those that pass the chips. Pieces start small and one at a time, and grow while nothing is found.
-- **Follow**: file events + polling fallback. Append: index and filter only the new bytes, redo the last partial line. Shrunk or replaced file: reload.
+- **Follow**: `FileLog::follow` (M5-1) indexes a file in the background and then only what is appended to it, and calls back after each change. It hears of writes through file events (kqueue on macOS) and reads the length once a second anyway: the polls stay on next to the events, because nobody can tell whether events come, as on a network disk. Snapshots never change. `Scan::file_after` goes on from an earlier result cut to the complete lines, and so reads the last line again if it was open. Still to do: a shrunk or replaced file is loaded again.
 - **Threads**: work on a `rayon` pool, every job cancellable. UI receives immutable snapshots, at most one per frame.
 
 ### UI
@@ -212,7 +227,7 @@ Riskiest first. Each ends in something runnable. From M1 on, built with skymill,
 | M2 | Open real files, select, copy, go to line, horizontal scroll, themes | 8 GB file usable while indexing |
 | M3 | Chips, split pane, sync, in-place toggle, progress, cancel. Coloring what a chip matches is a spec of its own after the in-place toggle. Chips, split pane, sync and the in-place toggle are done (M3-1 to M3-3), progress and cancel with M3-4, coloring what a chip matches with M3-5, and with it M3 | Filter targets met, UI never blocks |
 | M4 | Find with highlight, next/previous. The search in core is done (M4-1), the find bar in the app with M4-2, and with it M4 | Works in both panes |
-| M5 | Follow, rotation, truncation | Survives append, truncate and replace tests |
+| M5 | Follow, rotation, truncation. Following a file that grows is done in core with M5-1 | Survives append, truncate and replace tests |
 | M6 | Highlighters, marks, minimap | Rules saved and reloaded |
 | M7 | Tabs, session restore, CLI args, drag and drop. One path as argument works since M2; dropping files and more than one path are still to do. With a second window, `Filter in Place` gets the checkmark of the window in front: today it has that of the window that switched last (finding 23 of #23) | Restart restores files, filters, marks, position |
 | M8 | `.app`/`.dmg`, `.log` association, README, licenses | Clean Mac installs and runs it |
