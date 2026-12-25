@@ -48,6 +48,9 @@ printf 'key end\nscreenshot /tmp/end.png\nquit\n' |
   GPUI_KIT_DRIVER=stdin cargo run --features driver
 ```
 
+- The window is hidden then, and a hidden window draws only when a command comes. What the app draws by itself, as lines that come to a followed file, looks late or missing. `GPUI_KIT_DRIVER_FOREGROUND=1` shows the window, and it then draws as for a user.
+- A release build ignores the driver. Add `--config 'profile.release.debug-assertions=true'` to the build.
+
 ## Rules
 
 - klogg and glogg are GPL. Never copy their code.

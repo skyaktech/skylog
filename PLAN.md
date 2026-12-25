@@ -190,7 +190,10 @@ Following in the app (M5-3), on another machine than all the numbers above: an M
 - `cargo bench -p skylog --bench scroll`: no bench got slower by more than 2 % against the baseline `before-m5-3`.
 - `cargo bench -p skylog-core --bench filter`, the commit before and now: `Scan::file_after` of `INFO` for the last 1,000 lines 0.35 ms and 0.077 ms, as what was found before is no longer copied. All others are within 3 %.
 - Two chips, split, `Follow` on, a copy of the 8 GB file, and 10,000 lines appended per second for 30 seconds: layout and paint of both panes per frame 0.50 ms in the median, 2.3 ms for 99 %, 4.3 ms at most, in 9,188 frames. This is a release build of a headless test, with the text system of the tests and without a GPU, so it is not what the running app takes.
-- Still to do, as no window could be opened on that machine: the same in the running app, its CPU while nothing is written, the screenshots, and a rotation and a cut by hand.
+- The same in the running app, later, on an M4 Max, through the `driver` feature with `GPUI_KIT_DRIVER_FOREGROUND=1`: without it the window is hidden, and a hidden window draws only when a command comes, so chips and panes look as if they lag. A copy of the 8 GB file, two chips, split, `Follow` on, 10,000 lines appended per second for 15 seconds, and no command meanwhile: afterwards both chips, the left text and both panes are at the last line. The app takes 53 % of one core meanwhile, all threads, in a release build with debug assertions, which the driver needs. Without chips and `Follow` it takes 6 %.
+- CPU while nothing is written: 0.1 % of one core, and 1.3 % while the filter field has the keys and its caret blinks.
+- By hand: the file renamed, appended to through the open handle, and written anew: `File is gone`, the new line, then the new file with the chips counted anew. Cut to nothing at `Indexing 51%`: `0 lines`, `0 bytes`, then the lines appended after it.
+- Not measured: layout and paint per frame in the running app. Nothing in the app tells it.
 
 ## Targets (8 GB file, M4 Max, cached)
 
