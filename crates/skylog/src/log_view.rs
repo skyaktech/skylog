@@ -21,6 +21,7 @@ use gpui_kit::{
 use skylog_core::{
     columns,
     filter::{Matches, Pattern},
+    marks::Marks,
     scroll::{ColumnPosition, ScrollPosition, Viewport},
     selection::{self, COPY_LIMIT, CopyError, Copying, TextPosition},
     source::{LinePart, LineSource},
@@ -51,6 +52,11 @@ pub const ID: &str = "log-view";
 /// The key context of the pane.
 pub const KEY_CONTEXT: &str = "LogView";
 
+/// How wide the margin at the left edge is, left of the line numbers.
+const MARGIN_WIDTH: Pixels = px(16.);
+/// How wide and how high the dot of a marked line is.
+const MARK_SIZE: Pixels = px(8.);
+/// Between the line numbers and the text.
 const GUTTER_PADDING: Pixels = px(10.);
 /// How wide the strip at the left edge is.
 const STRIP_WIDTH: Pixels = px(3.);
@@ -118,6 +124,8 @@ pub struct LogView {
     strips: Option<Strips>,
     /// The color of the strips, kept while there are none.
     strip_color: Hsla,
+    /// The lines that get a dot. `None` if there are none.
+    marks: Option<Rc<Marks>>,
     position: ScrollPosition,
     viewport: Viewport,
     column: ColumnPosition,
@@ -167,7 +175,8 @@ impl Selecting {
         }
     }
 
-    fn range(&self) -> Range<TextPosition> {
+    /// From the earlier to the later place. Empty if it selects nothing.
+    pub fn range(&self) -> Range<TextPosition> {
         self.anchor.start.min(self.head.start)..self.anchor.end.max(self.head.end)
     }
 
@@ -307,6 +316,8 @@ pub struct Frame {
     /// at the bottom is below it.
     pub bounds: Bounds<Pixels>,
     pub rows: Vec<Row>,
+    /// The margin for marks, at the left edge of the pane.
+    pub marks: Bounds<Pixels>,
     /// Where log text may appear: between line numbers and scrollbar.
     pub text: Bounds<Pixels>,
     pub track: Bounds<Pixels>,
@@ -318,6 +329,7 @@ pub struct Frame {
     /// `None` when every visible line fits and the log is at column 0.
     pub bottom_thumb: Option<Bounds<Pixels>>,
     pub strip_color: Hsla,
+    pub mark_color: Hsla,
     /// Whether the selection is a hit with a color of its own, which is
     /// drawn over the color of the selection.
     pub selection_is_hit: bool,
@@ -337,6 +349,8 @@ pub struct Row {
     pub highlights: Vec<Highlighted>,
     /// At the left edge of the pane, if the line has a strip.
     pub strip: Option<Bounds<Pixels>>,
+    /// The dot, if the line is marked.
+    pub mark: Option<Bounds<Pixels>>,
 }
 
 /// Characters shaped together.
@@ -362,6 +376,7 @@ impl LogView {
             hits: None,
             strips: None,
             strip_color: Hsla::transparent_black(),
+            marks: None,
             position: ScrollPosition::TOP,
             viewport,
             column: ColumnPosition::default(),
@@ -521,6 +536,13 @@ impl LogView {
         cx.notify();
     }
 
+    /// The lines that get a dot in the margin, by their number in the whole
+    /// log, see [`LineSource::number`].
+    pub fn set_marks(&mut self, marks: Option<Rc<Marks>>, cx: &mut Context<Self>) {
+        self.marks = marks.filter(|marks| !marks.is_empty());
+        cx.notify();
+    }
+
     /// Selects `line`, counted from 0, as a click on its number does, and
     /// scrolls its middle to the middle of the rows, or as far as scrolling
     /// goes. Does nothing past the last line.
@@ -615,21 +637,47 @@ impl LogView {
     /// selected nothing, or else the start of the top line. For whole lines,
     /// both are the start of the first one.
     pub fn search_place(&self) -> Range<TextPosition> {
-        let selecting = self.selecting.as_ref();
-        let range = selecting.map(|selecting| (selecting.range(), selecting.is_of_lines()));
-        match range {
-            Some((range, whole)) if self.is_visible(range.start.line) => {
-                let end = if whole { range.start } else { range.end };
-                range.start..end
+        self.chosen_place().unwrap_or_else(|| {
+            let top = TextPosition {
+                line: self.position.line,
+                column: 0,
+            };
+            top..top
+        })
+    }
+
+    /// The place of [`LogView::search_place`] if a selection or a click made
+    /// it. `None` if it is the start of the top line.
+    pub fn chosen_place(&self) -> Option<Range<TextPosition>> {
+        let selecting = self.selecting.as_ref()?;
+        let range = selecting.range();
+        self.is_visible(range.start.line).then(|| {
+            let end = if selecting.is_of_lines() {
+                range.start
+            } else {
+                range.end
+            };
+            range.start..end
+        })
+    }
+
+    /// The lines of the selection: those of which copying takes a character
+    /// or the line ending. If nothing is selected, the line where the last
+    /// click selected nothing, if it is at least partly visible.
+    pub fn selected_lines(&self) -> Option<Range<u64>> {
+        let Range { start, end } = self.selecting.as_ref()?.range();
+        let after = if start == end {
+            if !self.is_visible(start.line) {
+                return None;
             }
-            _ => {
-                let top = TextPosition {
-                    line: self.position.line,
-                    column: 0,
-                };
-                top..top
-            }
-        }
+            start.line + 1
+        } else if end.column == 0 {
+            end.line
+        } else {
+            end.line + 1
+        };
+        let lines = start.line..after.min(self.source.line_count());
+        (!lines.is_empty()).then_some(lines)
     }
 
     fn center(&mut self, line: u64, cx: &mut Context<Self>) {
@@ -987,6 +1035,16 @@ impl LogView {
         cx.notify();
     }
 
+    /// A press of the left button in the margin. Below the last line nothing
+    /// happens.
+    fn press_margin(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        if let Some((line, _)) = self.under(at)
+            && line < self.source.line_count()
+        {
+            cx.emit(MarginPressed { line });
+        }
+    }
+
     /// A press of the left button on a line number. Below the last line
     /// there is none, and nothing happens.
     fn press_number(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
@@ -1207,7 +1265,8 @@ impl LogView {
             point(pane.right() - SCROLLBAR_WIDTH, pane.top()),
             size(SCROLLBAR_WIDTH, pane.size.height),
         );
-        let text_left = pane.left() + gutter_width + GUTTER_PADDING * 2.;
+        let margin = Bounds::new(pane.origin, size(MARGIN_WIDTH, pane.size.height));
+        let text_left = margin.right() + gutter_width + GUTTER_PADDING;
         let text = Bounds::from_corners(
             point(text_left, pane.top()),
             point(track.left().max(text_left), pane.bottom()),
@@ -1284,17 +1343,25 @@ impl LogView {
                     .as_ref()
                     .filter(|strips| strips.lines.contains(line))
                     .map(|_| Bounds::new(point(pane.left(), top), size(STRIP_WIDTH, line_height)));
+                let number = self.source.number(line);
+                let mark = self
+                    .marks
+                    .as_ref()
+                    .filter(|marks| marks.contains(number))
+                    .map(|_| {
+                        let left = margin.left() + (MARGIN_WIDTH - MARK_SIZE) / 2.;
+                        let upper = top + (line_height - MARK_SIZE) / 2.;
+                        Bounds::new(point(left, upper), size(MARK_SIZE, MARK_SIZE))
+                    });
                 let row = Row {
                     line,
                     top,
-                    number: shape(
-                        self.source.number(line).saturating_add(1).to_string(),
-                        style.line_number,
-                    ),
+                    number: shape(number.saturating_add(1).to_string(), style.line_number),
                     text,
                     selected,
                     highlights,
                     strip,
+                    mark,
                 };
                 top += style.line_height;
                 row
@@ -1338,6 +1405,7 @@ impl LogView {
         let frame = Rc::new(Frame {
             bounds: pane,
             rows,
+            marks: margin,
             text,
             track,
             thumb,
@@ -1345,6 +1413,7 @@ impl LogView {
             bottom_track,
             bottom_thumb,
             strip_color: self.strip_color,
+            mark_color: style.text,
             selection_is_hit: current.is_some(),
         });
         self.frame = Some(frame.clone());
@@ -1704,6 +1773,15 @@ pub struct Pressed {
 
 impl EventEmitter<Pressed> for LogView {}
 
+/// Sent when the left button is pressed in the margin, beside a line. The line
+/// is counted from 0 in the lines the pane shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MarginPressed {
+    pub line: u64,
+}
+
+impl EventEmitter<MarginPressed> for LogView {}
+
 /// Sent when it was kept at its end, see [`LogView::keep_at_end`], and was
 /// scrolled away from there. It is kept no longer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1855,6 +1933,9 @@ impl Element for LogElement {
                 for strip in frame.rows.iter().filter_map(|row| row.strip) {
                     window.paint_quad(fill(strip, frame.strip_color));
                 }
+                for mark in frame.rows.iter().filter_map(|row| row.mark) {
+                    window.paint_quad(fill(mark, frame.mark_color).corner_radii(MARK_SIZE / 2.));
+                }
             });
             let mask = Some(ContentMask { bounds: frame.text });
             window.with_content_mask(mask, |window| {
@@ -1939,9 +2020,11 @@ impl LogElement {
                 && at.x < frame.text.right()
             {
                 // The click that brings the window to the front selects
-                // nothing.
+                // and marks nothing.
                 view.update(cx, |view, cx| {
-                    if at.x < frame.text.left() {
+                    if at.x < frame.marks.right() {
+                        view.press_margin(at, cx);
+                    } else if at.x < frame.text.left() {
                         view.press_number(event, cx);
                     } else {
                         view.press_text(event, cx);

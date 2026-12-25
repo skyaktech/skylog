@@ -1,8 +1,9 @@
 //! Sets of lines, compressed, that never change once made.
 //!
 //! A set is a list of parts in line order, each the lines of a stretch of
-//! the log as offsets from where it starts. A scan adds parts at the end, so
-//! that a snapshot shares every part with the ones before.
+//! the log. A scan adds parts at the end, so that a snapshot shares every part
+//! with the ones before. It keeps lines as offsets from where the part starts,
+//! and combining makes parts that hold the lines as they are.
 
 use std::fmt;
 use std::ops::Range;
@@ -30,15 +31,17 @@ pub struct Matches {
 #[derive(Debug)]
 pub(super) struct Part {
     pub from: u64,
+    /// What the offsets count from: `from`, or 0 if they are the lines.
+    pub base: u64,
     /// Lines in the parts before.
     pub before: u64,
-    /// Offsets from `from`.
+    /// Offsets from `base`.
     pub offsets: RoaringTreemap,
 }
 
 impl Part {
     fn lines(&self) -> impl Iterator<Item = u64> + '_ {
-        self.offsets.iter().map(|offset| self.from + offset)
+        self.offsets.iter().map(|offset| self.base + offset)
     }
 }
 
@@ -53,6 +56,7 @@ impl Matches {
         Self::from_parts(
             vec![Arc::new(Part {
                 from: 0,
+                base: 0,
                 before: 0,
                 offsets: lines,
             })],
@@ -89,12 +93,13 @@ impl Matches {
             && last
                 .offsets
                 .max()
-                .is_some_and(|max| max >= lines - last.from)
+                .is_some_and(|max| max >= lines - last.base)
         {
             let mut offsets = last.offsets.clone();
-            offsets.remove_range(lines - last.from..);
+            offsets.remove_range(lines - last.base..);
             *last = Arc::new(Part {
                 from: last.from,
+                base: last.base,
                 before: last.before,
                 offsets,
             });
@@ -124,7 +129,7 @@ impl Matches {
         line < self.scanned
             && self
                 .part_of(line)
-                .is_some_and(|part| part.offsets.contains(line - part.from))
+                .is_some_and(|part| part.offsets.contains(line - part.base))
     }
 
     /// The n-th line, counted from 0, in rising order.
@@ -136,7 +141,7 @@ impl Matches {
         let part = &self.parts[after.checked_sub(1)?];
         part.offsets
             .select(n - part.before)
-            .map(|offset| part.from + offset)
+            .map(|offset| part.base + offset)
     }
 
     /// How many lines are below `line`.
@@ -146,7 +151,7 @@ impl Matches {
             None => 0,
             Some(index) => {
                 let part = &self.parts[index];
-                part.before + part.offsets.rank(line - part.from - 1)
+                part.before + part.offsets.rank(line - part.base - 1)
             }
         }
     }
@@ -167,17 +172,17 @@ impl Matches {
             .iter()
             .flat_map(move |part| {
                 let mut offsets = part.offsets.iter();
-                offsets.advance_to(range.start.saturating_sub(part.from));
+                offsets.advance_to(range.start.saturating_sub(part.base));
                 // The part starts before the end of the range.
-                offsets.advance_back_to(range.end - part.from - 1);
-                offsets.map(|offset| part.from + offset)
+                offsets.advance_back_to(range.end - part.base - 1);
+                offsets.map(|offset| part.base + offset)
             })
     }
 
-    /// The lines in `range`, as offsets from its start. Looks only at the
-    /// parts that hold lines in it, and only at those lines.
-    fn offsets_in(&self, range: Range<u64>) -> RoaringTreemap {
-        let mut offsets = RoaringTreemap::new();
+    /// The lines in `range` as one map. Looks only at the parts that hold
+    /// lines in it, and only at those lines.
+    fn treemap_in(&self, range: Range<u64>) -> RoaringTreemap {
+        let mut found = RoaringTreemap::new();
         let first = self
             .parts
             .partition_point(|part| part.from <= range.start)
@@ -187,17 +192,39 @@ impl Matches {
                 break;
             }
             let mut lines = part.offsets.iter();
-            lines.advance_to(range.start.saturating_sub(part.from));
-            let end = range.end - part.from;
+            lines.advance_to(range.start.saturating_sub(part.base));
+            let end = range.end - part.base;
             // `extend`, not `append`: appending to a bitmap container looks
             // for its largest value each time, through all of it.
-            offsets.extend(
+            found.extend(
                 lines
                     .take_while(|&offset| offset < end)
-                    .map(|offset| part.from + offset - range.start),
+                    .map(|offset| part.base + offset),
             );
         }
-        offsets
+        found
+    }
+
+    /// Those of `lines` that it holds too. Does not go through the lines one
+    /// by one if it is a result of `combine` or `combine_after`.
+    pub(crate) fn intersection(&self, lines: &RoaringTreemap) -> RoaringTreemap {
+        let mut found = RoaringTreemap::new();
+        let (Some(first), Some(last)) = (lines.min(), lines.max()) else {
+            return found;
+        };
+        let start = self
+            .parts
+            .partition_point(|part| part.from <= first)
+            .saturating_sub(1);
+        let after = self.parts.partition_point(|part| part.from <= last);
+        for part in &self.parts[start.min(after)..after] {
+            if part.base == 0 {
+                found |= &part.offsets & lines;
+            } else {
+                found.extend(part.lines().filter(|&line| lines.contains(line)));
+            }
+        }
+        found
     }
 
     /// The same lines in few parts, which `combine` reads fastest: in one if
@@ -212,12 +239,12 @@ impl Matches {
     /// The lines as one map.
     fn to_treemap(&self) -> RoaringTreemap {
         match &*self.parts {
-            [part] if part.from == 0 => part.offsets.clone(),
+            [part] if part.base == 0 => part.offsets.clone(),
             parts => {
-                // A first part from line 0 is taken as it is, which is most
+                // A first part that holds lines is taken as it is, which is most
                 // of the lines when a scan goes on after an earlier result.
                 let (mut lines, rest) = match parts {
-                    [first, rest @ ..] if first.from == 0 => (first.offsets.clone(), rest),
+                    [first, rest @ ..] if first.base == 0 => (first.offsets.clone(), rest),
                     _ => (RoaringTreemap::new(), parts),
                 };
                 // Not `append`, which is slow on bitmap containers.
@@ -251,10 +278,11 @@ fn join_last(parts: &mut Vec<Arc<Part>>, kept: usize, limit: u64) {
     let mut offsets = head.offsets.clone();
     // Not `append`, which is slow on bitmap containers.
     for part in &rest {
-        offsets.extend(part.lines().map(|line| line - head.from));
+        offsets.extend(part.lines().map(|line| line - head.base));
     }
     parts[first] = Arc::new(Part {
         from: head.from,
+        base: head.base,
         before: head.before,
         offsets,
     });
@@ -309,7 +337,7 @@ pub fn combine(sets: &[(Role, &Matches)], lines: u64) -> Matches {
     };
     for (_, set) in sets.iter().filter(|(role, _)| *role == Role::Exclude) {
         for part in set.parts() {
-            if part.from == 0 {
+            if part.base == 0 {
                 result -= &part.offsets;
             } else {
                 let shifted: RoaringTreemap = part.lines().collect();
@@ -336,29 +364,30 @@ pub fn combine_after(sets: &[(Role, &Matches)], lines: u64, earlier: &Matches) -
     }
     let range = from..scanned;
     let mut includes = sets.iter().filter(|(role, _)| *role == Role::Include);
-    let mut offsets = match includes.next() {
+    let mut found = match includes.next() {
         None => {
             let mut all = RoaringTreemap::new();
-            all.insert_range(0..scanned - from);
+            all.insert_range(range.clone());
             all
         }
         Some((_, first)) => {
-            let mut offsets = first.offsets_in(range.clone());
+            let mut found = first.treemap_in(range.clone());
             for (_, set) in includes {
-                offsets |= set.offsets_in(range.clone());
+                found |= set.treemap_in(range.clone());
             }
-            offsets
+            found
         }
     };
     for (_, set) in sets.iter().filter(|(role, _)| *role == Role::Exclude) {
-        offsets -= set.offsets_in(range.clone());
+        found -= set.treemap_in(range.clone());
     }
     let mut parts = earlier.parts().to_vec();
-    if !offsets.is_empty() {
+    if !found.is_empty() {
         parts.push(Arc::new(Part {
             from,
+            base: 0,
             before: earlier.len(),
-            offsets,
+            offsets: found,
         }));
         let kept = parts.len() - 1;
         join_last(&mut parts, kept, JOINED_LIMIT);

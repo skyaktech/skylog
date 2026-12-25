@@ -30,7 +30,11 @@ actions!(
         Find,
         FindNext,
         FindPrevious,
-        Follow
+        Follow,
+        ToggleMark,
+        NextMark,
+        PreviousMark,
+        ClearMarks
     ]
 );
 
@@ -99,6 +103,10 @@ pub fn init(cx: &mut App) {
             FocusMatchesPane,
             Some(log_view::KEY_CONTEXT),
         ),
+        // A text field has keys of its own for two of these.
+        KeyBinding::new("cmd-d", ToggleMark, Some(log_view::KEY_CONTEXT)),
+        KeyBinding::new("cmd-]", NextMark, Some(log_view::KEY_CONTEXT)),
+        KeyBinding::new("cmd-[", PreviousMark, Some(log_view::KEY_CONTEXT)),
     ]);
     cx.on_action(|_: &Quit, cx| cx.quit());
     set_menus(false, ScanItem::Grey, false, cx);
@@ -146,6 +154,12 @@ pub(crate) fn set_menus(in_place: bool, scan: ScanItem, follows: bool, cx: &mut 
         Menu::new("Go").items([
             MenuItem::action("Go to Line…", GoToLine),
             MenuItem::action("Follow", Follow).checked(follows),
+        ]),
+        Menu::new("Marks").items([
+            MenuItem::action("Toggle Mark", ToggleMark),
+            MenuItem::action("Next Mark", NextMark),
+            MenuItem::action("Previous Mark", PreviousMark),
+            MenuItem::action("Clear All Marks", ClearMarks),
         ]),
     ]);
 }

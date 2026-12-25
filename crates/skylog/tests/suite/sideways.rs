@@ -783,9 +783,9 @@ fn ac9_it_stops_where_the_longest_visible_line_ends(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn ac9_lines_that_fit_do_not_move(cx: &mut TestAppContext) {
-    // 93 columns are 558 pixels, and the text is 562 wide.
-    let mut pane = Pane::lines(vec![ascii(50, 0), ascii(93, 1)], cx);
-    assert!(93.0 * pane.column_width() <= pane.text_width());
+    // 92 columns are 552 pixels, and the text is 556 wide.
+    let mut pane = Pane::lines(vec![ascii(50, 0), ascii(92, 1)], cx);
+    assert!(92.0 * pane.column_width() <= pane.text_width());
     pane.wheel(-100.0, 0.0);
     pane.assert_column(ColumnPosition::default(), "after scrolling right");
 }

@@ -410,6 +410,7 @@ impl Task {
                     let before = len;
                     len += offsets.len();
                     parts.push(Arc::new(Part {
+                        base: from,
                         from,
                         before,
                         offsets,
