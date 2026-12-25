@@ -3,7 +3,7 @@
 //! and knows nothing about where lines come from.
 
 use std::{
-    future,
+    future, mem,
     ops::Range,
     rc::Rc,
     task::Poll,
@@ -137,6 +137,9 @@ pub struct LogView {
     selection_drag: Option<SelectionDrag>,
     /// While the log scrolls by itself: when it last did.
     auto_scroll: Option<Instant>,
+    /// Whether it stays at its end when its lines or its size change, until
+    /// it is scrolled away from there.
+    kept_at_end: bool,
     /// How often it was scrolled or its selection changed, other than by
     /// [`LogView::show_at`], [`LogView::put_back`] or by fitting the position
     /// to a new size.
@@ -370,6 +373,7 @@ impl LogView {
             selecting: None,
             selection_drag: None,
             auto_scroll: None,
+            kept_at_end: false,
             moves: 0,
         }
     }
@@ -387,7 +391,8 @@ impl LogView {
     }
 
     /// Shows other lines at `position`, or the nearest one in range, with
-    /// `selecting` as its selection. Counts as no move.
+    /// `selecting` as its selection. Counts as no move. While it is kept at its
+    /// end, it stays there.
     pub fn show_at(
         &mut self,
         source: Rc<dyn LineSource>,
@@ -397,9 +402,38 @@ impl LogView {
     ) {
         self.viewport.line_count = source.line_count();
         self.source = source;
-        self.position = self.viewport.clamp(position);
+        self.fit(position);
         self.selecting = selecting;
         cx.notify();
+    }
+
+    /// Shows the lines of another log from the first one and from column 0,
+    /// or its end while it is kept there, with nothing selected. Counts as no
+    /// move.
+    pub fn start_over(&mut self, source: Rc<dyn LineSource>, cx: &mut Context<Self>) {
+        self.release();
+        self.column = ColumnPosition::default();
+        self.show_at(source, ScrollPosition::TOP, None, cx);
+    }
+
+    /// Goes to the end and stays there, whatever lines are shown and whatever
+    /// its size is, until it is scrolled away from there. That is told by
+    /// [`LeftEnd`]. Or leaves it where it is, and keeps it no longer. Counts
+    /// as no move.
+    pub fn keep_at_end(&mut self, keep: bool, cx: &mut Context<Self>) {
+        self.kept_at_end = keep;
+        self.fit(self.position);
+        cx.notify();
+    }
+
+    /// Goes to the end if it is kept there, or else to `position`, or to the
+    /// nearest one in range.
+    fn fit(&mut self, position: ScrollPosition) {
+        self.position = if self.kept_at_end {
+            self.viewport.end()
+        } else {
+            self.viewport.clamp(position)
+        };
     }
 
     /// Where it is and how its selection was made.
@@ -420,7 +454,7 @@ impl LogView {
         }
         // The next frame fits it to the height it has then.
         self.viewport.height = place.height;
-        self.position = self.viewport.clamp(place.position);
+        self.fit(place.position);
         self.selecting = place.selecting;
         cx.notify();
         true
@@ -461,7 +495,7 @@ impl LogView {
     pub fn set_style(&mut self, style: LogStyle, cx: &mut Context<Self>) {
         self.viewport.line_height = style.line_height.into();
         self.style = style;
-        self.position = self.viewport.clamp(self.position);
+        self.fit(self.position);
         cx.notify();
     }
 
@@ -616,7 +650,7 @@ impl LogView {
     pub fn set_source(&mut self, source: Rc<dyn LineSource>, cx: &mut Context<Self>) {
         self.viewport.line_count = source.line_count();
         self.source = source;
-        self.position = self.viewport.clamp(self.position);
+        self.fit(self.position);
         cx.notify();
     }
 
@@ -626,6 +660,10 @@ impl LogView {
         if position != self.position {
             self.position = position;
             self.moves += 1;
+            // It was at the end, so this is somewhere else.
+            if mem::take(&mut self.kept_at_end) {
+                cx.emit(LeftEnd);
+            }
             cx.notify();
         }
     }
@@ -1145,7 +1183,7 @@ impl LogView {
         );
         self.viewport.line_count = self.source.line_count();
         self.viewport.height = pane.size.height.into();
-        self.position = self.viewport.clamp(self.position);
+        self.fit(self.position);
 
         let style = &self.style;
         let text_system = window.text_system();
@@ -1665,6 +1703,13 @@ pub struct Pressed {
 }
 
 impl EventEmitter<Pressed> for LogView {}
+
+/// Sent when it was kept at its end, see [`LogView::keep_at_end`], and was
+/// scrolled away from there. It is kept no longer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LeftEnd;
+
+impl EventEmitter<LeftEnd> for LogView {}
 
 impl Focusable for LogView {
     fn focus_handle(&self, _: &App) -> FocusHandle {

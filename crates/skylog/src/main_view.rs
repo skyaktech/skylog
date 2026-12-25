@@ -3,7 +3,8 @@
 //! one cannot be opened. Scans the log for the chips of the bar, and shows
 //! the lines that pass them: split, in a pane below the whole log, or in
 //! place of it. Searches the log for the text of the find bar, and goes to
-//! what was found.
+//! what was found. Shows what is appended to a file that is watched, and
+//! keeps the panes at their ends while `Follow` is on.
 
 use std::{
     cell::Cell,
@@ -34,7 +35,7 @@ use gpui_kit::{
     px,
 };
 use skylog_core::{
-    file::{FileLog, Indexing, OpenError, Progress},
+    file::{FileLog, Following, Indexing, OpenError, Progress},
     filter::{Filtered, Matches, Pattern, Role, Scan, ScanError, combine, combine_after},
     scroll::{ColumnPosition, ScrollPosition, Viewport},
     search::{Direction, Hit, Search},
@@ -45,12 +46,13 @@ use skylog_core::{
 use crate::{
     app::{
         self, AddFilter, FilterInPlace, Find, FindNext, FindPrevious, FocusLogPane,
-        FocusMatchesPane, GoToLine, Open, ScanItem, StopFiltering,
+        FocusMatchesPane, Follow, GoToLine, Open, ScanItem, StopFiltering,
     },
     filter_bar::{BarEvent, Chip, ChipStatus, FilterBar, Switched},
     find_bar::{FindBar, FindEvent},
     go_to_line::{self, Form},
-    log_view::{Highlight, Hits, LogStyle, LogView, Place, Pressed, Selecting, Strips},
+    log_view::{Highlight, Hits, LeftEnd, LogStyle, LogView, Place, Pressed, Selecting, Strips},
+    news::News,
     status,
 };
 
@@ -60,6 +62,9 @@ pub const OPEN_BUTTON: &str = "open-file";
 pub const STATUS_LEFT: &str = "status-left";
 /// The element around the right text of the status bar.
 pub const STATUS_RIGHT: &str = "status-right";
+/// The element around `Following` in the status bar. There while `Follow`
+/// is on.
+pub const STATUS_FOLLOW: &str = "status-follow";
 /// The element around the upper pane, or the only pane. Always there with a
 /// log.
 pub const LOG_PANE: &str = "log-pane";
@@ -69,6 +74,8 @@ pub const MATCHES_PANE: &str = "matches-pane";
 const PANES: &str = "panes";
 
 const TITLE: &str = "skylog";
+/// Shown while `Follow` is on.
+const FOLLOWING: &str = "Following";
 /// Shown when no line passes the chips.
 const NO_MATCH: &str = "No matching lines";
 /// The opacity of what a chip colors in the log.
@@ -81,6 +88,9 @@ const BORDER_REACH: Pixels = px(4.);
 const FIND_LIMIT: usize = 1_000;
 /// How long a search runs before the find bar tells how far it is.
 const SEARCH_SHOWN_AFTER: Duration = Duration::from_millis(200);
+/// How long a chip that has looked at every line scans what was appended
+/// before it shows that it does.
+const SCAN_SHOWN_AFTER: Duration = Duration::from_millis(200);
 /// Notices of the find bar.
 const FROM_START: &str = "Continued from the start";
 const FROM_END: &str = "Continued from the end";
@@ -119,9 +129,11 @@ pub struct MainView {
     keys_due: bool,
     /// Before the last click that switched a chip.
     before: Option<Before>,
-    /// What the menus show: `Filter in Place` checked, and the item that
-    /// stops and continues scans.
-    menus: (bool, ScanItem),
+    /// Whether every pane on screen is kept at its end.
+    follow: bool,
+    /// What the menus show: `Filter in Place` checked, the item that stops
+    /// and continues scans, and `Follow` checked.
+    menus: (bool, ScanItem, bool),
     find_bar: Entity<FindBar>,
     /// Whether the find bar is shown.
     finding: bool,
@@ -144,19 +156,20 @@ enum Pane {
 
 /// A search that runs.
 struct Searching {
-    /// Dropping it stops the work.
-    search: Search,
+    /// Dropping it stops the work. `None` until the lines shown are all that
+    /// the chips found, if those have looked at every line.
+    search: Option<Search>,
     pane: Pane,
     /// The place it started from, in the whole log.
     place: Range<TextPosition>,
     direction: Direction,
     /// If it is among shown lines: the chips that were on, and those of the
-    /// lines shown.
-    chips: Option<(Key, Key)>,
-    /// The lines of the log when it started.
+    /// lines shown once it looks at them.
+    chips: Option<(Key, Option<Key>)>,
+    /// The lines of the log when it was asked for.
     lines: u64,
-    /// Whether it does not cover all lines there will be, as the log or a
-    /// chip had not come to its end.
+    /// Whether it does not cover all of those, or of the lines there will be
+    /// once the log is indexed, as the log or a chip had not come to its end.
     partial: bool,
     started: Instant,
     /// Whether the panes have the size they have with the find bar.
@@ -172,6 +185,32 @@ struct Origin {
     /// `Origin::seen` of the pane when a search last looked at it or moved
     /// it.
     seen: (u64, ColumnPosition),
+}
+
+impl Searching {
+    /// Starts to search, unless it did or the lines shown are not yet all
+    /// that the chips found. That is only waited for while every chip has
+    /// looked at every line: a scan may take long.
+    fn start_if_ready(&mut self, log: &Log, pattern: &Pattern, in_place: bool) {
+        if self.search.is_some() {
+            return;
+        }
+        let among = log.shown_matches(self.pane, in_place);
+        if let Some((_, shown)) = &mut self.chips {
+            let is_shown =
+                log.applied.key == log.key && among.is_none_or(|set| set.scanned() >= self.lines);
+            if !is_shown && log.on_scans().all(|scan| log.is_complete(scan)) {
+                return;
+            }
+            *shown = Some(log.applied.key.clone());
+        }
+        let from = match self.direction {
+            Direction::Forward => self.place.end,
+            Direction::Backward => self.place.start,
+        };
+        self.partial = !log.indexed || among.is_some_and(|set| set.scanned() < self.lines);
+        self.search = Some(log.base.search(pattern, from, self.direction, among));
+    }
 }
 
 impl Origin {
@@ -192,16 +231,27 @@ struct Log {
     /// All its lines found so far.
     base: Base,
     line_count: u64,
+    /// New whenever there are new lines, or more of the last one.
+    version: u64,
     /// The right text of the status bar.
     right: SharedString,
-    /// While the file is being indexed.
+    /// Why the file is not at its path, in place of the right text.
+    file_notice: Option<&'static str>,
+    /// While a file that is not watched is being indexed.
     indexing: Option<Indexing>,
+    /// The file, if it is watched.
+    watched: Option<Watched>,
+    /// Whether all of the log was indexed once. What is appended later does
+    /// not count.
+    indexed: bool,
+    /// The length of a watched file when its lines came on screen first.
+    first_len: u64,
     /// The progress the log on screen was taken at.
     shown: Progress,
     /// Shows why copying failed.
     copy_failed: Subscription,
-    /// Follows presses on lines.
-    _pressed: Subscription,
+    /// Follows presses on lines, and `LeftEnd`.
+    _followed: [Subscription; 2],
     /// The pane below, once it was on screen.
     lower: Option<Lower>,
     /// The scan of each chip that was on while it was shown, by version.
@@ -221,6 +271,20 @@ struct Log {
     hits: Option<Hits>,
 }
 
+/// A file that is watched. Dropping it ends that.
+struct Watched {
+    following: Following,
+    /// Has the window draw when something came.
+    _draw: Task<()>,
+}
+
+/// A file that was just opened.
+enum Opened {
+    AsItIs(Indexing),
+    /// With what tells of changes.
+    Watched(Following, Arc<News>),
+}
+
 /// The pane below the whole log, with the lines that pass. Kept while it is
 /// not on screen, so that it can come back as it was.
 struct Lower {
@@ -234,7 +298,7 @@ struct Lower {
     gone: Option<Gone>,
     /// Shows why copying failed.
     copy_failed: Subscription,
-    _pressed: Subscription,
+    _followed: [Subscription; 2],
 }
 
 /// How a pane that went comes back as if it had been on screen all the
@@ -264,6 +328,22 @@ impl Base {
         match self {
             Self::Generated(log) => log.line_count(),
             Self::File(log) => log.line_count(),
+        }
+    }
+
+    /// How many lines, from the first on, stay as they are.
+    fn complete_lines(&self) -> u64 {
+        match self {
+            Self::Generated(log) => log.line_count(),
+            Self::File(log) => log.complete_lines(),
+        }
+    }
+
+    /// Which load of a watched file it is of.
+    fn generation(&self) -> u64 {
+        match self {
+            Self::Generated(_) => 0,
+            Self::File(log) => log.generation(),
         }
     }
 
@@ -304,22 +384,57 @@ struct ChipScan {
     pattern: Pattern,
     /// `Chip::changes` when it was last looked at.
     changes: u64,
-    /// While it runs.
-    scan: Option<Scan>,
+    /// While it scans.
+    running: Option<Running>,
     matches: Matches,
+    /// How many lines, from the first on, `matches` still covers when more
+    /// lines come: the last one may go on.
+    good: u64,
+    /// `Log::version` of the lines it looked at last.
+    version: u64,
+    /// Whether it has looked at every line once. What comes later is scanned
+    /// without a word, unless that takes long.
+    done_once: bool,
     /// A line could no longer be read.
     failed: bool,
     /// Stopped by `Stop Filtering`, until `Continue Filtering`.
     stopped: bool,
 }
 
-/// What each chip that is on has looked at: version, lines looked at and
-/// lines found, and the lines of the log.
-#[derive(Clone, Debug, Default, PartialEq)]
-struct Stamp {
-    lines: u64,
-    sets: Vec<(u64, u64, u64)>,
+/// A scan that runs, on the lines there were when it started.
+struct Running {
+    scan: Scan,
+    started: Instant,
+    /// Of those lines: `Base::complete_lines`, `Log::version`, and whether
+    /// the log was indexed.
+    complete_lines: u64,
+    version: u64,
+    indexed: bool,
+    /// Whether the chip shows nothing of it yet: it had looked at every line
+    /// before.
+    quiet: bool,
 }
+
+impl ChipScan {
+    /// Whether it has looked at all of `base`, in its version `version`.
+    fn covers(&self, base: &Base, version: u64) -> bool {
+        let lines = base.line_count();
+        self.matches.scanned() >= lines && (self.good >= lines || self.version == version)
+    }
+
+    /// Takes what the scan that runs found so far.
+    fn take(&mut self) {
+        if let Some(running) = &self.running {
+            self.matches = running.scan.matches();
+            self.good = self.matches.scanned().min(running.complete_lines);
+            self.version = running.version;
+        }
+    }
+}
+
+/// What each chip that is on has looked at: version, lines looked at and
+/// lines found.
+type Stamp = Vec<(u64, u64, u64)>;
 
 /// The lines shown: of these chips, as far as `stamp` tells. `None` for all
 /// lines.
@@ -328,12 +443,17 @@ struct Applied {
     key: Key,
     stamp: Stamp,
     matches: Option<Matches>,
+    /// How many lines, from the first on, `matches` still covers when more
+    /// lines come.
+    good: u64,
+    /// Whether every chip had looked at every line.
+    complete: bool,
 }
 
 /// Combining the matches of the chips in the background.
 struct Combining {
-    key: Key,
-    stamp: Stamp,
+    /// What will be shown, still without the lines.
+    applied: Applied,
     _task: Task<()>,
 }
 
@@ -349,6 +469,12 @@ struct Fixed {
     /// `LogView::moves` when it was last put on screen. Once the log moved
     /// otherwise, the line is fixed no longer.
     moves: u64,
+    /// How many lines the log had when other lines came on screen. Once those
+    /// are looked at, the line has its place, and lines that come later move
+    /// nothing. `None` while the log is indexed.
+    lines: Option<u64>,
+    /// Whether it has its place.
+    placed: bool,
 }
 
 /// The panes as they were before a click switched a chip, for a second click
@@ -414,7 +540,8 @@ impl MainView {
             last_pane: Pane::Log,
             keys_due: false,
             before: None,
-            menus: (false, ScanItem::Grey),
+            follow: false,
+            menus: (false, ScanItem::Grey, false),
             find_bar,
             finding: false,
             searching: None,
@@ -436,6 +563,44 @@ impl MainView {
     /// Whether the lines that pass are shown in place of the whole log.
     pub fn is_in_place(&self) -> bool {
         self.in_place
+    }
+
+    /// Whether `Follow` is on.
+    pub fn follows(&self) -> bool {
+        self.follow
+    }
+
+    /// Switches `Follow` on or off, if a log is on screen and no dialog is
+    /// shown.
+    fn switch_follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.log.is_none() || window.has_active_dialog(cx) {
+            return;
+        }
+        // A changed text is searched from where the panes are then.
+        self.origin = None;
+        self.set_follow(!self.follow, cx);
+    }
+
+    /// Keeps the panes on screen at their ends from now on, or leaves them
+    /// where they are.
+    fn set_follow(&mut self, follow: bool, cx: &mut Context<Self>) {
+        self.follow = follow;
+        if let Some(log) = &mut self.log {
+            for pane in [Pane::Log, Pane::Matches] {
+                if let Some(view) = log.pane(pane) {
+                    view.update(cx, |view, cx| view.keep_at_end(follow, cx));
+                }
+            }
+            if !follow {
+                // Nothing of before moves a pane.
+                log.fixed = None;
+                if let Some(lower) = &mut log.lower {
+                    lower.fixed = None;
+                }
+            }
+        }
+        self.sync_menus(cx);
+        cx.notify();
     }
 
     /// Switches between split and in place, unless a dialog is shown.
@@ -501,7 +666,7 @@ impl MainView {
                 view
             });
             let copy_failed = subscribe_copy_failed(&view, window, cx);
-            let pressed = follow_pane(Pane::Matches, &view, cx);
+            let followed = follow_pane(Pane::Matches, &view, cx);
             log.lower = Some(Lower {
                 view,
                 matches: Matches::new([], 0),
@@ -509,7 +674,7 @@ impl MainView {
                 shown: false,
                 gone: None,
                 copy_failed,
-                _pressed: pressed,
+                _followed: followed,
             });
         }
         let Some(lower) = &mut log.lower else { return };
@@ -521,6 +686,8 @@ impl MainView {
         lower.fixed = Some(match back {
             Some(gone) => Fixed {
                 moves,
+                lines: None,
+                placed: false,
                 ..gone.fixed
             },
             None => {
@@ -532,10 +699,16 @@ impl MainView {
                     height: 0.,
                     selection: None,
                     moves,
+                    lines: None,
+                    placed: false,
                 }
             }
         });
         lower.shown = true;
+        let follow = self.follow;
+        lower
+            .view
+            .update(cx, |view, cx| view.keep_at_end(follow, cx));
         log.push_lower(false, cx);
         cx.notify();
     }
@@ -559,6 +732,7 @@ impl MainView {
         lower.matches = Matches::new([], 0);
         // It lets go of its lines. Copying holds them as long as it needs.
         lower.view.update(cx, |view, cx| {
+            view.keep_at_end(false, cx);
             view.set_source(Rc::new(SyntheticLog::new(0)), cx);
         });
         log.push_strips(cx);
@@ -809,24 +983,20 @@ impl MainView {
         let (Some(log), Some((pattern, _))) = (&self.log, self.find_bar.read(cx).pattern()) else {
             return;
         };
-        let among = log.shown_matches(pane, self.in_place);
-        let from = match direction {
-            Direction::Forward => place.end,
-            Direction::Backward => place.start,
-        };
-        let lines = log.base.line_count();
         let is_filtered = pane == Pane::Matches || self.in_place;
-        self.searching = Some(Searching {
-            search: log.base.search(pattern, from, direction, among),
+        let mut searching = Searching {
+            search: None,
             pane,
             place,
             direction,
-            chips: is_filtered.then(|| (log.key.clone(), log.applied.key.clone())),
-            lines,
-            partial: log.indexing.is_some() || among.is_some_and(|set| set.scanned() < lines),
+            chips: is_filtered.then(|| (log.key.clone(), None)),
+            lines: log.base.line_count(),
+            partial: false,
             started: cx.background_executor().now(),
             laid_out: self.finding,
-        });
+        };
+        searching.start_if_ready(log, pattern, self.in_place);
+        self.searching = Some(searching);
         self.watch_next_frame(window, cx);
     }
 
@@ -836,7 +1006,10 @@ impl MainView {
             return;
         };
         let outdated = running.chips.as_ref().is_some_and(|(on, shown)| {
-            *on != key_of(self.bar.read(cx).chips()) || *shown != log.applied.key
+            *on != key_of(self.bar.read(cx).chips())
+                || shown
+                    .as_ref()
+                    .is_some_and(|shown| *shown != log.applied.key)
         });
         if outdated {
             self.stop_search(cx);
@@ -850,16 +1023,20 @@ impl MainView {
     fn follow_search(&mut self, cx: &mut Context<Self>) -> Option<bool> {
         self.searching.as_ref()?;
         self.stop_outdated_search(cx);
-        let Some(running) = &self.searching else {
+        let (Some(running), Some(log)) = (&mut self.searching, &self.log) else {
             return Some(true);
         };
+        if let Some((pattern, _)) = self.find_bar.read(cx).pattern() {
+            running.start_if_ready(log, pattern, self.in_place);
+        }
         if !running.laid_out {
             return Some(false);
         }
-        let Some(result) = running.search.result() else {
+        let Some(result) = running.search.as_ref().and_then(Search::result) else {
             let now = cx.background_executor().now();
             if now.duration_since(running.started) >= SEARCH_SHOWN_AFTER {
-                let notice = status::searching(running.search.searched(), running.lines);
+                let searched = running.search.as_ref().map_or(0, Search::searched);
+                let notice = status::searching(searched, running.lines);
                 self.find_bar
                     .update(cx, |bar, cx| bar.set_notice(notice, cx));
             }
@@ -935,9 +1112,18 @@ impl MainView {
     /// Opens the file in the background, and shows it in place of the log on
     /// screen. Replaces a file still being opened.
     pub fn open_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let watch = app::watch_options(cx);
         let opened = cx.background_spawn({
             let path = path.clone();
-            async move { FileLog::open_in_background(path) }
+            async move {
+                let Some(options) = watch else {
+                    return FileLog::open_in_background(path).map(Opened::AsItIs);
+                };
+                let news = Arc::new(News::default());
+                let tell = Arc::clone(&news);
+                let following = FileLog::follow(path, options, move || tell.tell())?;
+                Ok(Opened::Watched(following, news))
+            }
         });
         // Dropping the task of an earlier file stops it.
         self.opening = Some(cx.spawn_in(window, async move |this, cx| {
@@ -1035,7 +1221,7 @@ impl MainView {
         log.follow_chips(&chips);
         let line = go_to_line::parse(typed).ok_or(go_to_line::INVALID)?;
         if line > log.line_count {
-            let indexing = log.indexing.is_some();
+            let indexing = !log.indexed;
             return Err(go_to_line::past_the_end(log.line_count, indexing));
         }
         let index = line - 1;
@@ -1094,7 +1280,7 @@ impl MainView {
     fn opened(
         &mut self,
         path: PathBuf,
-        opened: Result<Indexing, OpenError>,
+        opened: Result<Opened, OpenError>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1103,14 +1289,36 @@ impl MainView {
             |name| name.to_string_lossy().into_owned(),
         );
         match opened {
-            Ok(indexing) => {
+            Ok(Opened::AsItIs(indexing)) => {
                 let shown = indexing.progress();
                 let snapshot = indexing.snapshot();
                 self.show(Base::File(snapshot), &name, window, cx);
                 if let Some(log) = &mut self.log {
                     log.right = status::indexing(shown).into();
                     log.indexing = Some(indexing);
+                    log.indexed = false;
                     log.shown = shown;
+                }
+            }
+            Ok(Opened::Watched(following, news)) => {
+                let snapshot = following.snapshot();
+                let shown = snapshot.progress();
+                self.show(Base::File(snapshot), &name, window, cx);
+                let draw = cx.spawn(async move |this, cx| {
+                    loop {
+                        news.come().await;
+                        // The next frame takes all that came until then.
+                        if this.update(cx, |_, cx| cx.notify()).is_err() {
+                            return;
+                        }
+                    }
+                });
+                if let Some(log) = &mut self.log {
+                    log.watched = Some(Watched {
+                        following,
+                        _draw: draw,
+                    });
+                    log.begin(shown);
                 }
             }
             Err(error) => {
@@ -1125,7 +1333,12 @@ impl MainView {
         let style = self.style.clone();
         let line_count = base.line_count();
         let source = base.source();
-        let view = cx.new(|cx| LogView::new(source, style, cx));
+        let follow = self.follow;
+        let view = cx.new(|cx| {
+            let mut view = LogView::new(source, style, cx);
+            view.keep_at_end(follow, cx);
+            view
+        });
         // The line asked for was one of the log that goes.
         if let Some(id) = self.go_to_line.take() {
             window.close_dialog_by_id(id, cx);
@@ -1137,7 +1350,7 @@ impl MainView {
         // them.
         self.keys_due = true;
         let copy_failed = subscribe_copy_failed(&view, window, cx);
-        let pressed = follow_pane(Pane::Log, &view, cx);
+        let followed = follow_pane(Pane::Log, &view, cx);
         window.set_window_title(title);
         self.replaced.retain(|(view, _)| view.upgrade().is_some());
         if let Some(old) = self.log.take() {
@@ -1153,14 +1366,19 @@ impl MainView {
             view,
             base,
             line_count,
+            version: 0,
             right: SharedString::default(),
+            file_notice: None,
             indexing: None,
+            watched: None,
+            indexed: true,
+            first_len: 0,
             shown: Progress {
                 indexed: 0,
                 total: 0,
             },
             copy_failed,
-            _pressed: pressed,
+            _followed: followed,
             lower: None,
             scans: HashMap::new(),
             key: Vec::new(),
@@ -1178,9 +1396,23 @@ impl MainView {
     }
 
     /// Takes the lines indexed since the last frame, if there are more, and
-    /// the outcome of indexing once it has ended.
+    /// the outcome of indexing once it has ended. Or shows a watched file
+    /// anew that was loaded again.
     fn update_log(&mut self, cx: &mut Context<Self>) {
         let Some(log) = &mut self.log else { return };
+        if let Some(Watched { following, .. }) = &log.watched {
+            log.file_notice = match following.error() {
+                Some(_) => Some(status::FILE_UNREADABLE),
+                None => status::file_status(following.status()),
+            };
+            let snapshot = following.snapshot();
+            if snapshot.generation() != log.base.generation() {
+                self.loaded_again(snapshot, cx);
+            } else if snapshot.progress() != log.shown {
+                log.go_on(snapshot, self.in_place, cx);
+            }
+            return;
+        }
         let Some(indexing) = log.indexing.take() else {
             return;
         };
@@ -1195,12 +1427,27 @@ impl MainView {
             };
             log.right = right.into();
             log.show(lines, progress, self.in_place, cx);
+            log.indexed = true;
         } else {
             if progress != log.shown {
                 log.right = status::indexing(progress).into();
                 log.show(indexing.snapshot(), progress, self.in_place, cx);
             }
             log.indexing = Some(indexing);
+        }
+    }
+
+    /// Shows a watched file that was cut, rewritten or replaced, from its
+    /// first line. The panes stay, and whatever has the keys keeps them.
+    /// Nothing found in the earlier lines counts.
+    fn loaded_again(&mut self, snapshot: FileLog, cx: &mut Context<Self>) {
+        self.stop_search(cx);
+        self.origin = None;
+        self.before = None;
+        self.logs += 1;
+        if let Some(log) = &mut self.log {
+            log.id = self.logs;
+            log.start_over(snapshot, cx);
         }
     }
 
@@ -1219,7 +1466,7 @@ impl MainView {
         self.color_hits(cx);
         self.sync_lower(window, cx);
         let Some(log) = &mut self.log else { return };
-        log.advance_scans();
+        log.advance_scans(cx.background_executor().now());
         let counts = log.counts(&chips);
         self.bar.update(cx, |bar, _| bar.set_counts(counts));
         self.combine(cx);
@@ -1287,17 +1534,18 @@ impl MainView {
     /// background.
     fn combine(&mut self, cx: &mut Context<Self>) {
         let Some(log) = &mut self.log else { return };
-        let stamp = log.stamp();
         if log.key.is_empty() {
             log.show_all_without_chips(self.in_place, cx);
             return;
         }
-        if log.applied.key == log.key && log.applied.stamp == stamp {
+        let next = log.next_applied();
+        if log.applied.key == next.key && log.applied.stamp == next.stamp {
             log.combining = None;
+            log.applied.complete = next.complete;
             return;
         }
         if let Some(combining) = &log.combining
-            && combining.key == log.key
+            && combining.applied.key == log.key
         {
             // Its result is shown, and then the newer matches are combined.
             return;
@@ -1306,7 +1554,7 @@ impl MainView {
             .sets()
             .map(|(role, matches)| (role, matches.clone()))
             .collect();
-        let lines = stamp.lines;
+        let lines = log.base.line_count();
         // The lines of what is shown stay, and only those after are looked
         // at, while the same chips are on.
         let earlier = log
@@ -1314,10 +1562,11 @@ impl MainView {
             .matches
             .clone()
             .filter(|_| log.applied.key == log.key);
+        let good = log.applied.good;
         let work = cx.background_spawn(async move {
             let sets: Vec<(Role, &Matches)> = sets.iter().map(|(role, set)| (*role, set)).collect();
             match earlier {
-                Some(earlier) => combine_after(&sets, lines, &earlier),
+                Some(earlier) => combine_after(&sets, lines, &earlier.first(good)),
                 None => combine(&sets, lines),
             }
         });
@@ -1327,8 +1576,7 @@ impl MainView {
             let _ = this.update(cx, |this, cx| this.combined(id, matches, cx));
         });
         log.combining = Some(Combining {
-            key: log.key.clone(),
-            stamp,
+            applied: next,
             _task: task,
         });
     }
@@ -1342,9 +1590,8 @@ impl MainView {
             return;
         };
         let applied = Applied {
-            key: combining.key,
-            stamp: combining.stamp,
             matches: Some(matches),
+            ..combining.applied
         };
         log.apply(applied, self.in_place, cx);
         cx.notify();
@@ -1363,7 +1610,7 @@ impl MainView {
                 this.watching = false;
                 let searched = this.follow_search(cx);
                 let Some(log) = &this.log else { return };
-                match (log.news(), searched) {
+                match (log.news(cx.background_executor().now()), searched) {
                     (Some(true), _) | (_, Some(true)) => cx.notify(),
                     (None, None) => {}
                     _ => this.watch_next_frame(window, cx),
@@ -1372,13 +1619,18 @@ impl MainView {
         });
     }
 
+    fn is_scanning_or_indexing(&self, cx: &App) -> bool {
+        let now = cx.background_executor().now();
+        self.log.as_ref().is_some_and(|log| log.news(now).is_some())
+    }
+
     /// Sets the menus anew if what they show changed.
     fn sync_menus(&mut self, cx: &mut App) {
         let item = self.log.as_ref().map_or(ScanItem::Grey, Log::scan_item);
-        let menus = (self.in_place, item);
+        let menus = (self.in_place, item, self.follow);
         if self.menus != menus {
             self.menus = menus;
-            app::set_menus(self.in_place, item, cx);
+            app::set_menus(self.in_place, item, self.follow, cx);
         }
     }
 
@@ -1421,25 +1673,86 @@ impl Log {
         self.shown = progress;
         self.line_count = file.line_count();
         self.base = Base::File(file);
+        self.version += 1;
         self.push(false, in_place, cx);
     }
 
-    /// Starts to scan for the chips that are on and have not been, and stops
-    /// the scans of chips that are gone or changed.
+    /// Notes how far a watched file is indexed when its lines come on screen
+    /// first.
+    fn begin(&mut self, progress: Progress) {
+        self.first_len = progress.total;
+        self.indexed = false;
+        self.note_progress(progress);
+    }
+
+    fn note_progress(&mut self, progress: Progress) {
+        self.shown = progress;
+        self.indexed |= progress.indexed >= self.first_len;
+        self.right = if self.indexed {
+            status::size(progress.total)
+        } else {
+            status::indexing(progress)
+        }
+        .into();
+    }
+
+    /// Shows what is new in a watched file.
+    fn go_on(&mut self, file: FileLog, in_place: bool, cx: &mut App) {
+        let progress = file.progress();
+        if progress.indexed == self.shown.indexed && file.line_count() == self.line_count {
+            // It got longer, and nothing of that is indexed yet.
+            self.base = Base::File(file);
+        } else {
+            for scan in self.scans.values_mut() {
+                // What could not be read may have been cut only for a moment.
+                scan.failed = false;
+            }
+            self.show(file, progress, in_place, cx);
+        }
+        self.note_progress(progress);
+    }
+
+    /// Shows another load of a watched file, in the panes there are.
+    fn start_over(&mut self, file: FileLog, cx: &mut App) {
+        let progress = file.progress();
+        self.line_count = file.line_count();
+        self.base = Base::File(file);
+        self.version += 1;
+        self.begin(progress);
+        self.scans.clear();
+        self.applied = Applied::default();
+        self.previous = Applied::default();
+        self.combining = None;
+        self.fixed = None;
+        let source = self.base.source();
+        self.view.update(cx, |view, cx| view.start_over(source, cx));
+        if let Some(lower) = &mut self.lower {
+            lower.fixed = None;
+            lower.gone = None;
+            lower.matches = Matches::new([], 0);
+            lower.view.update(cx, |view, cx| {
+                view.start_over(Rc::new(SyntheticLog::new(0)), cx);
+            });
+        }
+        self.push_strips(cx);
+    }
+
+    /// Makes room for what the chips that are on will find, and stops the
+    /// scans of chips that are gone, changed or off.
     fn follow_chips(&mut self, chips: &[Chip]) {
         let versions: HashSet<u64> = chips.iter().map(|chip| chip.version).collect();
         self.scans.retain(|version, _| versions.contains(version));
         for chip in chips.iter().filter(|chip| chip.on) {
-            let scan = self.scans.entry(chip.version).or_insert_with(|| {
-                let none = Matches::new([], 0);
-                ChipScan {
-                    pattern: chip.pattern.clone(),
-                    changes: chip.changes,
-                    scan: Some(self.base.scan(&chip.pattern, &none)),
-                    matches: none,
-                    failed: false,
-                    stopped: false,
-                }
+            let scan = self.scans.entry(chip.version).or_insert_with(|| ChipScan {
+                pattern: chip.pattern.clone(),
+                changes: chip.changes,
+                running: None,
+                matches: Matches::new([], 0),
+                good: 0,
+                version: 0,
+                done_once: false,
+                failed: false,
+                stopped: false,
             });
             // A chip that was changed is stopped no longer.
             if scan.changes != chip.changes {
@@ -1450,7 +1763,7 @@ impl Log {
         // A chip that is off does not scan. What it found stays.
         for chip in chips.iter().filter(|chip| !chip.on) {
             if let Some(scan) = self.scans.get_mut(&chip.version) {
-                scan.scan = None;
+                scan.running = None;
             }
         }
         self.key = key_of(chips);
@@ -1533,36 +1846,59 @@ impl Log {
 
     /// Takes what the scans found, and goes on with the lines indexed since,
     /// for the chips that are on and not stopped.
-    fn advance_scans(&mut self) {
-        let lines = self.base.line_count();
+    fn advance_scans(&mut self, now: Instant) {
         for (version, scan) in &mut self.scans {
             let on = self.key.binary_search_by_key(version, |(on, _)| *on);
             if scan.stopped || on.is_err() {
                 continue;
             }
-            if let Some(running) = &scan.scan {
-                let finished = running.is_finished();
-                scan.matches = running.matches();
-                if finished && let Some(ended) = scan.scan.take() {
-                    match ended.wait() {
-                        Ok(matches) => scan.matches = matches,
+            if let Some(running) = &mut scan.running {
+                let finished = running.scan.is_finished();
+                running.quiet &= now.duration_since(running.started) < SCAN_SHOWN_AFTER;
+                if finished || !running.quiet {
+                    scan.take();
+                }
+                if finished && let Some(ended) = scan.running.take() {
+                    match ended.scan.wait() {
+                        Ok(matches) => {
+                            scan.good = matches.scanned().min(ended.complete_lines);
+                            scan.matches = matches;
+                            scan.done_once |= ended.indexed;
+                        }
                         Err(ScanError::Unreadable | ScanError::Cancelled) => scan.failed = true,
                     }
                 }
             }
-            if scan.scan.is_none() && !scan.failed && scan.matches.scanned() < lines {
-                scan.scan = Some(self.base.scan(&scan.pattern, &scan.matches));
+            if scan.running.is_some() || scan.failed {
+                continue;
+            }
+            if scan.covers(&self.base, self.version) {
+                scan.done_once |= self.indexed;
+            } else {
+                let earlier = scan.matches.first(scan.good);
+                scan.running = Some(Running {
+                    scan: self.base.scan(&scan.pattern, &earlier),
+                    started: now,
+                    complete_lines: self.base.complete_lines(),
+                    version: self.version,
+                    indexed: self.indexed,
+                    quiet: scan.done_once,
+                });
             }
         }
     }
 
     /// Whether the scan has looked at every line of the log, which is
-    /// indexed to its end.
+    /// indexed to its end. Also while it looks at what was appended since, if
+    /// that does not take long.
     fn is_complete(&self, scan: &ChipScan) -> bool {
-        scan.scan.is_none()
-            && !scan.failed
-            && self.indexing.is_none()
-            && scan.matches.scanned() >= self.base.line_count()
+        if scan.failed || !self.indexed {
+            return false;
+        }
+        match &scan.running {
+            Some(running) => running.quiet,
+            None => scan.done_once && !scan.stopped || scan.covers(&self.base, self.version),
+        }
     }
 
     /// Whether the scan of a chip that is on goes on: it is not stopped,
@@ -1639,10 +1975,14 @@ impl Log {
         }
     }
 
-    /// The right text of the status bar: indexing wins, then the least part
+    /// The right text of the status bar: that the file is not at its path
+    /// wins, then indexing, then the least part
     /// of the chips that scan, then `Filtering stopped`.
     fn right_text(&self) -> SharedString {
-        if self.indexing.is_some() {
+        if let Some(notice) = self.file_notice {
+            return notice.into();
+        }
+        if !self.indexed {
             return self.right.clone();
         }
         let least = self
@@ -1664,19 +2004,21 @@ impl Log {
     /// Stops the scans of the chips that are on and scan. What they found
     /// stays, and so do the lines shown.
     fn stop_scans(&mut self, in_place: bool, cx: &mut App) {
-        let lines = self.base.line_count();
-        let indexed = self.indexing.is_none();
-        for (version, _) in &self.key {
-            let Some(scan) = self.scans.get_mut(version) else {
-                continue;
-            };
-            if scan.stopped || scan.failed {
-                continue;
+        let scanning: Vec<u64> = self
+            .key
+            .iter()
+            .map(|(version, _)| *version)
+            .filter(|version| {
+                let scan = self.scans.get(version);
+                scan.is_some_and(|scan| self.is_scanning(scan))
+            })
+            .collect();
+        for version in scanning {
+            if let Some(scan) = self.scans.get_mut(&version) {
+                // Dropping it cancels the work, without waiting for it.
+                scan.running = None;
+                scan.stopped = true;
             }
-            // Dropping it cancels the work, without waiting for it.
-            scan.scan = None;
-            // One that has looked at every line has ended.
-            scan.stopped = !(indexed && scan.matches.scanned() >= lines);
         }
         self.combine_now(in_place, cx);
     }
@@ -1698,35 +2040,40 @@ impl Log {
         let Some(earlier) = self.applied.matches.clone() else {
             return;
         };
-        let stamp = self.stamp();
+        let next = self.next_applied();
         self.combining = None;
-        if self.applied.stamp == stamp {
+        if self.applied.stamp == next.stamp {
             return;
         }
         let matches = {
             let sets: Vec<(Role, &Matches)> = self.sets().collect();
-            combine_after(&sets, stamp.lines, &earlier)
+            let earlier = earlier.first(self.applied.good);
+            combine_after(&sets, self.base.line_count(), &earlier)
         };
         let applied = Applied {
-            key: self.key.clone(),
-            stamp,
             matches: Some(matches),
+            ..next
         };
         self.apply(applied, in_place, cx);
     }
 
-    /// What the chips that are on have found so far.
-    fn stamp(&self) -> Stamp {
-        Stamp {
-            lines: self.base.line_count(),
-            sets: self
-                .key
-                .iter()
-                .filter_map(|(version, _)| {
-                    let matches = &self.scans.get(version)?.matches;
-                    Some((*version, matches.scanned(), matches.len()))
-                })
-                .collect(),
+    /// What is shown once that which the chips found so far is combined, still
+    /// without the lines.
+    fn next_applied(&self) -> Applied {
+        let stamp = self
+            .key
+            .iter()
+            .filter_map(|(version, _)| {
+                let matches = &self.scans.get(version)?.matches;
+                Some((*version, matches.scanned(), matches.len()))
+            })
+            .collect();
+        Applied {
+            key: self.key.clone(),
+            stamp,
+            matches: None,
+            good: self.on_scans().map(|scan| scan.good).min().unwrap_or(0),
+            complete: self.on_scans().all(|scan| self.is_complete(scan)),
         }
     }
 
@@ -1735,31 +2082,37 @@ impl Log {
     fn shows_no_match(&self) -> bool {
         !self.key.is_empty()
             && self.applied.key == self.key
-            && self.applied.stamp == self.stamp()
+            && self.applied.complete
             && self.applied.matches.as_ref().is_some_and(Matches::is_empty)
             && self.base.line_count() > 0
             && self.on_scans().all(|scan| self.is_complete(scan))
     }
 
     /// Whether a scan or indexing runs, and if so whether it went on since
-    /// the last frame. `None` if nothing runs.
-    fn news(&self) -> Option<bool> {
-        let mut running = false;
+    /// the last frame. `None` if nothing runs. A watched file tells by itself
+    /// when it was indexed further.
+    fn news(&self, now: Instant) -> Option<bool> {
+        let mut is_running = false;
         if let Some(indexing) = &self.indexing {
             if indexing.is_finished() || indexing.progress() != self.shown {
                 return Some(true);
             }
-            running = true;
+            is_running = true;
         }
         for scan in self.scans.values() {
-            if let Some(running_scan) = &scan.scan {
-                if running_scan.is_finished() || running_scan.scanned() != scan.matches.scanned() {
+            if let Some(running) = &scan.running {
+                let went_on = if running.quiet {
+                    now.duration_since(running.started) >= SCAN_SHOWN_AFTER
+                } else {
+                    running.scan.scanned() != scan.matches.scanned()
+                };
+                if went_on || running.scan.is_finished() {
                     return Some(true);
                 }
-                running = true;
+                is_running = true;
             }
         }
-        running.then_some(false)
+        is_running.then_some(false)
     }
 
     /// Shows `applied`.
@@ -1820,14 +2173,14 @@ impl Log {
     /// Puts the lines of the upper pane on screen. `changed` tells that it
     /// shows other lines than before: the chips that are on, or the mode.
     fn push_upper(&mut self, changed: bool, in_place: bool, cx: &mut App) {
-        if in_place {
-            let source = self.source();
-            let matches = self.applied.matches.as_ref();
-            place(&self.view, &mut self.fixed, source, matches, changed, cx);
+        let lines = self.indexed.then_some(self.line_count);
+        let (source, matches) = if in_place {
+            (self.source(), self.applied.matches.as_ref())
         } else {
-            let source = self.base.source();
-            place(&self.view, &mut self.fixed, source, None, changed, cx);
-        }
+            (self.base.source(), None)
+        };
+        let fixed = &mut self.fixed;
+        place(&self.view, fixed, source, matches, changed, lines, cx);
     }
 
     /// Puts the lines that pass in the lower pane, if it is on screen.
@@ -1841,12 +2194,14 @@ impl Log {
             .clone()
             .unwrap_or_else(|| Matches::new([], 0));
         let source = Rc::new(Filtered::new(self.base.source(), matches.clone()));
+        let lines = self.indexed.then_some(self.line_count);
         place(
             &lower.view,
             &mut lower.fixed,
             source,
             Some(&matches),
             filters_changed,
+            lines,
             cx,
         );
         lower.matches = matches;
@@ -1876,36 +2231,54 @@ impl Lower {
 }
 
 /// Shows `source` in `view`, the lines of the whole log that pass `matches`,
-/// or all lines. While a line is fixed, it keeps its height; it is fixed
-/// when `changed` tells that other lines are shown than before.
+/// or all lines. A line that is fixed keeps its height until it has its
+/// place; it is fixed when `changed` tells that other lines are shown than
+/// before. Otherwise nothing moves. The log has `lines` lines, or is still
+/// indexed.
 fn place(
     view: &Entity<LogView>,
     fixed: &mut Option<Fixed>,
     source: Rc<dyn LineSource>,
     matches: Option<&Matches>,
     changed: bool,
+    lines: Option<u64>,
     cx: &mut App,
 ) {
     let read = view.read(cx);
-    let kept = fixed.take().filter(|fixed| fixed.moves == read.moves());
-    let mut kept = match kept {
-        Some(kept) => kept,
-        None if changed => Fixed::of(read),
-        None => {
-            view.update(cx, |view, cx| view.set_source(source, cx));
-            return;
-        }
+    fixed.take_if(|fixed| fixed.moves != read.moves());
+    if changed {
+        let fixed = fixed.get_or_insert_with(|| Fixed::of(read));
+        fixed.lines = lines;
+        fixed.placed = false;
+    }
+    let Some(kept) = fixed.as_mut().filter(|fixed| !fixed.placed) else {
+        // The last line of before may pass no longer, now that it went on.
+        let is_gone = read.selection().is_some_and(|range| {
+            let last = range.end.line;
+            last >= source.line_count() || source.number(last) != read.source().number(last)
+        });
+        let position = read.position();
+        view.update(cx, |view, cx| {
+            if is_gone {
+                view.show_at(source, position, None, cx);
+            } else {
+                view.set_source(source, cx);
+            }
+        });
+        return;
     };
     let viewport = Viewport {
         line_count: source.line_count(),
         ..read.viewport()
     };
     let (position, selection) = kept.place(matches, viewport);
+    kept.lines = kept.lines.or(lines);
+    let looked_at = matches.map_or(viewport.line_count, Matches::scanned);
+    kept.placed = kept.lines.is_some_and(|lines| looked_at >= lines);
     view.update(cx, |view, cx| {
         view.show_at(source, position, selection, cx);
         kept.moves = view.moves();
     });
-    *fixed = Some(kept);
 }
 
 impl Fixed {
@@ -1935,6 +2308,8 @@ impl Fixed {
             height,
             selection,
             moves: view.moves(),
+            lines: None,
+            placed: false,
         }
     }
 
@@ -2000,11 +2375,19 @@ fn in_whole_log(view: &LogView) -> Range<TextPosition> {
     number(place.start)..number(place.end)
 }
 
-/// Follows presses on the lines of `pane`.
-fn follow_pane(pane: Pane, view: &Entity<LogView>, cx: &mut Context<MainView>) -> Subscription {
-    cx.subscribe(view, move |this, _, event: &Pressed, cx| {
-        this.pressed(pane, event.line, cx);
-    })
+/// Follows presses on the lines of `pane`, and switches `Follow` off once it
+/// is scrolled away from its end.
+fn follow_pane(
+    pane: Pane,
+    view: &Entity<LogView>,
+    cx: &mut Context<MainView>,
+) -> [Subscription; 2] {
+    [
+        cx.subscribe(view, move |this, _, event: &Pressed, cx| {
+            this.pressed(pane, event.line, cx);
+        }),
+        cx.subscribe(view, |this, _, _: &LeftEnd, cx| this.set_follow(false, cx)),
+    ]
 }
 
 /// Shows the dialog `Cannot copy` when copying from `view` fails.
@@ -2062,7 +2445,7 @@ impl Render for MainView {
         if let Some(running) = &mut self.searching {
             running.laid_out |= self.finding;
         }
-        if self.searching.is_some() || self.log.as_ref().and_then(Log::news).is_some() {
+        if self.searching.is_some() || self.is_scanning_or_indexing(cx) {
             self.watch_next_frame(window, cx);
         }
         let (left, right) = self.status_texts();
@@ -2116,6 +2499,7 @@ impl Render for MainView {
             .capture_any_mouse_down(cx.listener(|this, _, window, cx| this.note_focus(window, cx)))
             .on_action(cx.listener(|this, _: &Open, window, cx| this.choose_file(window, cx)))
             .on_action(cx.listener(|this, _: &GoToLine, window, cx| this.ask_for_line(window, cx)))
+            .on_action(cx.listener(|this, _: &Follow, window, cx| this.switch_follow(window, cx)))
             .on_action(cx.listener(|this, _: &AddFilter, window, cx| this.add_filter(window, cx)))
             .on_action(
                 cx.listener(|this, _: &FilterInPlace, window, cx| this.switch_mode(window, cx)),
@@ -2144,6 +2528,14 @@ impl Render for MainView {
             .child(
                 StatusBar::new()
                     .left(div().id(STATUS_LEFT).child(Label::new(left)).test_support())
+                    .when(self.follow, |bar| {
+                        bar.child(
+                            div()
+                                .id(STATUS_FOLLOW)
+                                .child(Label::new(FOLLOWING))
+                                .test_support(),
+                        )
+                    })
                     .right(
                         div()
                             .id(STATUS_RIGHT)

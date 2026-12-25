@@ -3,11 +3,11 @@
 use std::time::Duration;
 
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Bounds, Entity, KeyBinding, Menu, MenuItem, Result,
-    SharedString, Task, TitlebarOptions, Window, WindowBounds, WindowOptions, actions,
+    AnyWindowHandle, App, AppContext as _, Bounds, Entity, Global, KeyBinding, Menu, MenuItem,
+    Result, SharedString, Task, TitlebarOptions, Window, WindowBounds, WindowOptions, actions,
     component::Theme, px, size,
 };
-use skylog_core::scroll::ScrollPosition;
+use skylog_core::{file::FollowOptions, scroll::ScrollPosition};
 
 use crate::{
     args::{Options, Start},
@@ -29,7 +29,8 @@ actions!(
         StopFiltering,
         Find,
         FindNext,
-        FindPrevious
+        FindPrevious,
+        Follow
     ]
 );
 
@@ -45,6 +46,7 @@ pub fn run(options: Options) {
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             init(cx);
+            watch_files(FollowOptions::default(), cx);
             let window = open(options, cx);
             cx.spawn(async move |cx| {
                 if let Err(error) = window.await {
@@ -55,6 +57,23 @@ pub fn run(options: Options) {
             .detach();
             cx.activate(true);
         });
+}
+
+/// How files are watched that are opened from now on.
+struct Watching(FollowOptions);
+
+impl Global for Watching {}
+
+/// Files that are opened from now on are watched, with these options.
+/// Without it a file is taken as it is when it is opened.
+pub fn watch_files(options: FollowOptions, cx: &mut App) {
+    cx.set_global(Watching(options));
+}
+
+/// The options of [`watch_files`], if it was called.
+pub(crate) fn watch_options(cx: &App) -> Option<FollowOptions> {
+    cx.try_global::<Watching>()
+        .map(|watching| watching.0.clone())
 }
 
 /// Sets up keys, menu and theme. Call once, before [`open`].
@@ -72,6 +91,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-f", Find, None),
         KeyBinding::new("cmd-g", FindNext, None),
         KeyBinding::new("cmd-shift-g", FindPrevious, None),
+        KeyBinding::new("cmd-shift-f", Follow, None),
         // Only in a pane: the filter field keeps what it makes of them.
         KeyBinding::new("cmd-alt-up", FocusLogPane, Some(log_view::KEY_CONTEXT)),
         KeyBinding::new(
@@ -81,7 +101,7 @@ pub fn init(cx: &mut App) {
         ),
     ]);
     cx.on_action(|_: &Quit, cx| cx.quit());
-    set_menus(false, ScanItem::Grey, cx);
+    set_menus(false, ScanItem::Grey, false, cx);
     cx.on_window_closed(|cx, _| {
         if cx.windows().is_empty() {
             cx.quit();
@@ -101,8 +121,9 @@ pub(crate) enum ScanItem {
     Grey,
 }
 
-/// Sets the menus, with a checkmark at `Filter in Place` if `in_place`.
-pub(crate) fn set_menus(in_place: bool, scan: ScanItem, cx: &mut App) {
+/// Sets the menus, with a checkmark at `Filter in Place` if `in_place`,
+/// and at `Follow` if `follows`.
+pub(crate) fn set_menus(in_place: bool, scan: ScanItem, follows: bool, cx: &mut App) {
     let scan_name = match scan {
         ScanItem::Continue => "Continue Filtering",
         ScanItem::Stop | ScanItem::Grey => "Stop Filtering",
@@ -122,7 +143,10 @@ pub(crate) fn set_menus(in_place: bool, scan: ScanItem, cx: &mut App) {
             MenuItem::action("Filter in Place", FilterInPlace).checked(in_place),
             MenuItem::action(scan_name, StopFiltering).disabled(scan == ScanItem::Grey),
         ]),
-        Menu::new("Go").items([MenuItem::action("Go to Line…", GoToLine)]),
+        Menu::new("Go").items([
+            MenuItem::action("Go to Line…", GoToLine),
+            MenuItem::action("Follow", Follow).checked(follows),
+        ]),
     ]);
 }
 

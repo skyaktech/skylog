@@ -873,6 +873,14 @@ impl FileLog {
         self.file_len
     }
 
+    /// How far it was indexed when it was taken, of `file_len`.
+    pub fn progress(&self) -> Progress {
+        Progress {
+            indexed: self.end,
+            total: self.file_len,
+        }
+    }
+
     /// Where line `line` starts, or a little before: where the last line
     /// at or before it whose start is known starts. Never gets less for a
     /// later line, also in a later snapshot of the same generation.

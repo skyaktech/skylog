@@ -10,6 +10,14 @@ use std::sync::Arc;
 
 use roaring::RoaringTreemap;
 
+/// A part is put together with the one before it once it has more than one
+/// line for this many of that one. So a set that grows a little at a time
+/// keeps few parts, and copies its large ones seldom.
+const PART_RATIO: u64 = 8;
+/// `combine_after` makes no parts of more lines than this by joining them:
+/// what a scan of a large log finds comes in parts that are large anyway.
+const JOINED_LIMIT: u64 = 64 * 1024;
+
 /// Lines of a log, among the first `scanned()` of them. It never changes.
 #[derive(Clone)]
 pub struct Matches {
@@ -76,14 +84,20 @@ impl Matches {
         }
         let keep = self.parts.partition_point(|part| part.from < lines);
         let mut parts = self.parts[..keep].to_vec();
-        if let Some(last) = parts.pop() {
+        // Most of the time the part ends before `lines`, and is not copied.
+        if let Some(last) = parts.last_mut()
+            && last
+                .offsets
+                .max()
+                .is_some_and(|max| max >= lines - last.from)
+        {
             let mut offsets = last.offsets.clone();
             offsets.remove_range(lines - last.from..);
-            parts.push(Arc::new(Part {
+            *last = Arc::new(Part {
                 from: last.from,
                 before: last.before,
                 offsets,
-            }));
+            });
         }
         Self::from_parts(parts, lines)
     }
@@ -186,12 +200,13 @@ impl Matches {
         offsets
     }
 
-    /// The same lines in one part, which `combine` reads fastest.
-    pub(super) fn compacted(&self) -> Self {
-        match &*self.parts {
-            [part] if part.from == 0 => self.clone(),
-            _ => Self::from_treemap(self.to_treemap(), self.scanned),
-        }
+    /// The same lines in few parts, which `combine` reads fastest: in one if
+    /// all were just found. `kept` parts are from an earlier result, and are
+    /// copied only if they are not much larger than what came after them.
+    pub(super) fn compacted_after(&self, kept: usize) -> Self {
+        let mut parts = self.parts.to_vec();
+        join_last(&mut parts, kept, u64::MAX);
+        Self::from_parts(parts, self.scanned)
     }
 
     /// The lines as one map.
@@ -213,6 +228,36 @@ impl Matches {
             }
         }
     }
+}
+
+/// Joins the parts from `kept` on, and with them those before that are not
+/// much larger, as long as the joined part has at most `limit` lines.
+fn join_last(parts: &mut Vec<Arc<Part>>, kept: usize, limit: u64) {
+    let len = |parts: &[Arc<Part>]| parts.iter().map(|part| part.offsets.len()).sum::<u64>();
+    let mut first = kept.min(parts.len());
+    let mut size = len(&parts[first..]);
+    while let Some(before) = first.checked_sub(1)
+        && size.saturating_mul(PART_RATIO) >= parts[before].offsets.len()
+        && size + parts[before].offsets.len() <= limit
+    {
+        size += parts[before].offsets.len();
+        first = before;
+    }
+    if parts.len() - first < 2 {
+        return;
+    }
+    let rest = parts.split_off(first + 1);
+    let head = &parts[first];
+    let mut offsets = head.offsets.clone();
+    // Not `append`, which is slow on bitmap containers.
+    for part in &rest {
+        offsets.extend(part.lines().map(|line| line - head.from));
+    }
+    parts[first] = Arc::new(Part {
+        from: head.from,
+        before: head.before,
+        offsets,
+    });
 }
 
 impl PartialEq for Matches {
@@ -278,7 +323,8 @@ pub fn combine(sets: &[(Role, &Matches)], lines: u64) -> Matches {
 /// Like [`combine`], but takes the lines below `earlier.scanned()` from
 /// `earlier`, an earlier result of `combine` or `combine_after` for the same
 /// sets. It looks only at the lines after them, so that sets that grow are
-/// combined in a time that grows with what was found since.
+/// combined in a time that grows with what was found since. For a log that
+/// is followed, cut `earlier` to its complete lines first.
 pub fn combine_after(sets: &[(Role, &Matches)], lines: u64, earlier: &Matches) -> Matches {
     let scanned = sets
         .iter()
@@ -314,6 +360,8 @@ pub fn combine_after(sets: &[(Role, &Matches)], lines: u64, earlier: &Matches) -
             before: earlier.len(),
             offsets,
         }));
+        let kept = parts.len() - 1;
+        join_last(&mut parts, kept, JOINED_LIMIT);
     }
     Matches::from_parts(parts, scanned)
 }

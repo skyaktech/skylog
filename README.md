@@ -30,6 +30,7 @@ Without a file, the window offers to open one. `--lines` shows a generated log i
 | Cmd-G, Cmd-Shift-G | Go to the next hit, the previous one |
 | Enter, Shift-Enter | In the find field: the same |
 | Escape | In the find bar: close it, and go back to the log |
+| Cmd-Shift-F | Follow: keep the newest lines on screen, or stop that |
 | Up, Down | One line |
 | Page Up, Page Down | One screen |
 | Home, End or Cmd-Up, Cmd-Down | Start, end |
@@ -49,7 +50,7 @@ The wheel, the trackpad and the scrollbars work too.
 | Click or drag on line numbers | Whole lines |
 | Shift-click | Up to there, from the first press |
 
-Dragging above, below or beside the text scrolls the log, faster the further away the pointer is. Copy, Select All and the items to find are in the Edit menu, too, and Go to Line in the Go menu.
+Dragging above, below or beside the text scrolls the log, faster the further away the pointer is. Copy, Select All and the items to find are in the Edit menu, too, and Go to Line and Follow in the Go menu.
 
 ## Filter
 
@@ -74,6 +75,14 @@ Cmd-F shows a bar below the log. What is typed there is searched at once, from w
 With two panes, the one that had the keys last is searched. Only the lines it shows are: all of them in the upper pane, those that pass in the lower one, or in the only one with `Filter in Place`. The other pane shows the line of the hit, too, as after a click.
 
 Next and previous start from the selection if it is on screen, or else from the top line. After the last hit it goes on from the start of the log, and before the first one from its end. The bar tells so: `Continued from the start`, `Continued from the end`. It also tells when there is no hit, `Not found`, or `Not found so far` while the file is still being read or a chip is still looking, and how far a search is that takes longer, `Searching 42%`.
+
+## Follow
+
+skylog watches the file it shows. Lines that a program appends appear by themselves, and the chips take them in. They move nothing: the log stays where it is, with its selection.
+
+`Follow` in the Go menu, or Cmd-Shift-F, keeps every pane at its end, like `tail -f`. The status bar shows `Following` meanwhile. It goes off when a pane is taken away from its end: by scrolling up, by Go to Line, by a hit of the find bar, or by a click in one pane that moves the other. Scrolling sideways, selecting at the end and typing in a field leave it on, and so does opening another file.
+
+When the file is cut, written anew or replaced, as when logs are rotated, the new content is shown from its first line, or at its end with `Follow`. The chips, the find bar and the mode stay. While no file is at the path, the status bar shows `File is gone`, and the lines stay on screen. It also tells when what came there cannot be shown: a folder, a file in UTF-16, or one without permission to read.
 
 The window follows the light and dark mode of macOS, also when it changes while skylog runs. It cannot get smaller than 480 by 320 pixels.
 
