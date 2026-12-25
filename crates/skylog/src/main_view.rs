@@ -3,7 +3,8 @@
 //! one cannot be opened. Scans the log for the chips of the bar, and shows
 //! the lines that pass them: split, in a pane below the whole log, or in
 //! place of it. Searches the log for the text of the find bar, and goes to
-//! what was found. Shows what is appended to a file that is watched, and
+//! what was found. Keeps the marks of the log, and goes from one to the next.
+//! Shows what is appended to a file that is watched, and
 //! keeps the panes at their ends while `Follow` is on.
 
 use std::{
@@ -37,6 +38,7 @@ use gpui_kit::{
 use skylog_core::{
     file::{FileLog, Following, Indexing, OpenError, Progress},
     filter::{Filtered, Matches, Pattern, Role, Scan, ScanError, combine, combine_after},
+    marks::Marks,
     scroll::{ColumnPosition, ScrollPosition, Viewport},
     search::{Direction, Hit, Search},
     selection::{self, CopyError, TextPosition},
@@ -45,13 +47,17 @@ use skylog_core::{
 
 use crate::{
     app::{
-        self, AddFilter, FilterInPlace, Find, FindNext, FindPrevious, FocusLogPane,
-        FocusMatchesPane, Follow, GoToLine, Open, ScanItem, StopFiltering,
+        self, AddFilter, ClearMarks, FilterInPlace, Find, FindNext, FindPrevious, FocusLogPane,
+        FocusMatchesPane, Follow, GoToLine, NextMark, Open, PreviousMark, ScanItem, StopFiltering,
+        ToggleMark,
     },
     filter_bar::{BarEvent, Chip, ChipStatus, FilterBar, Switched},
     find_bar::{FindBar, FindEvent},
     go_to_line::{self, Form},
-    log_view::{Highlight, Hits, LeftEnd, LogStyle, LogView, Place, Pressed, Selecting, Strips},
+    log_view::{
+        Highlight, Hits, LeftEnd, LogStyle, LogView, MarginPressed, Place, Pressed, Selecting,
+        Strips,
+    },
     news::News,
     status,
 };
@@ -250,8 +256,8 @@ struct Log {
     shown: Progress,
     /// Shows why copying failed.
     copy_failed: Subscription,
-    /// Follows presses on lines, and `LeftEnd`.
-    _followed: [Subscription; 2],
+    /// Follows presses on lines and in the margin, and `LeftEnd`.
+    _followed: [Subscription; 3],
     /// The pane below, once it was on screen.
     lower: Option<Lower>,
     /// The scan of each chip that was on while it was shown, by version.
@@ -269,6 +275,8 @@ struct Log {
     highlights: (Vec<(u64, Hsla)>, Vec<Highlight>),
     /// What the find bar colors in the panes.
     hits: Option<Hits>,
+    /// The marked lines, counted in the whole log. The panes have them, too.
+    marks: Rc<Marks>,
 }
 
 /// A file that is watched. Dropping it ends that.
@@ -298,7 +306,7 @@ struct Lower {
     gone: Option<Gone>,
     /// Shows why copying failed.
     copy_failed: Subscription,
-    _followed: [Subscription; 2],
+    _followed: [Subscription; 3],
 }
 
 /// How a pane that went comes back as if it had been on screen all the
@@ -570,6 +578,79 @@ impl MainView {
         self.follow
     }
 
+    /// How many lines of the log are marked. 0 without a log.
+    pub fn mark_count(&self) -> u64 {
+        self.log.as_ref().map_or(0, |log| log.marks.len())
+    }
+
+    /// Whether the line is marked. Counted from 0, in the log, not in what
+    /// a pane shows.
+    pub fn is_marked(&self, line: u64) -> bool {
+        self.log
+            .as_ref()
+            .is_some_and(|log| log.marks.contains(line))
+    }
+
+    /// Marks the lines selected in the search pane, or the line clicked last,
+    /// or takes their marks away if each has one. Of the lines the pane shows
+    /// only. Nothing without a log, or while a dialog is shown.
+    fn toggle_mark(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        self.note_focus(window, cx);
+        let pane = self.search_pane();
+        let Some(log) = &mut self.log else { return };
+        let Some(view) = log.pane(pane).map(|view| view.read(cx)) else {
+            return;
+        };
+        let Some(rows) = view.selected_lines() else {
+            return;
+        };
+        let source = view.source();
+        let lines = source.number(rows.start)..source.number(rows.end - 1) + 1;
+        let shown = log.shown_matches(pane, self.in_place).cloned();
+        log.change_marks(|marks| marks.toggle_all(lines, shown.as_ref()), cx);
+    }
+
+    /// Takes every mark away, unless a dialog is shown.
+    fn clear_marks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        if let Some(log) = &mut self.log {
+            log.change_marks(Marks::clear, cx);
+        }
+    }
+
+    /// Goes to the next or the previous marked line that the search pane
+    /// shows, as `Go to Line` does. Nothing without a log, or while a dialog is
+    /// shown.
+    fn go_to_mark(&mut self, direction: Direction, window: &mut Window, cx: &mut Context<Self>) {
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        self.note_focus(window, cx);
+        let pane = self.search_pane();
+        let Some(log) = &self.log else { return };
+        let Some(view) = log.pane(pane).cloned() else {
+            return;
+        };
+        let shown = log.shown_matches(pane, self.in_place);
+        let read = view.read(cx);
+        let line = in_whole_log(read).start.line;
+        let found = match direction {
+            // The top line counts, too, if nothing but the position chose it.
+            Direction::Forward if read.chosen_place().is_none() => log.marks.next(line, shown),
+            Direction::Forward => log.marks.next(line + 1, shown),
+            Direction::Backward => log.marks.previous(line, shown),
+        };
+        let Some(found) = found else { return };
+        let row = shown.map_or(found, |matches| matches.rank(found));
+        view.update(cx, |view, cx| view.go_to_line(row, cx));
+        self.pressed(pane, row, cx);
+    }
+
     /// Switches `Follow` on or off, if a log is on screen and no dialog is
     /// shown.
     fn switch_follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -659,10 +740,12 @@ impl MainView {
             let style = self.style.clone();
             let highlights = log.highlights.1.clone();
             let hits = log.hits.clone();
+            let marks = log.marks.clone();
             let view = cx.new(|cx| {
                 let mut view = LogView::new(Rc::new(SyntheticLog::new(0)), style, cx);
                 view.set_highlights(highlights, cx);
                 view.set_hits(hits, cx);
+                view.set_marks(Some(marks), cx);
                 view
             });
             let copy_failed = subscribe_copy_failed(&view, window, cx);
@@ -1388,6 +1471,7 @@ impl MainView {
             fixed: None,
             highlights: Default::default(),
             hits: None,
+            marks: Rc::default(),
         });
         if let Some(log) = &self.log {
             log.push_strips(cx);
@@ -1735,6 +1819,20 @@ impl Log {
             });
         }
         self.push_strips(cx);
+        self.change_marks(Marks::clear, cx);
+    }
+
+    /// Changes the marks, and shows them in every pane.
+    fn change_marks(&mut self, change: impl FnOnce(&mut Marks), cx: &mut App) {
+        // Once no pane has them they are changed in place, not copied.
+        for view in self.views() {
+            view.update(cx, |view, cx| view.set_marks(None, cx));
+        }
+        change(Rc::make_mut(&mut self.marks));
+        for view in self.views() {
+            let marks = self.marks.clone();
+            view.update(cx, |view, cx| view.set_marks(Some(marks), cx));
+        }
     }
 
     /// Makes room for what the chips that are on will find, and stops the
@@ -2253,8 +2351,9 @@ fn place(
     }
     let Some(kept) = fixed.as_mut().filter(|fixed| !fixed.placed) else {
         // The last line of before may pass no longer, now that it went on.
-        let is_gone = read.selection().is_some_and(|range| {
-            let last = range.end.line;
+        // Also that of a click that selected nothing.
+        let is_gone = read.selecting().is_some_and(|selecting| {
+            let last = selecting.range().end.line;
             last >= source.line_count() || source.number(last) != read.source().number(last)
         });
         let position = read.position();
@@ -2375,16 +2474,22 @@ fn in_whole_log(view: &LogView) -> Range<TextPosition> {
     number(place.start)..number(place.end)
 }
 
-/// Follows presses on the lines of `pane`, and switches `Follow` off once it
-/// is scrolled away from its end.
+/// Follows presses on the lines of `pane` and in its margin, and switches
+/// `Follow` off once it is scrolled away from its end.
 fn follow_pane(
     pane: Pane,
     view: &Entity<LogView>,
     cx: &mut Context<MainView>,
-) -> [Subscription; 2] {
+) -> [Subscription; 3] {
     [
         cx.subscribe(view, move |this, _, event: &Pressed, cx| {
             this.pressed(pane, event.line, cx);
+        }),
+        cx.subscribe(view, |this, view, event: &MarginPressed, cx| {
+            let line = view.read(cx).source().number(event.line);
+            if let Some(log) = &mut this.log {
+                log.change_marks(|marks| marks.toggle(line), cx);
+            }
         }),
         cx.subscribe(view, |this, _, _: &LeftEnd, cx| this.set_follow(false, cx)),
     ]
@@ -2520,6 +2625,14 @@ impl Render for MainView {
             .on_action(cx.listener(|this, _: &FindPrevious, window, cx| {
                 this.find_next(Direction::Backward, window, cx);
             }))
+            .on_action(cx.listener(|this, _: &ToggleMark, window, cx| this.toggle_mark(window, cx)))
+            .on_action(cx.listener(|this, _: &NextMark, window, cx| {
+                this.go_to_mark(Direction::Forward, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PreviousMark, window, cx| {
+                this.go_to_mark(Direction::Backward, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ClearMarks, window, cx| this.clear_marks(window, cx)))
             .when(self.log.is_some(), |main| main.child(self.bar.clone()))
             .child(content)
             .when(self.log.is_some() && self.finding, |main| {

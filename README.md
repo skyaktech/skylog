@@ -31,6 +31,8 @@ Without a file, the window offers to open one. `--lines` shows a generated log i
 | Enter, Shift-Enter | In the find field: the same |
 | Escape | In the find bar: close it, and go back to the log |
 | Cmd-Shift-F | Follow: keep the newest lines on screen, or stop that |
+| Cmd-D | Mark the selected lines, or the line clicked last. If all of them are marked, take the marks away |
+| Cmd-], Cmd-[ | Go to the next mark, the previous one |
 | Up, Down | One line |
 | Page Up, Page Down | One screen |
 | Home, End or Cmd-Up, Cmd-Down | Start, end |
@@ -49,6 +51,8 @@ The wheel, the trackpad and the scrollbars work too.
 | Triple-click, and drag after it | A line, then line by line |
 | Click or drag on line numbers | Whole lines |
 | Shift-click | Up to there, from the first press |
+
+A click in the margin, left of the line numbers, selects nothing: it [marks the line](#marks).
 
 Dragging above, below or beside the text scrolls the log, faster the further away the pointer is. Copy, Select All and the items to find are in the Edit menu, too, and Go to Line and Follow in the Go menu.
 
@@ -75,6 +79,14 @@ Cmd-F shows a bar below the log. What is typed there is searched at once, from w
 With two panes, the one that had the keys last is searched. Only the lines it shows are: all of them in the upper pane, those that pass in the lower one, or in the only one with `Filter in Place`. The other pane shows the line of the hit, too, as after a click.
 
 Next and previous start from the selection if it is on screen, or else from the top line. After the last hit it goes on from the start of the log, and before the first one from its end. The bar tells so: `Continued from the start`, `Continued from the end`. It also tells when there is no hit, `Not found`, or `Not found so far` while the file is still being read or a chip is still looking, and how far a search is that takes longer, `Searching 42%`.
+
+## Marks
+
+A click in the margin at the left of the line numbers marks a line, and a click on its dot takes the mark away. Cmd-D does the same for all selected lines, any number of them. A marked line has its dot in every pane that shows it.
+
+Cmd-] and Cmd-[ go to the next and the previous mark, in the pane that had the keys last, and go on from the other end of the log after the last one. They skip marks in lines that this pane does not show, as in the lower pane or with `Filter in Place`. The Marks menu has these, too, and `Clear All Marks`.
+
+Marks stay when the chips or the mode change and when lines are appended. A file that is loaded again, because it was cut, written anew or replaced, loses them, and so does one that is opened again.
 
 ## Follow
 
