@@ -23,7 +23,7 @@ use gpui_kit::{
     prelude::*,
     px, relative,
 };
-use skylog_core::filter::{Case, Pattern, PatternError, Role};
+use skylog_core::filter::{Pattern, PatternError, Role};
 
 /// The element ids.
 pub const BAR: &str = "filter-bar";
@@ -556,23 +556,16 @@ impl FilterBar {
 
 /// The pattern of a text in a field, or why it cannot be used.
 pub(crate) fn pattern(text: &str, regex: bool, case: bool) -> Result<Pattern, SharedString> {
-    let case = if case {
-        Case::Sensitive
-    } else {
-        Case::Insensitive
+    Pattern::new(text, regex, case).map_err(invalid)
+}
+
+/// Tells why the text in a field cannot be used.
+pub(crate) fn invalid(error: PatternError) -> SharedString {
+    let reason = match error {
+        PatternError::Invalid(reason) => reason,
+        PatternError::Empty => error.to_string(),
     };
-    let pattern = if regex {
-        Pattern::regex(text, case)
-    } else {
-        Pattern::text(text, case)
-    };
-    pattern.map_err(|error| {
-        let reason = match error {
-            PatternError::Invalid(reason) => reason,
-            PatternError::Empty => error.to_string(),
-        };
-        format!("Invalid regex: {reason}").into()
-    })
+    format!("Invalid regex: {reason}").into()
 }
 
 /// A pasted text without the line breaks at its end, and with spaces for the

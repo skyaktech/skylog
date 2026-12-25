@@ -566,19 +566,18 @@ impl FileLog {
         Some(drawing.finish())
     }
 
-    /// What `matched_each` gives for a long line: only the bytes of its near
-    /// part are read, from the checkpoint before it, with a few bytes around
-    /// it.
-    fn matched_in_long_line(
+    /// The near part of a long line, from the checkpoint before it: its bytes
+    /// with a few bytes around it, where in them it is, and the column where
+    /// it starts. No other bytes are read.
+    fn near_part_of_long_line(
         &self,
         index: u64,
         map: &LineMap,
-        patterns: &[&Pattern],
-        columns: Range<u64>,
-    ) -> Option<Vec<Vec<Range<u64>>>> {
+        columns: &Range<u64>,
+    ) -> Option<(Vec<u8>, Range<usize>, u64)> {
         let start = self.line_start(index)?;
         let limit = map.end.min(start.saturating_add(LINE_LIMIT as u64));
-        let near = columns::near_columns(&columns);
+        let near = columns::near_columns(columns);
         let checkpoint = map.checkpoint_before(near.start);
         let mut part = NearPart::new(near, checkpoint.column);
         let mut decoder = Decoder::default();
@@ -616,11 +615,17 @@ impl FileLog {
             return None;
         }
         let near = (bytes.start - from) as usize..(bytes.end - from) as usize;
-        let matched = patterns
-            .iter()
-            .map(|pattern| columns::matched_in(&text, near.clone(), column, pattern, &columns))
-            .collect();
-        Some(matched)
+        Some((text, near, column))
+    }
+
+    /// The text of line `index`, or its map if it is long, read as far as the
+    /// first character after the near part of `columns`.
+    fn read_near(&self, index: u64, columns: &Range<u64>) -> Option<Read> {
+        if index >= self.line_count {
+            return None;
+        }
+        let near = columns::near_columns(columns);
+        self.long_or_short(index, Some(&(near.start..near.end.saturating_add(1))))
     }
 
     /// The characters of a long line in `columns`, from the checkpoint before
@@ -836,16 +841,32 @@ impl LineSource for FileLog {
         patterns: &[&Pattern],
         columns: Range<u64>,
     ) -> Option<Vec<Vec<Range<u64>>>> {
-        if index >= self.line_count {
-            return None;
-        }
-        // Read as far as the first character after the near part.
-        let near = columns::near_columns(&columns);
-        let wanted = near.start..near.end.saturating_add(1);
-        match self.long_or_short(index, Some(&wanted))? {
+        match self.read_near(index, &columns)? {
             Read::Short(bytes) => Some(columns::matched_in_line(&bytes, patterns, columns)),
             Read::Long(_) if columns.is_empty() => Some(vec![Vec::new(); patterns.len()]),
-            Read::Long(map) => self.matched_in_long_line(index, &map, patterns, columns),
+            Read::Long(map) => {
+                let (text, near, column) = self.near_part_of_long_line(index, &map, &columns)?;
+                let matched = patterns
+                    .iter()
+                    .map(|pattern| {
+                        columns::matched_in(&text, near.clone(), column, pattern, &columns)
+                    })
+                    .collect();
+                Some(matched)
+            }
+        }
+    }
+
+    fn first_match(&self, index: u64, patterns: &[&Pattern], columns: Range<u64>) -> Option<usize> {
+        match self.read_near(index, &columns)? {
+            Read::Short(bytes) => columns::first_match_in_line(&bytes, patterns, columns),
+            Read::Long(_) if columns.is_empty() => None,
+            Read::Long(map) => {
+                let (text, near, _) = self.near_part_of_long_line(index, &map, &columns)?;
+                patterns
+                    .iter()
+                    .position(|pattern| pattern.is_match_in(&text, near.clone()))
+            }
         }
     }
 }

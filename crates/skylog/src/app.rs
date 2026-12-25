@@ -1,6 +1,6 @@
 //! Starts the app and opens its window.
 
-use std::time::Duration;
+use std::{env, path::Path, time::Duration};
 
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Bounds, Entity, Global, KeyBinding, Menu, MenuItem,
@@ -11,10 +11,13 @@ use skylog_core::{file::FollowOptions, scroll::ScrollPosition};
 
 use crate::{
     args::{Options, Start},
-    bench,
+    bench, highlighters,
     log_view::{self, LogView},
     main_view::MainView,
+    rule_store,
 };
+
+pub use crate::rule_store::{highlighters_path, keep_highlighters, rules, set_rules};
 
 actions!(
     skylog,
@@ -34,7 +37,8 @@ actions!(
         ToggleMark,
         NextMark,
         PreviousMark,
-        ClearMarks
+        ClearMarks,
+        Highlighters
     ]
 );
 
@@ -51,6 +55,9 @@ pub fn run(options: Options) {
         .run(move |cx| {
             init(cx);
             watch_files(FollowOptions::default(), cx);
+            if let Some(home) = env::var_os("HOME").filter(|home| !home.is_empty()) {
+                keep_highlighters(highlighters_path(Path::new(&home)), cx);
+            }
             let window = open(options, cx);
             cx.spawn(async move |cx| {
                 if let Err(error) = window.await {
@@ -84,7 +91,9 @@ pub(crate) fn watch_options(cx: &App) -> Option<FollowOptions> {
 pub fn init(cx: &mut App) {
     gpui_kit::init(cx);
     Theme::sync_system_appearance(None, cx);
+    set_rules(Vec::new(), cx);
     log_view::bind_keys(cx);
+    highlighters::bind_keys(cx);
     cx.bind_keys([
         KeyBinding::new("cmd-o", Open, None),
         KeyBinding::new("cmd-q", Quit, None),
@@ -96,6 +105,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-g", FindNext, None),
         KeyBinding::new("cmd-shift-g", FindPrevious, None),
         KeyBinding::new("cmd-shift-f", Follow, None),
+        KeyBinding::new("cmd-shift-h", Highlighters, None),
         // Only in a pane: the filter field keeps what it makes of them.
         KeyBinding::new("cmd-alt-up", FocusLogPane, Some(log_view::KEY_CONTEXT)),
         KeyBinding::new(
@@ -161,6 +171,7 @@ pub(crate) fn set_menus(in_place: bool, scan: ScanItem, follows: bool, cx: &mut 
             MenuItem::action("Previous Mark", PreviousMark),
             MenuItem::action("Clear All Marks", ClearMarks),
         ]),
+        Menu::new("View").items([MenuItem::action("Highlighters…", Highlighters)]),
     ]);
 }
 
@@ -182,6 +193,8 @@ pub fn open(options: Options, cx: &mut App) -> Task<Result<(AnyWindowHandle, Ent
     };
     gpui_kit::open_window(window_options, cx, move |window, cx| {
         let main = cx.new(|cx| MainView::new(window, cx));
+        // Once the window can show a dialog.
+        window.defer(cx, rule_store::tell_untold);
         match options.start {
             Start::Empty => {}
             Start::File(path) => main.update(cx, |main, cx| main.open_file(path, window, cx)),

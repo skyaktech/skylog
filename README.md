@@ -31,6 +31,7 @@ Without a file, the window offers to open one. `--lines` shows a generated log i
 | Enter, Shift-Enter | In the find field: the same |
 | Escape | In the find bar: close it, and go back to the log |
 | Cmd-Shift-F | Follow: keep the newest lines on screen, or stop that |
+| Cmd-Shift-H | Edit the [highlighters](#highlighters) |
 | Cmd-D | Mark the selected lines, or the line clicked last. If all of them are marked, take the marks away |
 | Cmd-], Cmd-[ | Go to the next mark, the previous one |
 | Up, Down | One line |
@@ -87,6 +88,28 @@ A click in the margin at the left of the line numbers marks a line, and a click 
 Cmd-] and Cmd-[ go to the next and the previous mark, in the pane that had the keys last, and go on from the other end of the log after the last one. They skip marks in lines that this pane does not show, as in the lower pane or with `Filter in Place`. The Marks menu has these, too, and `Clear All Marks`.
 
 Marks stay when the chips or the mode change and when lines are appended. A file that is loaded again, because it was cut, written anew or replaced, loses them, and so does one that is opened again.
+
+## Highlighters
+
+Highlighters are rules that color lines in every log and every window. They filter nothing. `Highlighters…` in the View menu, or Cmd-Shift-H, shows the dialog where they are edited. The log behind it shows each change at once, and Done or Escape closes it.
+
+A rule has a text and one of eight colors, and colors what it matches. `Regex` and `Match case` do the same as for a filter, and with `Whole line` the rule colors the whole line instead. The switch turns a rule off and on. There can be 32 rules.
+
+Where two rules match the same text, or the same line with `Whole line`, the one higher up in the list wins. The arrows move a rule. Matches show on the color of a whole line, and the colors of chips and of the find bar win over those of rules.
+
+The rules are saved after each change, in `~/Library/Application Support/skylog/highlighters.json`, and read when skylog starts:
+
+```json
+{
+  "version": 1,
+  "rules": [
+    { "text": "ERROR", "regex": false, "match_case": true, "whole_line": true, "color": "red", "on": true },
+    { "text": "user=\\d+", "regex": true, "color": "teal" }
+  ]
+}
+```
+
+`regex`, `match_case` and `whole_line` are `false` if they are left out, and `on` is `true`. The colors are `red`, `orange`, `yellow`, `green`, `teal`, `blue`, `purple` and `pink`. A file that skylog cannot read stays as it is until the rules are changed in the dialog.
 
 ## Follow
 

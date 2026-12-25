@@ -1,7 +1,8 @@
 //! Cost of one scrolled frame: real fonts, real GPU, no window on screen. A
 //! frame has 8.3 ms at 120 fps. Down a billion lines, and sideways along long
 //! lines: generated ones, and a line of 100 MB in a file. And the same with
-//! eight highlights that match in every line, also down a file of 2 KB lines.
+//! eight highlights that match in every line, also down a file of 2 KB lines,
+//! and with 16 rules of the highlighters.
 //!
 //! Run with `cargo bench -p skylog`. The file is what `generate-log --lines 1
 //! --line-bytes 100000000` writes. It stays in cargo's target folder, where
@@ -14,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::{BenchAppContext, Hsla, Pixels, Size, black, font, hsla, px, size};
-use skylog::log_view::{Highlight, LogStyle, LogView};
+use skylog::log_view::{Highlight, LogStyle, LogView, RuleColors};
 use skylog_core::{
     file::FileLog,
     filter::{Case, Pattern},
@@ -386,5 +387,59 @@ fn colored_frame(colored: &Colored, cx: &mut BenchAppContext) {
     }
 }
 
-gpui::bench_group!(benches, scroll_frame, sideways_frame, colored_frame);
+fn rules_scrolls() -> [Scroll; 2] {
+    let window = size(px(2560.), px(1440.));
+    [
+        ("2560x1440, 3.5 px", Some(3.5)),
+        ("2560x1440, full page", None),
+    ]
+    .map(|(name, distance)| Scroll {
+        name,
+        window,
+        distance,
+    })
+}
+
+/// 16 rules, each of which matches in every generated line, 8 of them with
+/// `Whole line`.
+fn rules() -> RuleColors {
+    RuleColors {
+        lines: highlights(),
+        matches: highlights(),
+    }
+}
+
+#[gpui::bench(fps = 120, inputs = rules_scrolls(), group = "rules")]
+fn rules_frame(scroll: &Scroll, cx: &mut BenchAppContext) {
+    cx.update(gpui_kit::init);
+    let mut window = cx.add_empty_window();
+    window.simulate_resize(scroll.window);
+    let view = window.update(|window, cx| {
+        let log = Rc::new(SyntheticLog::new(BILLION));
+        window.replace_root(cx, |_, cx| {
+            let mut view = LogView::new(log, style(), cx);
+            view.set_rules(Rc::new(rules()), cx);
+            view
+        })
+    });
+    cx.run_until_idle();
+
+    let distance = scroll.distance;
+    cx.bench_renderer(view, move |view, _, cx| {
+        if view.position().line > BILLION - 10_000 || view.position().line < BILLION / 2 {
+            let line = BILLION / 2;
+            view.scroll_to(ScrollPosition { line, offset: 0. }, cx);
+        }
+        let distance = distance.unwrap_or(view.viewport().height);
+        view.scroll_by(px(distance), cx);
+    });
+}
+
+gpui::bench_group!(
+    benches,
+    scroll_frame,
+    sideways_frame,
+    colored_frame,
+    rules_frame
+);
 gpui::bench_main!(benches);

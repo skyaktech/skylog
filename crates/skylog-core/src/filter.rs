@@ -52,6 +52,21 @@ enum Matcher {
 }
 
 impl Pattern {
+    /// What a chip with `text` looks for, with its toggles `Regex` and `Match
+    /// case`.
+    pub fn new(text: &str, regex: bool, match_case: bool) -> Result<Self, PatternError> {
+        let case = if match_case {
+            Case::Sensitive
+        } else {
+            Case::Insensitive
+        };
+        if regex {
+            Self::regex(text, case)
+        } else {
+            Self::text(text, case)
+        }
+    }
+
     /// The text as it is: no character has a special meaning.
     pub fn text(text: &str, case: Case) -> Result<Self, PatternError> {
         if text.is_empty() {
@@ -80,6 +95,17 @@ impl Pattern {
         match &self.matcher {
             Matcher::Text(finder) => finder.find(text).is_some(),
             Matcher::Regex { regex, .. } => regex.is_match(text),
+        }
+    }
+
+    /// Whether it matches in `span` of `text`, also where a match is empty.
+    /// `^`, `$`, `\b` and the like see the bytes around it.
+    pub(crate) fn is_match_in(&self, text: &[u8], span: Range<usize>) -> bool {
+        match &self.matcher {
+            Matcher::Regex { bounded, .. } if span != (0..text.len()) => {
+                bounded.is_match(Input::new(text).span(span))
+            }
+            _ => self.is_match(&text[span]),
         }
     }
 
