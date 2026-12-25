@@ -156,6 +156,52 @@ impl Matches {
         }
     }
 
+    /// The first line at or after `line`.
+    pub(crate) fn first_from(&self, line: u64) -> Option<u64> {
+        let first = self
+            .parts
+            .partition_point(|part| part.from <= line)
+            .saturating_sub(1);
+        self.parts[first..].iter().find_map(|part| {
+            let offset = first_from(&part.offsets, line.saturating_sub(part.base))?;
+            Some(part.base + offset)
+        })
+    }
+
+    /// The last line at or before `line`.
+    pub(crate) fn last_to(&self, line: u64) -> Option<u64> {
+        let after = self.parts.partition_point(|part| part.from <= line);
+        self.parts[..after].iter().rev().find_map(|part| {
+            let offset = last_to(&part.offsets, line - part.base)?;
+            Some(part.base + offset)
+        })
+    }
+
+    /// How many lines are in `range`. Looks only at the parts that hold lines
+    /// in it.
+    pub(crate) fn count_in(&self, range: Range<u64>) -> u64 {
+        let first = self
+            .parts
+            .partition_point(|part| part.from <= range.start)
+            .saturating_sub(1);
+        self.parts[first..]
+            .iter()
+            .take_while(|part| part.from < range.end)
+            .map(|part| {
+                let start = range.start.saturating_sub(part.base);
+                part.offsets.range_cardinality(start..range.end - part.base)
+            })
+            .sum()
+    }
+
+    /// Whether it shares its lines with `other`, as a snapshot does with one
+    /// before if nothing was found since. Looks at no line, so two sets that
+    /// were made apart are never the same.
+    pub fn is_same(&self, other: &Self) -> bool {
+        let same = |(part, other): (&Arc<Part>, &Arc<Part>)| Arc::ptr_eq(part, other);
+        self.parts.len() == other.parts.len() && self.parts.iter().zip(&*other.parts).all(same)
+    }
+
     fn lines(&self) -> impl Iterator<Item = u64> + '_ {
         self.parts.iter().flat_map(|part| part.lines())
     }
@@ -219,7 +265,13 @@ impl Matches {
         let after = self.parts.partition_point(|part| part.from <= last);
         for part in &self.parts[start.min(after)..after] {
             if part.base == 0 {
-                found |= &part.offsets & lines;
+                // `&` on two references copies the larger one first.
+                let (small, large) = if part.offsets.len() < lines.len() {
+                    (&part.offsets, lines)
+                } else {
+                    (lines, &part.offsets)
+                };
+                found |= small.clone() & large;
             } else {
                 found.extend(part.lines().filter(|&line| lines.contains(line)));
             }
@@ -255,6 +307,20 @@ impl Matches {
             }
         }
     }
+}
+
+/// The first of `lines` at or after `line`.
+pub(crate) fn first_from(lines: &RoaringTreemap, line: u64) -> Option<u64> {
+    let mut lines = lines.iter();
+    lines.advance_to(line);
+    lines.next()
+}
+
+/// The last of `lines` at or before `line`.
+pub(crate) fn last_to(lines: &RoaringTreemap, line: u64) -> Option<u64> {
+    let mut lines = lines.iter();
+    lines.advance_back_to(line);
+    lines.next_back()
 }
 
 /// Joins the parts from `kept` on, and with them those before that are not

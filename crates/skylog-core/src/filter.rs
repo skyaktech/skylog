@@ -18,6 +18,7 @@ use regex_automata::{Input, meta, util::syntax};
 
 pub use filtered::Filtered;
 pub use matches::{Matches, Role, combine, combine_after};
+pub(crate) use matches::{first_from, last_to};
 pub(crate) use scan::{JOB_TIME, LINES_PER_JOB, lock, without_return};
 pub use scan::{Scan, ScanError};
 

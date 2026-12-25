@@ -119,6 +119,11 @@ pub fn rules(cx: &App) -> Vec<Rule> {
         .map_or_else(Vec::new, |rules| rules.rules.clone())
 }
 
+/// Makes the rules of the app, none at first. No change, so nothing is saved.
+pub(crate) fn init(cx: &mut App) {
+    cx.default_global::<Rules>();
+}
+
 /// Puts `rules` in place of the rules, as a change by the user: every
 /// window shows them, and they are saved. Of more than 32, the first 32.
 pub fn set_rules(rules: Vec<Rule>, cx: &mut App) {

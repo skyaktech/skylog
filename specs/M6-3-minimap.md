@@ -1,7 +1,7 @@
 ---
 id: M6-3
 title: Show marks and the lines that pass on the scrollbar
-status: approved     # draft | approved | implemented
+status: implemented  # draft | approved | implemented
 ui: false            # true = user-facing change, QA step runs
 risk: low            # low | medium | high (informs who merges, and how carefully)
 source: https://github.com/skyaktech/skylog/issues/6

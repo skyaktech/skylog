@@ -75,4 +75,8 @@ impl<S: LineSource> LineSource for Filtered<S> {
     fn number_count(&self) -> u64 {
         self.source.number_count()
     }
+
+    fn shown(&self) -> Option<&Matches> {
+        Some(&self.matches)
+    }
 }

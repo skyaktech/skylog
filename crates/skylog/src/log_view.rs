@@ -25,6 +25,7 @@ use skylog_core::{
     scroll::{ColumnPosition, ScrollPosition, Viewport},
     selection::{self, COPY_LIMIT, CopyError, Copying, TextPosition},
     source::{LinePart, LineSource},
+    ticks::{self, Lines},
 };
 
 actions!(
@@ -62,6 +63,8 @@ const GUTTER_PADDING: Pixels = px(10.);
 const STRIP_WIDTH: Pixels = px(3.);
 const SCROLLBAR_WIDTH: Pixels = px(12.);
 const MIN_THUMB_HEIGHT: Pixels = px(24.);
+/// How far above or below a tick a press still goes to a line of it.
+const TICK_REACH: Pixels = px(3.);
 /// Columns that Left and Right move.
 const ARROW_COLUMNS: i64 = 10;
 /// How far a character may be from its column and still share a piece with
@@ -128,6 +131,9 @@ pub struct LogView {
     strip_color: Hsla,
     /// The lines that get a dot. `None` if there are none.
     marks: Option<Rc<Marks>>,
+    /// The ticks of the last frame, until the lines they stand for change.
+    mark_ticks: Option<Placed>,
+    pass_ticks: Option<Placed>,
     position: ScrollPosition,
     viewport: Viewport,
     column: ColumnPosition,
@@ -248,10 +254,31 @@ struct LatestCopy(u64);
 
 impl Global for LatestCopy {}
 
+/// Ticks, and what they were computed for.
+struct Placed {
+    /// The lines of the pane.
+    count: u64,
+    shown: Option<Matches>,
+    /// The height of the track.
+    height: Pixels,
+    /// Below the top of the track, from top to bottom.
+    ticks: Vec<Range<f32>>,
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Grab {
-    Right(Pixels),
+    Right(RightGrab),
     Bottom(BottomGrab),
+}
+
+/// The thumb at the right, held.
+#[derive(Clone, Copy, Debug)]
+struct RightGrab {
+    /// How far below its top edge it is held.
+    at: Pixels,
+    /// After a press on a tick: where the pointer is, until it moves up or
+    /// down. The log does not move until then.
+    still: Option<Pixels>,
 }
 
 /// The thumb at the bottom, held.
@@ -312,6 +339,22 @@ pub struct Strips {
     pub color: Hsla,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TickKind {
+    /// Marked lines. Painted in `Frame::mark_color`.
+    Mark,
+    /// Lines that pass the chips. Painted in `Frame::strip_color`.
+    Pass,
+}
+
+/// Where lines are, on the scrollbar at the right.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tick {
+    pub kind: TickKind,
+    /// Inside `Frame::track`.
+    pub bounds: Bounds<Pixels>,
+}
+
 /// Columns of a row with a color.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Highlighted {
@@ -335,6 +378,9 @@ pub struct Frame {
     pub track: Bounds<Pixels>,
     /// `None` when the whole log fits.
     pub thumb: Option<Bounds<Pixels>>,
+    /// What the scrollbar at the right shows of marks and of lines that
+    /// pass. From top to bottom within a kind.
+    pub ticks: Vec<Tick>,
     /// `W`: the advance of `0`. Every column is this wide.
     pub column_width: Pixels,
     pub bottom_track: Bounds<Pixels>,
@@ -393,6 +439,8 @@ impl LogView {
             strips: None,
             strip_color: Hsla::transparent_black(),
             marks: None,
+            mark_ticks: None,
+            pass_ticks: None,
             position: ScrollPosition::TOP,
             viewport,
             column: ColumnPosition::default(),
@@ -557,7 +605,15 @@ impl LogView {
         if let Some(strips) = &strips {
             self.strip_color = strips.color;
         }
-        self.strips = strips.filter(|strips| !strips.lines.is_empty());
+        let strips = strips.filter(|strips| !strips.lines.is_empty());
+        let same = match (&self.strips, &strips) {
+            (Some(before), Some(strips)) => strips.lines.is_same(&before.lines),
+            _ => false,
+        };
+        if !same {
+            self.pass_ticks = None;
+        }
+        self.strips = strips;
         cx.notify();
     }
 
@@ -565,6 +621,7 @@ impl LogView {
     /// log, see [`LineSource::number`].
     pub fn set_marks(&mut self, marks: Option<Rc<Marks>>, cx: &mut Context<Self>) {
         self.marks = marks.filter(|marks| !marks.is_empty());
+        self.mark_ticks = None;
         cx.notify();
     }
 
@@ -860,18 +917,72 @@ impl LogView {
         self.scroll_by_columns(count.saturating_mul((whole - 1).max(1)), cx);
     }
 
-    /// Grabs the thumb. A press next to it first centers it on the pointer.
-    fn press_scrollbar(&mut self, y: Pixels, cx: &mut Context<Self>) {
-        let Some(thumb) = self.frame.as_ref().and_then(|frame| frame.thumb) else {
+    /// Grabs the thumb. A press next to it first goes to the line of the tick
+    /// there, or else centers the thumb on the pointer.
+    fn press_scrollbar(&mut self, pointer: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(frame) = self.frame.clone() else {
             return;
         };
+        let Some(thumb) = frame.thumb else { return };
+        let y = pointer.y;
         let on_thumb = (thumb.top()..thumb.bottom()).contains(&y);
-        self.grabbed = Some(Grab::Right(if on_thumb {
-            y - thumb.top()
-        } else {
-            thumb.size.height / 2.
+        if !on_thumb && let Some(line) = self.tick_line_at(&frame, pointer) {
+            self.center(line, cx);
+            let top = self.thumb_on(frame.track).map_or(y, |thumb| thumb.top());
+            self.grabbed = Some(Grab::Right(RightGrab {
+                at: y - top,
+                still: Some(y),
+            }));
+            return;
+        }
+        self.grabbed = Some(Grab::Right(RightGrab {
+            at: if on_thumb {
+                y - thumb.top()
+            } else {
+                thumb.size.height / 2.
+            },
+            still: None,
         }));
         self.drag_scrollbar(y, cx);
+    }
+
+    /// The line that a press on the track goes to, at or near a tick: of those
+    /// that the ticks of this half of the track stand for, the one nearest to
+    /// the pointer.
+    fn tick_line_at(&self, frame: &Frame, pointer: Point<Pixels>) -> Option<u64> {
+        let track = frame.track;
+        let kind = if pointer.x < track.center().x {
+            TickKind::Mark
+        } else {
+            TickKind::Pass
+        };
+        let is_near = frame.ticks.iter().any(|tick| {
+            let (top, bottom) = (tick.bounds.top(), tick.bounds.bottom());
+            tick.kind == kind && (top - TICK_REACH..=bottom + TICK_REACH).contains(&pointer.y)
+        });
+        if !is_near {
+            return None;
+        }
+        ticks::nearest(
+            self.tick_lines(kind)?,
+            self.viewport.line_count,
+            track.size.height.into(),
+            (pointer.y - track.top()).into(),
+        )
+    }
+
+    /// What the ticks of a kind stand for. `None` if there are none.
+    fn tick_lines(&self, kind: TickKind) -> Option<Lines<'_>> {
+        match kind {
+            TickKind::Mark => self.marks.as_ref().map(|marks| Lines::Marked {
+                marks,
+                shown: self.source.shown(),
+            }),
+            TickKind::Pass => {
+                let strips = self.strips.as_ref();
+                strips.map(|strips| Lines::Passing(&strips.lines))
+            }
+        }
     }
 
     /// Grabs the thumb at the bottom. A press next to it first centers it on
@@ -952,14 +1063,20 @@ impl LogView {
     }
 
     fn drag_scrollbar(&mut self, y: Pixels, cx: &mut Context<Self>) {
-        let (Some(Grab::Right(grabbed_at)), Some(frame)) = (self.grabbed, self.frame.clone())
-        else {
+        let (Some(Grab::Right(grab)), Some(frame)) = (self.grabbed, self.frame.clone()) else {
             return;
         };
         let Some(thumb) = frame.thumb else { return };
+        if grab.still == Some(y) {
+            return;
+        }
+        self.grabbed = Some(Grab::Right(RightGrab {
+            still: None,
+            ..grab
+        }));
         // A press that does not move the thumb must not move the log: one pixel
         // of the track can stand for millions of lines.
-        let top = y - grabbed_at;
+        let top = y - grab.at;
         if top == thumb.top() {
             return;
         }
@@ -1406,19 +1523,14 @@ impl LogView {
             })
             .collect();
 
-        let thumb = self
-            .viewport
-            .thumb(
-                self.position,
-                track.size.height.into(),
-                MIN_THUMB_HEIGHT.into(),
-            )
-            .map(|thumb| {
-                Bounds::new(
-                    point(track.left(), track.top() + px(thumb.start)),
-                    size(track.size.width, px(thumb.length)),
-                )
-            });
+        let mark_color = style.text;
+        let thumb = self.thumb_on(track);
+        // While the whole log fits, every line is on screen.
+        let ticks = if thumb.is_some() {
+            self.lay_out_ticks(track)
+        } else {
+            Vec::new()
+        };
 
         let bottom_track = Bounds::from_corners(
             point(text.left(), pane.bottom()),
@@ -1447,15 +1559,87 @@ impl LogView {
             text,
             track,
             thumb,
+            ticks,
             column_width,
             bottom_track,
             bottom_thumb,
             strip_color: self.strip_color,
-            mark_color: style.text,
+            mark_color,
             selection_is_hit: current.is_some(),
         });
         self.frame = Some(frame.clone());
         frame
+    }
+
+    /// The thumb at the right for where the log is now.
+    fn thumb_on(&self, track: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
+        let height = track.size.height.into();
+        let thumb = self
+            .viewport
+            .thumb(self.position, height, MIN_THUMB_HEIGHT.into())?;
+        Some(Bounds::new(
+            point(track.left(), track.top() + px(thumb.start)),
+            size(track.size.width, px(thumb.length)),
+        ))
+    }
+
+    /// The ticks on the track: marks in its left half, lines that pass in its
+    /// right half.
+    fn lay_out_ticks(&mut self, track: Bounds<Pixels>) -> Vec<Tick> {
+        let middle = track.center().x;
+        let mut all = Vec::new();
+        for (kind, left, right) in [
+            (TickKind::Mark, track.left(), middle),
+            (TickKind::Pass, middle, track.right()),
+        ] {
+            self.place_ticks(kind, track.size.height);
+            let placed = match kind {
+                TickKind::Mark => &self.mark_ticks,
+                TickKind::Pass => &self.pass_ticks,
+            };
+            all.extend(placed.iter().flat_map(|placed| &placed.ticks).map(|tick| {
+                let top = point(left, track.top() + px(tick.start));
+                let bottom = point(right, track.top() + px(tick.end));
+                Tick {
+                    kind,
+                    bounds: Bounds::from_corners(top, bottom),
+                }
+            }));
+        }
+        all
+    }
+
+    /// Computes the ticks of a kind, unless they are still those of the last
+    /// frame. Changes of the marks and of the strips take them away.
+    fn place_ticks(&mut self, kind: TickKind, height: Pixels) {
+        let Some(lines) = self.tick_lines(kind) else {
+            return;
+        };
+        let count = self.viewport.line_count;
+        let (placed, shown) = match kind {
+            TickKind::Mark => (&self.mark_ticks, self.source.shown()),
+            TickKind::Pass => (&self.pass_ticks, None),
+        };
+        let is_as_before = placed.as_ref().is_some_and(|placed| {
+            let same_lines = match (&placed.shown, shown) {
+                (Some(before), Some(shown)) => shown.is_same(before),
+                (before, shown) => before.is_none() && shown.is_none(),
+            };
+            placed.count == count && placed.height == height && same_lines
+        });
+        if is_as_before {
+            return;
+        }
+        let placed = Some(Placed {
+            count,
+            shown: shown.cloned(),
+            height,
+            ticks: ticks::ticks(lines, count, height.into()),
+        });
+        match kind {
+            TickKind::Mark => self.mark_ticks = placed,
+            TickKind::Pass => self.pass_ticks = placed,
+        }
     }
 }
 
@@ -2004,6 +2188,14 @@ impl Element for LogElement {
                     }
                 }
             });
+            for tick in &frame.ticks {
+                let color = match tick.kind {
+                    TickKind::Mark => frame.mark_color,
+                    TickKind::Pass => frame.strip_color,
+                };
+                window.paint_quad(fill(tick.bounds, color));
+            }
+            // Over the ticks, which show through.
             if let Some(thumb) = frame.thumb {
                 let thumb = thumb.inset(px(2.));
                 window.paint_quad(fill(thumb, style.thumb).corner_radii(thumb.size.width / 2.));
@@ -2052,7 +2244,7 @@ impl LogElement {
             }
             let at = event.position;
             if scrollbar.is_hovered(window) {
-                view.update(cx, |view, cx| view.press_scrollbar(at.y, cx));
+                view.update(cx, |view, cx| view.press_scrollbar(at, cx));
                 cx.stop_propagation();
             } else if bottom_scrollbar.is_hovered(window) {
                 view.update(cx, |view, cx| {

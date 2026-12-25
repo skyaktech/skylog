@@ -79,6 +79,10 @@ impl Marks {
             .or_else(|| self.last_in(before..u64::MAX, shown))
     }
 
+    pub(crate) fn lines(&self) -> &RoaringTreemap {
+        &self.lines
+    }
+
     fn first_in(&self, mut range: Range<u64>, shown: Option<&Matches>) -> Option<u64> {
         let mut look = FIRST_LOOK;
         loop {
