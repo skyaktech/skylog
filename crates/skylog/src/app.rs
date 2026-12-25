@@ -55,7 +55,10 @@ pub fn run(options: Options) {
         .run(move |cx| {
             init(cx);
             watch_files(FollowOptions::default(), cx);
-            if let Some(home) = env::var_os("HOME").filter(|home| !home.is_empty()) {
+            // A generated log is for measuring and trying: without the rules of
+            // the user, and nothing that is done there gets into their file.
+            let generated = matches!(options.start, Start::Generated { .. });
+            if !generated && let Some(home) = env::var_os("HOME").filter(|home| !home.is_empty()) {
                 keep_highlighters(highlighters_path(Path::new(&home)), cx);
             }
             let window = open(options, cx);
@@ -91,7 +94,7 @@ pub(crate) fn watch_options(cx: &App) -> Option<FollowOptions> {
 pub fn init(cx: &mut App) {
     gpui_kit::init(cx);
     Theme::sync_system_appearance(None, cx);
-    set_rules(Vec::new(), cx);
+    rule_store::init(cx);
     log_view::bind_keys(cx);
     highlighters::bind_keys(cx);
     cx.bind_keys([

@@ -2,7 +2,8 @@
 //! frame has 8.3 ms at 120 fps. Down a billion lines, and sideways along long
 //! lines: generated ones, and a line of 100 MB in a file. And the same with
 //! eight highlights that match in every line, also down a file of 2 KB lines,
-//! and with 16 rules of the highlighters.
+//! with 16 rules of the highlighters, and with the ticks of marks and of lines
+//! that pass on the scrollbar.
 //!
 //! Run with `cargo bench -p skylog`. The file is what `generate-log --lines 1
 //! --line-bytes 100000000` writes. It stays in cargo's target folder, where
@@ -13,12 +14,14 @@ use std::fs::{self, File};
 use std::io::{self, BufWriter, Write as _};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::OnceLock;
 
 use gpui::{BenchAppContext, Hsla, Pixels, Size, black, font, hsla, px, size};
-use skylog::log_view::{Highlight, LogStyle, LogView, RuleColors};
+use skylog::log_view::{Highlight, LogStyle, LogView, RuleColors, Strips};
 use skylog_core::{
     file::FileLog,
-    filter::{Case, Pattern},
+    filter::{Case, Matches, Pattern, Role, combine},
+    marks::Marks,
     scroll::{ColumnPosition, ScrollPosition},
     source::{LineSource, SyntheticLog},
 };
@@ -435,11 +438,101 @@ fn rules_frame(scroll: &Scroll, cx: &mut BenchAppContext) {
     });
 }
 
+#[derive(Clone, Copy)]
+struct Minimap {
+    name: &'static str,
+    /// Pixels per frame, or `None` for a whole screen of new lines.
+    distance: Option<f32>,
+    /// The lines of the strips are given anew before each frame.
+    scans: bool,
+}
+
+impl std::fmt::Display for Minimap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name)
+    }
+}
+
+fn minimaps() -> [Minimap; 4] {
+    [
+        ("2560x1440, 3.5 px", Some(3.5), false),
+        ("2560x1440, full page", None, false),
+        ("2560x1440, 3.5 px, while a scan runs", Some(3.5), true),
+        ("2560x1440, full page, while a scan runs", None, true),
+    ]
+    .map(|(name, distance, scans)| Minimap {
+        name,
+        distance,
+        scans,
+    })
+}
+
+/// The marks and the strips of the group `minimap`. The function of a bench
+/// runs many times, and these take a while to make.
+struct MinimapLines {
+    /// Every 1,000th line of the log.
+    marks: Marks,
+    /// Every 100th line, made twice, so that each counts as another set than
+    /// the other.
+    strips: [Matches; 2],
+}
+
+fn minimap_lines() -> &'static MinimapLines {
+    static LINES: OnceLock<MinimapLines> = OnceLock::new();
+    let every = |step| Matches::new((0..BILLION).step_by(step), BILLION);
+    LINES.get_or_init(|| {
+        let mut marks = Marks::default();
+        marks.toggle_all(0..BILLION, Some(&every(1_000)));
+        let strips = every(100);
+        let strips = [(); 2].map(|()| combine(&[(Role::Include, &strips)], BILLION));
+        MinimapLines { marks, strips }
+    })
+}
+
+#[gpui::bench(fps = 120, inputs = minimaps(), group = "minimap")]
+fn minimap_frame(minimap: &Minimap, cx: &mut BenchAppContext) {
+    cx.update(gpui_kit::init);
+    let mut window = cx.add_empty_window();
+    window.simulate_resize(size(px(2560.), px(1440.)));
+    let strips = |n: usize| Strips {
+        lines: minimap_lines().strips[n].clone(),
+        color: color(5),
+    };
+    let view = window.update(|window, cx| {
+        let log = Rc::new(SyntheticLog::new(BILLION));
+        window.replace_root(cx, |_, cx| {
+            let mut view = LogView::new(log, style(), cx);
+            view.set_marks(Some(Rc::new(minimap_lines().marks.clone())), cx);
+            view.set_strips(Some(strips(0)), cx);
+            view
+        })
+    });
+    cx.run_until_idle();
+
+    let Minimap {
+        distance, scans, ..
+    } = *minimap;
+    let mut frame = 0;
+    cx.bench_renderer(view, move |view, _, cx| {
+        if view.position().line > BILLION - 10_000 || view.position().line < BILLION / 2 {
+            let line = BILLION / 2;
+            view.scroll_to(ScrollPosition { line, offset: 0. }, cx);
+        }
+        if scans {
+            frame += 1;
+            view.set_strips(Some(strips(frame % 2)), cx);
+        }
+        let distance = distance.unwrap_or(view.viewport().height);
+        view.scroll_by(px(distance), cx);
+    });
+}
+
 gpui::bench_group!(
     benches,
     scroll_frame,
     sideways_frame,
     colored_frame,
-    rules_frame
+    rules_frame,
+    minimap_frame
 );
 gpui::bench_main!(benches);

@@ -67,6 +67,8 @@ While a chip is on, the window has two panes: the whole log above, the lines tha
 
 What a chip that is on matches has the color of the chip, in every line on screen and in every pane: also in the upper pane, in lines that do not pass, and for a chip that excludes. Where two chips match the same text, the later one in the bar wins. In the upper pane, a strip at the left edge marks the lines that pass, those of the lower pane.
 
+In the upper pane, the scrollbar at the right also shows where the lines that pass are in the whole log: small ticks in its right half, in the color of the strips. A press on a tick, or up to 3 pixels above or below it, goes to its line, or to the nearest one if the tick stands for many. The thumb wins over the ticks under it.
+
 | On a chip | Does |
 |---|---|
 | Click | Switch it off or on |
@@ -86,6 +88,8 @@ Next and previous start from the selection if it is on screen, or else from the 
 A click in the margin at the left of the line numbers marks a line, and a click on its dot takes the mark away. Cmd-D does the same for all selected lines, any number of them. A marked line has its dot in every pane that shows it.
 
 Cmd-] and Cmd-[ go to the next and the previous mark, in the pane that had the keys last, and go on from the other end of the log after the last one. They skip marks in lines that this pane does not show, as in the lower pane or with `Filter in Place`. The Marks menu has these, too, and `Clear All Marks`.
+
+The scrollbar at the right of every pane shows where the marked lines are among the lines of that pane: small ticks in its left half. A press on a tick goes to its line and selects nothing. In a pane that shows all its lines at once there are no ticks.
 
 Marks stay when the chips or the mode change and when lines are appended. A file that is loaded again, because it was cut, written anew or replaced, loses them, and so does one that is opened again.
 

@@ -5,7 +5,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use crate::columns;
-use crate::filter::Pattern;
+use crate::filter::{Matches, Pattern};
 
 /// Random access to the lines of a log.
 pub trait LineSource {
@@ -96,6 +96,12 @@ pub trait LineSource {
     fn number_count(&self) -> u64 {
         self.line_count()
     }
+
+    /// The numbers of its lines, for a log that shows some lines of another.
+    /// The default is `None`: it shows all of them.
+    fn shown(&self) -> Option<&Matches> {
+        None
+    }
 }
 
 /// The lines of the source it points to.
@@ -144,6 +150,10 @@ impl<S: LineSource + ?Sized> LineSource for Rc<S> {
 
     fn number_count(&self) -> u64 {
         (**self).number_count()
+    }
+
+    fn shown(&self) -> Option<&Matches> {
+        (**self).shown()
     }
 }
 

@@ -204,6 +204,16 @@ Highlighters (M6-2, `cargo bench -p skylog --bench scroll`), on an M1 Max. Compa
 
 Against the baseline `before-m6-2`, no bench of before got slower by more than 1 %.
 
+Minimap (M6-3, `cargo bench -p skylog --bench scroll`), on an M1 Max. Compare only within this section. The group `minimap`: the log of `scroll` at 2560x1440 with a mark on every 1,000th line and a strip for every 100th. Median per frame as criterion reports it, 8.3 ms is the limit:
+
+| Scroll per frame | Without marks and strips | With them | With new strips before each frame, as while a scan runs |
+|---|---|---|---|
+| 3.5 px | 0.71 ms | 0.72 ms | 0.92 ms |
+| Full page | 1.35 ms | 1.36 ms | 1.57 ms |
+
+- Against the baseline `before-m63`, no bench of before got slower by more than 1.1 %.
+- The ticks alone, for a track of 1,400 px, measured once by hand: under 0.1 ms for the lines that pass or all marks among 64M and 1,000M lines. Where a pane shows only the lines that pass, the marks among them are found first, which looks at the compressed sets block by block, not at lines: 0.006 ms for five marks and 24M of 64M lines, 1.7 ms if all 64M lines are marked, and 25 ms for 1,000M lines that are all marked. This is only for a frame in which the marks or the lines of the pane changed.
+
 ## Targets (8 GB file, M4 Max, cached)
 
 - First screen: < 100 ms, before indexing ends
@@ -247,7 +257,7 @@ Riskiest first. Each ends in something runnable. From M1 on, built with skymill,
 | M3 | Chips, split pane, sync, in-place toggle, progress, cancel. Coloring what a chip matches is a spec of its own after the in-place toggle. Chips, split pane, sync and the in-place toggle are done (M3-1 to M3-3), progress and cancel with M3-4, coloring what a chip matches with M3-5, and with it M3 | Filter targets met, UI never blocks |
 | M4 | Find with highlight, next/previous. The search in core is done (M4-1), the find bar in the app with M4-2, and with it M4 | Works in both panes |
 | M5 | Follow, rotation, truncation. Following a file that grows is done in core with M5-1, loading one again that is cut, rewritten or replaced with M5-2, the app with M5-3, and with it M5 | Survives append, truncate and replace tests |
-| M6 | Highlighters, marks, minimap. Marks are done with M6-1, highlighters with M6-2 | Rules saved and reloaded |
+| M6 | Highlighters, marks, minimap. Done: marks with M6-1, highlighters with M6-2, the minimap with M6-3 | Rules saved and reloaded |
 | M7 | Tabs, session restore, CLI args, drag and drop. One path as argument works since M2; dropping files and more than one path are still to do. With a second window, `Filter in Place` gets the checkmark of the window in front: today it has that of the window that switched last (finding 23 of #23) | Restart restores files, filters, marks, position |
 | M8 | `.app`/`.dmg`, `.log` association, README, licenses | Clean Mac installs and runs it |
 
