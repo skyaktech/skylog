@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, Once,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread,
     time::{Duration, Instant},
@@ -25,6 +25,10 @@ use crate::scan_ui::Mode;
 use crate::split_ui::Split as _;
 
 const STEPS: u64 = 200;
+/// How many things the window must have done before the writer may end. A
+/// slow machine does fewer of them in the time of [`STEPS`] steps, and the
+/// writer then goes on: no test depends on how fast the window is.
+const ACTS: u64 = 20;
 
 /// Panics on the threads of the app and of the writer, which no test would
 /// see otherwise.
@@ -100,11 +104,17 @@ fn step(path: &Path, state: &mut u64) {
     }
 }
 
-/// Does [`STEPS`] random steps, and leaves a file at the path.
-fn storm(path: PathBuf, seed: u64, done: &AtomicBool) {
+/// Does [`STEPS`] random steps, and more until the window has done over
+/// [`ACTS`] things, which `acted` counts. Leaves a file at the path.
+fn storm(path: PathBuf, seed: u64, acted: &AtomicU64, done: &AtomicBool) {
     let mut state = seed;
-    for _ in 0..STEPS {
+    let start = Instant::now();
+    let mut steps = 0;
+    // A window that does nothing any more fails the test: the guard of the
+    // caller is longer than this one.
+    while steps < STEPS || (acted.load(Ordering::Acquire) <= ACTS && start.elapsed() < GUARD / 2) {
         step(&path, &mut state);
+        steps += 1;
         thread::sleep(Duration::from_millis(random(&mut state, 25)));
     }
     if !path.exists() {
@@ -249,9 +259,10 @@ async fn assert_survives(mode: Mode, seed: u64, cx: &mut TestAppContext) {
     let mut chips = vec![Chip::include("keep"), Chip::include("drop 1")];
     let mut ui = watched(mode, &log.path, &chips, cx).await;
     let done = Arc::new(AtomicBool::new(false));
+    let acted = Arc::new(AtomicU64::new(0));
     let writer = thread::spawn({
-        let (path, done) = (log.path.clone(), Arc::clone(&done));
-        move || storm(path, seed, &done)
+        let (path, done, acted) = (log.path.clone(), Arc::clone(&done), Arc::clone(&acted));
+        move || storm(path, seed, &acted, &done)
     });
 
     let mut state = seed + 1;
@@ -266,10 +277,11 @@ async fn assert_survives(mode: Mode, seed: u64, cx: &mut TestAppContext) {
         dismiss_alert(&mut ui).await;
         act(&mut ui, &mut chips, &mut state, number).await;
         number += 1;
+        acted.store(number, Ordering::Release);
         ui.idle(1 + random(&mut state, 4) as usize).await;
     }
     writer.join().expect("the writer failed");
-    assert!(number > 20, "only {number} things were done meanwhile");
+    assert!(number > ACTS, "only {number} things were done meanwhile");
 
     ui.idle(50).await;
     dismiss_alert(&mut ui).await;
