@@ -48,17 +48,19 @@ use skylog_core::{
 use crate::{
     app::{
         self, AddFilter, ClearMarks, FilterInPlace, Find, FindNext, FindPrevious, FocusLogPane,
-        FocusMatchesPane, Follow, GoToLine, NextMark, Open, PreviousMark, ScanItem, StopFiltering,
-        ToggleMark,
+        FocusMatchesPane, Follow, GoToLine, Highlighters, NextMark, Open, PreviousMark, ScanItem,
+        StopFiltering, ToggleMark,
     },
     filter_bar::{BarEvent, Chip, ChipStatus, FilterBar, Switched},
     find_bar::{FindBar, FindEvent},
     go_to_line::{self, Form},
+    highlighters,
     log_view::{
         Highlight, Hits, LeftEnd, LogStyle, LogView, MarginPressed, Place, Pressed, Selecting,
         Strips,
     },
     news::News,
+    rule_store::Rules,
     status,
 };
 
@@ -147,8 +149,8 @@ pub struct MainView {
     /// Where a changed text is searched from.
     origin: Option<Origin>,
     /// Follows the light or dark appearance of the window, and the theme,
-    /// and the two bars.
-    _subscriptions: [Subscription; 4],
+    /// the rules, and the two bars.
+    _subscriptions: [Subscription; 5],
 }
 
 /// One of the two panes.
@@ -518,6 +520,7 @@ impl MainView {
                 Theme::sync_system_appearance(Some(window), cx);
             }),
             cx.observe_global_in::<Theme>(window, |this, _, cx| this.restyle(cx)),
+            cx.observe_global::<Rules>(|this, cx| this.push_rules(cx)),
             cx.subscribe_in(&bar, window, |this, _, event, window, cx| match event {
                 BarEvent::Changed => cx.notify(),
                 BarEvent::Done => this.focus_last_pane(window, cx),
@@ -741,8 +744,10 @@ impl MainView {
             let highlights = log.highlights.1.clone();
             let hits = log.hits.clone();
             let marks = log.marks.clone();
+            let rules = cx.global::<Rules>().colors().clone();
             let view = cx.new(|cx| {
                 let mut view = LogView::new(Rc::new(SyntheticLog::new(0)), style, cx);
+                view.set_rules(rules, cx);
                 view.set_highlights(highlights, cx);
                 view.set_hits(hits, cx);
                 view.set_marks(Some(marks), cx);
@@ -1232,6 +1237,24 @@ impl MainView {
         cx.notify();
     }
 
+    /// Has every pane color what the rules match.
+    fn push_rules(&mut self, cx: &mut Context<Self>) {
+        let rules = cx.global::<Rules>().colors().clone();
+        for view in self.log.iter().flat_map(Log::views) {
+            let rules = rules.clone();
+            view.update(cx, |view, cx| view.set_rules(rules, cx));
+        }
+    }
+
+    /// Shows the dialog `Highlighters`, unless a dialog is shown.
+    fn edit_rules(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        self.note_focus(window, cx);
+        highlighters::open(window, cx);
+    }
+
     /// Asks for a line to go to, if a log is on screen and no dialog is
     /// shown.
     fn ask_for_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1417,8 +1440,10 @@ impl MainView {
         let line_count = base.line_count();
         let source = base.source();
         let follow = self.follow;
+        let rules = cx.global::<Rules>().colors().clone();
         let view = cx.new(|cx| {
             let mut view = LogView::new(source, style, cx);
+            view.set_rules(rules, cx);
             view.keep_at_end(follow, cx);
             view
         });
@@ -2511,7 +2536,7 @@ fn subscribe_copy_failed(
 }
 
 /// Shows a dialog of the app.
-fn alert(title: String, text: String, window: &mut Window, cx: &mut App) {
+pub(crate) fn alert(title: String, text: String, window: &mut Window, cx: &mut App) {
     let title = SharedString::from(title);
     let text = SharedString::from(text);
     window.open_alert_dialog(cx, move |alert, _, _| {
@@ -2604,6 +2629,9 @@ impl Render for MainView {
             .capture_any_mouse_down(cx.listener(|this, _, window, cx| this.note_focus(window, cx)))
             .on_action(cx.listener(|this, _: &Open, window, cx| this.choose_file(window, cx)))
             .on_action(cx.listener(|this, _: &GoToLine, window, cx| this.ask_for_line(window, cx)))
+            .on_action(cx.listener(|this, _: &Highlighters, window, cx| {
+                this.edit_rules(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &Follow, window, cx| this.switch_follow(window, cx)))
             .on_action(cx.listener(|this, _: &AddFilter, window, cx| this.add_filter(window, cx)))
             .on_action(

@@ -117,6 +117,8 @@ pub struct LogStyle {
 pub struct LogView {
     source: Rc<dyn LineSource>,
     style: LogStyle,
+    /// What the rules color, under the highlights.
+    rules: Rc<RuleColors>,
     /// What to color in every line. Later ones lie over earlier ones.
     highlights: Vec<Highlight>,
     /// The hits to color in every line, over the highlights.
@@ -281,6 +283,16 @@ pub struct Highlight {
     pub color: Hsla,
 }
 
+/// What rules color in every line. Of each list, earlier ones win.
+#[derive(Clone, Debug, Default)]
+pub struct RuleColors {
+    /// These color the whole line, behind everything else, if they match in
+    /// it.
+    pub lines: Vec<Highlight>,
+    /// These color what they match, under every other [`Highlight`].
+    pub matches: Vec<Highlight>,
+}
+
 /// A pattern that is searched. Its matches get a color in every line, over
 /// those of every [`Highlight`].
 #[derive(Clone, Debug)]
@@ -343,6 +355,9 @@ pub struct Row {
     pub number: ShapedLine,
     /// From left to right, together the visible part of the line.
     pub text: Vec<Piece>,
+    /// The color behind the row of a line that a rule with `Whole line`
+    /// matches.
+    pub tint: Option<Hsla>,
     /// Where the selection color is, within the text area.
     pub selected: Option<Bounds<Pixels>>,
     /// What is colored in this row, without overlaps.
@@ -372,6 +387,7 @@ impl LogView {
         Self {
             source,
             style,
+            rules: Rc::default(),
             highlights: Vec::new(),
             hits: None,
             strips: None,
@@ -512,6 +528,15 @@ impl LogView {
         self.style = style;
         self.fit(self.position);
         cx.notify();
+    }
+
+    /// What the rules color in every line. The same `Rc` as before changes
+    /// nothing.
+    pub fn set_rules(&mut self, rules: Rc<RuleColors>, cx: &mut Context<Self>) {
+        if !Rc::ptr_eq(&self.rules, &rules) {
+            self.rules = rules;
+            cx.notify();
+        }
     }
 
     /// What to color in every line. Later ones lie over earlier ones.
@@ -1288,6 +1313,11 @@ impl LogView {
             text.left() + px(columns * width - first.offset)
         };
 
+        let whole_lines: Vec<&Pattern> =
+            self.rules.lines.iter().map(|rule| &rule.pattern).collect();
+        // From the lowest to the highest.
+        let matches = self.rules.matches.iter().rev();
+        let highlights: Vec<&Highlight> = matches.chain(&self.highlights).collect();
         let selection = self.selection();
         let hits = self.hits.as_ref();
         // The hit that is selected, and whether the pattern is still that of
@@ -1316,12 +1346,19 @@ impl LogView {
                 } else {
                     pieces(part.column, shape(part.text, style.text), width, left_of)
                 };
+                let tint = (!whole_lines.is_empty())
+                    .then(|| {
+                        let source = &self.source;
+                        source.first_match(line, &whole_lines, columns.clone())
+                    })
+                    .flatten()
+                    .map(|n| self.rules.lines[n].color);
                 let selected = selection.as_ref().and_then(|range| {
                     selected_bounds(range, line, top, line_height, text_area, left_of)
                 });
                 let highlights = highlighted(
                     self.source.as_ref(),
-                    &self.highlights,
+                    &highlights,
                     hits.map(|hits| {
                         let current = current.as_ref().filter(|(hit, ..)| *hit == line);
                         (hits, current.map(|(_, found, is_match)| (found, *is_match)))
@@ -1358,6 +1395,7 @@ impl LogView {
                     top,
                     number: shape(number.saturating_add(1).to_string(), style.line_number),
                     text,
+                    tint,
                     selected,
                     highlights,
                     strip,
@@ -1615,7 +1653,7 @@ type CurrentHit<'a> = (&'a Range<u64>, bool);
 /// columns are drawn.
 fn highlighted(
     source: &dyn LineSource,
-    highlights: &[Highlight],
+    highlights: &[&Highlight],
     hits: Option<(&Hits, Option<CurrentHit>)>,
     line: u64,
     columns: &Range<u64>,
@@ -1939,6 +1977,13 @@ impl Element for LogElement {
             });
             let mask = Some(ContentMask { bounds: frame.text });
             window.with_content_mask(mask, |window| {
+                for row in &frame.rows {
+                    if let Some(tint) = row.tint {
+                        let origin = point(frame.text.left(), row.top);
+                        let size = size(frame.text.size.width, style.line_height);
+                        window.paint_quad(fill(Bounds::new(origin, size), tint));
+                    }
+                }
                 let paint_selection = |window: &mut Window| {
                     for selected in frame.rows.iter().filter_map(|row| row.selected) {
                         window.paint_quad(fill(selected, style.selection));

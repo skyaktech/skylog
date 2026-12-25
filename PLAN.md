@@ -195,6 +195,15 @@ Following in the app (M5-3), on another machine than all the numbers above: an M
 - By hand: the file renamed, appended to through the open handle, and written anew: `File is gone`, the new line, then the new file with the chips counted anew. Cut to nothing at `Indexing 51%`: `0 lines`, `0 bytes`, then the lines appended after it.
 - Not measured: layout and paint per frame in the running app. Nothing in the app tells it.
 
+Highlighters (M6-2, `cargo bench -p skylog --bench scroll`), on an M1 Max. Compare only within this section. The group `rules`: the log of `scroll` at 2560x1440 with 16 rules that match in every line, 8 of them with `Whole line`. Median per frame as criterion reports it, 8.3 ms is the limit:
+
+| Scroll per frame | Without rules | With 16 rules |
+|---|---|---|
+| 3.5 px | 0.72 ms | 1.11 ms |
+| Full page | 1.36 ms | 1.78 ms |
+
+Against the baseline `before-m6-2`, no bench of before got slower by more than 1 %.
+
 ## Targets (8 GB file, M4 Max, cached)
 
 - First screen: < 100 ms, before indexing ends
@@ -238,7 +247,7 @@ Riskiest first. Each ends in something runnable. From M1 on, built with skymill,
 | M3 | Chips, split pane, sync, in-place toggle, progress, cancel. Coloring what a chip matches is a spec of its own after the in-place toggle. Chips, split pane, sync and the in-place toggle are done (M3-1 to M3-3), progress and cancel with M3-4, coloring what a chip matches with M3-5, and with it M3 | Filter targets met, UI never blocks |
 | M4 | Find with highlight, next/previous. The search in core is done (M4-1), the find bar in the app with M4-2, and with it M4 | Works in both panes |
 | M5 | Follow, rotation, truncation. Following a file that grows is done in core with M5-1, loading one again that is cut, rewritten or replaced with M5-2, the app with M5-3, and with it M5 | Survives append, truncate and replace tests |
-| M6 | Highlighters, marks, minimap. Marks are done with M6-1 | Rules saved and reloaded |
+| M6 | Highlighters, marks, minimap. Marks are done with M6-1, highlighters with M6-2 | Rules saved and reloaded |
 | M7 | Tabs, session restore, CLI args, drag and drop. One path as argument works since M2; dropping files and more than one path are still to do. With a second window, `Filter in Place` gets the checkmark of the window in front: today it has that of the window that switched last (finding 23 of #23) | Restart restores files, filters, marks, position |
 | M8 | `.app`/`.dmg`, `.log` association, README, licenses | Clean Mac installs and runs it |
 
@@ -253,6 +262,7 @@ Riskiest first. Each ends in something runnable. From M1 on, built with skymill,
 - UTF-8 only, invalid bytes shown as replacement characters. UTF-16 gets a clear error.
 - No lookaround in regex.
 - A filter looks at the first 4 MiB of a line.
+- 32 highlighter rules, in eight colors.
 - Watching a file cannot be switched off, and how often it is polled cannot be set.
 - A followed file that is rewritten in place is loaded again only if it gets shorter, or if its first 1,024 bytes or the last 1,024 of what is indexed change.
 

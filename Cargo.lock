@@ -6722,6 +6722,8 @@ dependencies = [
  "regex",
  "regex-automata",
  "roaring",
+ "serde",
+ "serde_json",
  "tempfile",
  "unicode-width",
 ]

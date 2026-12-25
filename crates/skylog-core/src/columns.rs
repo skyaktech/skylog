@@ -676,8 +676,34 @@ pub(crate) fn matched_in_line(
     if columns.is_empty() {
         return vec![Vec::new(); patterns.len()];
     }
+    let (line, near, column) = near_part_of_line(line, &columns);
+    patterns
+        .iter()
+        .map(|pattern| matched_in(line, near.clone(), column, pattern, &columns))
+        .collect()
+}
+
+/// The first of `patterns` that matches in the near part of a whole line, as
+/// [`crate::source::LineSource::first_match`] tells.
+pub(crate) fn first_match_in_line(
+    line: &[u8],
+    patterns: &[&Pattern],
+    columns: Range<u64>,
+) -> Option<usize> {
+    if columns.is_empty() {
+        return None;
+    }
+    let (line, near, _) = near_part_of_line(line, &columns);
+    patterns
+        .iter()
+        .position(|pattern| pattern.is_match_in(line, near.clone()))
+}
+
+/// The bytes of a whole line that are matched, where in them the near part of
+/// `columns` is, and the column where that starts.
+fn near_part_of_line<'a>(line: &'a [u8], columns: &Range<u64>) -> (&'a [u8], Range<usize>, u64) {
     let line = &line[..line.len().min(LINE_LIMIT)];
-    let mut near = NearPart::new(near_columns(&columns), 0);
+    let mut near = NearPart::new(near_columns(columns), 0);
     let mut offset = 0;
     for chunk in line.utf8_chunks() {
         if near.text(offset as u64, chunk.valid()).is_break() {
@@ -692,11 +718,7 @@ pub(crate) fn matched_in_line(
         }
     }
     let (bytes, column) = near.finish(line.len() as u64);
-    let near = bytes.start as usize..bytes.end as usize;
-    patterns
-        .iter()
-        .map(|pattern| matched_in(line, near.clone(), column, pattern, &columns))
-        .collect()
+    (line, bytes.start as usize..bytes.end as usize, column)
 }
 
 /// The columns among `columns` that `pattern` matches in the bytes `near`

@@ -73,6 +73,18 @@ pub trait LineSource {
         Some(columns::matched_in_line(line.as_bytes(), patterns, columns))
     }
 
+    /// The first of `patterns` that matches in the near part of line `index`,
+    /// see [`LineSource::matched`], as its place in `patterns`. A match may be
+    /// anywhere in the near part, and may be empty. The default takes the line
+    /// from `line`.
+    ///
+    /// `None` if none matches, for empty `columns`, past the last line, and if
+    /// the line can no longer be read.
+    fn first_match(&self, index: u64, patterns: &[&Pattern], columns: Range<u64>) -> Option<usize> {
+        let line = self.line(index)?;
+        columns::first_match_in_line(line.as_bytes(), patterns, columns)
+    }
+
     /// The place of line `index` in the whole log, counted from 0, for a log
     /// that shows some lines of another. The default is `index`.
     fn number(&self, index: u64) -> u64 {
@@ -120,6 +132,10 @@ impl<S: LineSource + ?Sized> LineSource for Rc<S> {
         columns: Range<u64>,
     ) -> Option<Vec<Vec<Range<u64>>>> {
         (**self).matched_each(index, patterns, columns)
+    }
+
+    fn first_match(&self, index: u64, patterns: &[&Pattern], columns: Range<u64>) -> Option<usize> {
+        (**self).first_match(index, patterns, columns)
     }
 
     fn number(&self, index: u64) -> u64 {

@@ -60,6 +60,11 @@ impl<S: LineSource> LineSource for Filtered<S> {
             .matched_each(self.matches.nth(index)?, patterns, columns)
     }
 
+    fn first_match(&self, index: u64, patterns: &[&Pattern], columns: Range<u64>) -> Option<usize> {
+        self.source
+            .first_match(self.matches.nth(index)?, patterns, columns)
+    }
+
     /// Past the last line, the first line that has not been looked at.
     fn number(&self, index: u64) -> u64 {
         self.matches
