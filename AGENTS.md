@@ -24,6 +24,7 @@
 - Tests live in `crates/*/tests/`, never inside `src/`.
 - App tests are modules of the one binary `crates/skylog/tests/suite`. A new file in `tests/` would link all of gpui again.
 - Import gpui names one by one. `use gpui_kit::*` also brings in a `test` macro that breaks `#[test]`.
+- `MainView` tells of the tab in front, and so do the helpers that read a window. Those that open a file over a log press Cmd-Shift-O, which opens it in the tab in front. Cmd-O opens a new tab.
 - UI tests run without a window, through `#[gpui_kit::test]` and `gpui_kit::test`. `LogView::frame` tells what the last frame showed.
 - A failure found by proptest becomes a plain test. Its regression files are git-ignored.
 - Files are watched only after `app::watch_files`. A test that does not call it has a file as it was when it was opened. One that does allows a wake from another thread first, as `init` in `follow_ui.rs`.

@@ -18,7 +18,11 @@ Without a file, the window offers to open one. `--lines` shows a generated log i
 
 | Keys | Do |
 |---|---|
-| Cmd-O | Open a file |
+| Cmd-O | Open files, each in a new [tab](#tabs) |
+| Cmd-Shift-O | Open a file in this tab, in place of its log |
+| Cmd-W | Close the tab, and the window with the last one |
+| Cmd-Shift-], Cmd-Shift-[ | Go to the next tab, the previous one. Ctrl-Tab and Ctrl-Shift-Tab do the same |
+| Cmd-1 to Cmd-8, Cmd-9 | Go to the tab at that place, to the last one |
 | Cmd-L | Go to a line by its number, and select it |
 | Cmd-Option-F | Type a filter |
 | Enter, Shift-Enter | In the filter field: add a chip that includes, or excludes, the lines it matches |
@@ -56,6 +60,16 @@ The wheel, the trackpad and the scrollbars work too.
 A click in the margin, left of the line numbers, selects nothing: it [marks the line](#marks).
 
 Dragging above, below or beside the text scrolls the log, faster the further away the pointer is. Copy, Select All and the items to find are in the Edit menu, too, and Go to Line and Follow in the Go menu.
+
+## Tabs
+
+A window has tabs, one file in each. With more than one, a bar at the top of the window shows them. A press on a tab brings it to the front, and its × closes it.
+
+Each tab has chips, marks, a find bar, `Filter in Place`, `Follow`, places, selections and a border between the panes of its own, and is as it was when it comes back to the front. The highlighters are the same in all of them.
+
+There are two ways to open a file. `Open…` in the File menu, or Cmd-O, opens each chosen file in a new tab. If a tab of the window already has a file, that tab comes to the front instead. `Open in This Tab…`, or Cmd-Shift-O, opens one file in place of the log in the tab, and keeps the chips.
+
+A tab that is not in front goes on: its file is indexed and watched, its chips look on, and `Follow` holds.
 
 ## Filter
 
@@ -119,7 +133,7 @@ The rules are saved after each change, in `~/Library/Application Support/skylog/
 
 skylog watches the file it shows. Lines that a program appends appear by themselves, and the chips take them in. They move nothing: the log stays where it is, with its selection.
 
-`Follow` in the Go menu, or Cmd-Shift-F, keeps every pane at its end, like `tail -f`. The status bar shows `Following` meanwhile. It goes off when a pane is taken away from its end: by scrolling up, by Go to Line, by a hit of the find bar, or by a click in one pane that moves the other. Scrolling sideways, selecting at the end and typing in a field leave it on, and so does opening another file.
+`Follow` in the Go menu, or Cmd-Shift-F, keeps every pane at its end, like `tail -f`. The status bar shows `Following` meanwhile. It goes off when a pane is taken away from its end: by scrolling up, by Go to Line, by a hit of the find bar, or by a click in one pane that moves the other. Scrolling sideways, selecting at the end and typing in a field leave it on, and so does opening another file in the tab.
 
 When the file is cut, written anew or replaced, as when logs are rotated, the new content is shown from its first line, or at its end with `Follow`. The chips, the find bar and the mode stay. While no file is at the path, the status bar shows `File is gone`, and the lines stay on screen. It also tells when what came there cannot be shown: a folder, a file in UTF-16, or one without permission to read.
 
