@@ -355,9 +355,9 @@ impl Ui {
         self.read(|window, _| alert(window))
     }
 
-    /// Shows the file dialog with Cmd-O and answers it with `path`.
+    /// Shows the file dialog with Cmd-Shift-O and answers it with `path`.
     fn choose(&mut self, path: &Path) {
-        self.press("cmd-o");
+        self.press("cmd-shift-o");
         if !self.cx.did_prompt_for_paths() {
             self.cx.run_until_parked();
         }
