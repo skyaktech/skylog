@@ -44,6 +44,15 @@ Scrolling a billion lines (M0, `cargo bench -p skylog`, M4 Max, real GPU without
 
 Lines were computed, not read from disk.
 
+On screen (`cargo run --release -- --bench 10`, after M6-3, M4 Max, a display at 120 Hz, run by hand):
+
+| Scroll per frame | Frames per second | Between frames: median, 99 %, most | Draw: median, 99 %, most |
+|---|---|---|---|
+| 3.5 px | 119.3 over 592 frames | 8.33, 8.43, 36.43 ms | 1.31, 1.61, 1.88 ms |
+| Full page | 120.0 over 601 frames | 8.33, 8.37, 8.51 ms | 1.65, 2.83, 2.84 ms |
+
+So scrolling holds 120 fps on screen. One wait of 36 ms in the first run is about three frames missed in a row. It is not from drawing, which never took over 2.9 ms.
+
 Reading a file (M1, `cargo bench -p skylog-core`, M4 Max, release build). 8 GB of 64M lines of 125 bytes, written by `generate-log`, in the RAM cache. Median:
 
 | Operation | Time |
@@ -251,7 +260,7 @@ Riskiest first. Each ends in something runnable. From M1 on, built with skymill,
 
 | # | Build | Done when |
 |---|---|---|
-| M0 | Workspace, pinned toolchain and deps, LogView on 1 billion fake lines | 120 fps, exact scroll at the last line. Built; the on-screen look at 120 Hz is still open |
+| M0 | Workspace, pinned toolchain and deps, LogView on 1 billion fake lines | 120 fps, exact scroll at the last line. Built, and seen on screen at 120 Hz after M6-3 |
 | M1 | Core: reader, index, line lookup | Matches naive implementation in property tests, index target met |
 | M2 | Open real files, select, copy, go to line, horizontal scroll, themes | 8 GB file usable while indexing |
 | M3 | Chips, split pane, sync, in-place toggle, progress, cancel. Coloring what a chip matches is a spec of its own after the in-place toggle. Chips, split pane, sync and the in-place toggle are done (M3-1 to M3-3), progress and cancel with M3-4, coloring what a chip matches with M3-5, and with it M3 | Filter targets met, UI never blocks |
