@@ -14,7 +14,7 @@ cargo run --release
 cargo run --release -- --lines 5000
 ```
 
-The window has the [tabs of last time](#session), and the file in front. Without either, it offers to open one. `--lines` shows a generated log instead, `--help` tells the rest.
+The window has the [tabs of last time](#session), and the files of the command line, [each in a tab](#tabs), with the last one in front. Without either, it offers to open one. `--lines` shows a generated log instead, `--help` tells the rest.
 
 | Keys | Do |
 |---|---|
@@ -67,13 +67,22 @@ A window has tabs, one file in each. With more than one, a bar at the top of the
 
 Each tab has chips, marks, a find bar, `Filter in Place`, `Follow`, places, selections and a border between the panes of its own, and is as it was when it comes back to the front. The highlighters are the same in all of them.
 
-There are two ways to open a file. `Open…` in the File menu, or Cmd-O, opens each chosen file in a new tab. If a tab of the window already has a file, that tab comes to the front instead. `Open in This Tab…`, or Cmd-Shift-O, opens one file in place of the log in the tab, and keeps the chips.
+`Open…` in the File menu, or Cmd-O, opens each chosen file in a new tab. If a tab of the window already has a file, that tab comes to the front instead. `Open in This Tab…`, or Cmd-Shift-O, opens one file in place of the log in the tab, and keeps the chips.
+
+Files that are dropped on the window, anywhere in it, are opened as with `Open…`. While a dialog is open, a drop does nothing.
+
+The command line takes any number of files, and opens each in a tab, in this order. After `--` every argument is a file, also one that starts with `-`:
+
+```sh
+cargo run --release -- server.log worker.log
+cargo run --release -- -- -odd-name.log
+```
 
 A tab that is not in front goes on: its file is indexed and watched, its chips look on, and `Follow` holds.
 
 ## Session
 
-skylog starts with what the window had last time: its size and its place, the tabs with their files, in their order, and the one that was in front. Each tab has its chips again, which look at the whole file anew, `Filter in Place`, `Follow`, the marks and the top line of each pane. A pane goes there once that line is read, unless it was scrolled before. A file on the command line comes to the front, in a tab of its own if the session does not have it.
+skylog starts with what the window had last time: its size and its place, the tabs with their files, in their order, and the one that was in front. Each tab has its chips again, which look at the whole file anew, `Filter in Place`, `Follow`, the marks and the top line of each pane. A pane goes there once that line is read, unless it was scrolled before. Files on the command line that the session does not have get tabs after those, and the last one given comes to the front.
 
 Not kept are selections, the sideways place, the find bar, what is typed in the filter field and the border between the panes. Marks of more than 10,000 separate ranges are not kept either, nor are generated logs.
 

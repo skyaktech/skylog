@@ -3,13 +3,14 @@
 use std::{path::PathBuf, time::Duration};
 
 pub const USAGE: &str = "\
-Usage: skylog [--no-session] [FILE]
+Usage: skylog [--no-session] [--] [FILE...]
        skylog [--lines N] [--bench SECONDS]
 
-  FILE              the log file to open
+  FILE              a log file to open, each in a tab of its own
   --lines N         show a generated log of N lines (default 1000000000)
   --bench SECONDS   scroll a generated log by itself, print frame times, then quit
   --no-session      start without the tabs of last time, and keep none
+  --                what follows is a file, also if it starts with '-'
   --help            show this text";
 
 const GENERATED_LINES: u64 = 1_000_000_000;
@@ -47,6 +48,8 @@ pub enum Start {
     #[default]
     Empty,
     File(PathBuf),
+    /// Two files or more, in the order they were given.
+    Files(Vec<PathBuf>),
     Generated {
         lines: u64,
     },
@@ -54,7 +57,7 @@ pub enum Start {
 
 /// Parses the arguments that follow the program name.
 pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> {
-    let mut file: Option<String> = None;
+    let mut files: Vec<PathBuf> = Vec::new();
     let mut lines = None;
     let mut bench = None;
     let mut session = true;
@@ -68,24 +71,23 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
                 seconds => bench = Some(Duration::from_secs(seconds)),
             },
             "--no-session" => session = false,
+            "--" => files.extend(args.by_ref().map(PathBuf::from)),
             _ if arg.starts_with('-') => return Err(format!("unknown argument '{arg}'")),
-            _ if file.is_some() => {
-                return Err(format!("only one file can be opened, not also '{arg}'"));
-            }
-            _ => file = Some(arg),
+            _ => files.push(PathBuf::from(arg)),
         }
     }
-    let start = match (file, lines) {
-        (Some(_), Some(_)) => return Err("--lines cannot be used with a file".into()),
-        (Some(_), None) if bench.is_some() => {
-            return Err("--bench cannot be used with a file".into());
-        }
-        (Some(file), None) => Start::File(PathBuf::from(file)),
-        (None, Some(lines)) => Start::Generated { lines },
-        (None, None) if bench.is_some() => Start::Generated {
+    let start = match (files.len(), lines) {
+        (0, Some(lines)) => Start::Generated { lines },
+        (0, None) if bench.is_some() => Start::Generated {
             lines: GENERATED_LINES,
         },
-        (None, None) => Start::Empty,
+        (0, None) => Start::Empty,
+        (_, Some(_)) => return Err("--lines cannot be used with a file".into()),
+        (_, None) if bench.is_some() => {
+            return Err("--bench cannot be used with a file".into());
+        }
+        (1, None) => Start::File(files.remove(0)),
+        (_, None) => Start::Files(files),
     };
     Ok(Command::Run(Options {
         start,
