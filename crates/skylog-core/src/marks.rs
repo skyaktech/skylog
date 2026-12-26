@@ -61,6 +61,31 @@ impl Marks {
         self.lines.optimize();
     }
 
+    /// Marks every line in `range`.
+    pub fn mark(&mut self, range: Range<u64>) {
+        self.lines.insert_range(range);
+    }
+
+    /// The marked lines as ranges that do not touch, from first to last.
+    /// `None` if there are more than `most`: the rest is not looked at.
+    pub fn ranges(&self, most: usize) -> Option<Vec<Range<u64>>> {
+        let mut ranges: Vec<Range<u64>> = Vec::new();
+        for (high, lines) in self.lines.bitmaps() {
+            let line = |low: u32| u64::from(high) << 32 | u64::from(low);
+            let mut lines = lines.iter();
+            while let Some(range) = lines.next_range() {
+                let (first, end) = (line(*range.start()), line(*range.end()) + 1);
+                let count = ranges.len();
+                match ranges.last_mut() {
+                    Some(last) if last.end == first => last.end = end,
+                    _ if count == most => return None,
+                    _ => ranges.push(first..end),
+                }
+            }
+        }
+        Some(ranges)
+    }
+
     pub fn clear(&mut self) {
         self.lines.clear();
     }

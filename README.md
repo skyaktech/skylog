@@ -14,7 +14,7 @@ cargo run --release
 cargo run --release -- --lines 5000
 ```
 
-Without a file, the window offers to open one. `--lines` shows a generated log instead, `--help` tells the rest.
+The window has the [tabs of last time](#session), and the file in front. Without either, it offers to open one. `--lines` shows a generated log instead, `--help` tells the rest.
 
 | Keys | Do |
 |---|---|
@@ -71,6 +71,21 @@ There are two ways to open a file. `Open…` in the File menu, or Cmd-O, opens e
 
 A tab that is not in front goes on: its file is indexed and watched, its chips look on, and `Follow` holds.
 
+## Session
+
+skylog starts with what the window had last time: its size and its place, the tabs with their files, in their order, and the one that was in front. Each tab has its chips again, which look at the whole file anew, `Filter in Place`, `Follow`, the marks and the top line of each pane. A pane goes there once that line is read, unless it was scrolled before. A file on the command line comes to the front, in a tab of its own if the session does not have it.
+
+Not kept are selections, the sideways place, the find bar, what is typed in the filter field and the border between the panes. Marks of more than 10,000 separate ranges are not kept either, nor are generated logs.
+
+- A file that is gone, or cannot be opened, is left out, and a dialog names it. It does not come back by itself later.
+- A file that only got more lines is as it was. One that was cut, written anew or replaced comes back with its chips, but without marks and from its first line. skylog tells by the size and the first 1,024 bytes.
+
+The session is in `~/Library/Application Support/skylog/session.json`, and is saved a moment after each change. It has the paths of the files and the texts of the chips, but no text of a log. When two skylogs run at once, the one that saves last wins. A file that skylog cannot read counts as none. `--no-session` starts without the tabs of last time, and keeps none:
+
+```sh
+cargo run --release -- --no-session server.log
+```
+
 ## Filter
 
 The bar above the log turns a text into a chip. A chip includes the lines it matches, or excludes them. The lines that pass are those that match at least one include chip, without those that match an exclude chip. `Regex` makes the text a regular expression, `Match case` tells upper and lower case apart. A chip with `Match case` shows `Aa` after its text. Each chip shows how many lines match it, with `…` while it is still looking, and a bar along its bottom edge that tells how far it is. The status bar tells it for all of them, `Filtering 42%`, for the chip that is least far. A chip that is off does not look, and goes on from where it was when it is on again.
@@ -105,7 +120,7 @@ Cmd-] and Cmd-[ go to the next and the previous mark, in the pane that had the k
 
 The scrollbar at the right of every pane shows where the marked lines are among the lines of that pane: small ticks in its left half. A press on a tick goes to its line and selects nothing. In a pane that shows all its lines at once there are no ticks.
 
-Marks stay when the chips or the mode change and when lines are appended. A file that is loaded again, because it was cut, written anew or replaced, loses them, and so does one that is opened again.
+Marks stay when the chips or the mode change and when lines are appended. A file that is loaded again, because it was cut, written anew or replaced, loses them, and so does one that is opened again by hand. They come back with the [session](#session).
 
 ## Highlighters
 

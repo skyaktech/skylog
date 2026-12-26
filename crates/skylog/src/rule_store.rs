@@ -3,13 +3,10 @@
 //! after each change.
 
 use std::{
-    fs::{self, File},
-    io::{self, Write as _},
-    mem,
+    fs, io, mem,
     path::{Path, PathBuf},
-    process,
     rc::Rc,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex},
 };
 
 use gpui_kit::{App, AppContext as _, Global, Subscription, Task, Window};
@@ -20,6 +17,7 @@ use skylog_core::{
 
 use crate::{
     highlighters,
+    kept_file::{KeptFile, lock},
     log_view::{Highlight, RuleColors},
     main_view::alert,
 };
@@ -99,7 +97,7 @@ impl Rules {
 
 /// Where the rules are kept.
 struct Keeping {
-    file: Arc<Mutex<RulesFile>>,
+    file: Arc<Mutex<KeptFile>>,
     /// How often the rules changed.
     version: u64,
     /// While the file has yet to get the rules.
@@ -164,7 +162,7 @@ pub fn keep_highlighters(path: PathBuf, cx: &mut App) {
         })
     });
     cx.set_global(Keeping {
-        file: Arc::new(Mutex::new(RulesFile { path, saved: 0 })),
+        file: Arc::new(Mutex::new(KeptFile::new(path))),
         version: 0,
         saving: None,
         failed: false,
@@ -222,7 +220,7 @@ fn saved(version: u64, result: io::Result<()>, cx: &mut App) -> bool {
     if let Err(error) = result
         && !failed_before
     {
-        let path = lock(&keeping.file).path.display().to_string();
+        let path = lock(&keeping.file).path().display().to_string();
         tell_cannot_save(format!("{path}: {error}"), cx);
     }
     is_last
@@ -245,7 +243,7 @@ fn tell_cannot_save(text: String, cx: &mut App) {
 
 /// The rules as they are now, on their way to the file.
 struct Save {
-    file: Arc<Mutex<RulesFile>>,
+    file: Arc<Mutex<KeptFile>>,
     version: u64,
     text: String,
 }
@@ -264,43 +262,4 @@ impl Save {
     fn run(self) -> io::Result<()> {
         lock(&self.file).write(self.version, &self.text)
     }
-}
-
-struct RulesFile {
-    path: PathBuf,
-    /// The version it has. A save that comes late does not go back.
-    saved: u64,
-}
-
-impl RulesFile {
-    /// Writes a new file next to it, and renames that over it: after a crash
-    /// there is the old one or the new one.
-    fn write(&mut self, version: u64, text: &str) -> io::Result<()> {
-        if version <= self.saved {
-            return Ok(());
-        }
-        if let Some(folder) = self.path.parent() {
-            fs::create_dir_all(folder)?;
-        }
-        let mut name = self.path.clone().into_os_string();
-        // Another skylog may write its own at the same time.
-        name.push(format!(".{}.new", process::id()));
-        let new = PathBuf::from(name);
-        let written = File::create(&new)
-            .and_then(|mut file| {
-                file.write_all(text.as_bytes())?;
-                file.sync_all()
-            })
-            .and_then(|()| fs::rename(&new, &self.path));
-        if written.is_err() {
-            let _ = fs::remove_file(&new);
-        } else {
-            self.saved = version;
-        }
-        written
-    }
-}
-
-fn lock(file: &Mutex<RulesFile>) -> std::sync::MutexGuard<'_, RulesFile> {
-    file.lock().unwrap_or_else(PoisonError::into_inner)
 }

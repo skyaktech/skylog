@@ -8,11 +8,12 @@
 //! keeps the panes at their ends while `Follow` is on.
 
 use std::{
-    cell::Cell,
+    cell::{Cell, OnceCell},
+    cmp::Reverse,
     collections::{HashMap, HashSet},
     fs, io, mem,
     ops::Range,
-    path::{Path, PathBuf},
+    path::{self, Path, PathBuf},
     rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
@@ -43,6 +44,7 @@ use skylog_core::{
     scroll::{ColumnPosition, ScrollPosition, Viewport},
     search::{Direction, Hit, Search},
     selection::{self, CopyError, TextPosition},
+    session::{ChipSession, Session, Stamp as FileStamp, TabSession, WindowPlace},
     source::{LineSource, SyntheticLog},
 };
 
@@ -62,7 +64,7 @@ use crate::{
     },
     news::News,
     rule_store::Rules,
-    status,
+    session_store, status,
 };
 
 /// The button that shows the file dialog while no file is open.
@@ -111,6 +113,11 @@ const SEARCH_SHOWN_AFTER: Duration = Duration::from_millis(200);
 /// How long a chip that has looked at every line scans what was appended
 /// before it shows that it does.
 const SCAN_SHOWN_AFTER: Duration = Duration::from_millis(200);
+/// How long after a change the session is saved. While something changes all
+/// the time, as in a pane that scrolls, it is saved this often.
+const SAVE_AFTER: Duration = Duration::from_millis(300);
+/// Marks of more ranges than this are not kept in the session.
+const MOST_MARK_RANGES: usize = 10_000;
 /// Notices of the find bar.
 const FROM_START: &str = "Continued from the start";
 const FROM_END: &str = "Continued from the end";
@@ -135,9 +142,36 @@ pub struct MainView {
     choosing: bool,
     /// Logs of closed tabs. As `Tab::replaced`.
     closed: Vec<Replaced>,
+    /// If the session of this window is kept.
+    keeping: Option<Keeping>,
     /// Follows the light or dark appearance of the window, whether it is in
     /// front, the theme and the rules.
     _subscriptions: [Subscription; 4],
+}
+
+/// How the session of the window is kept.
+struct Keeping {
+    /// The session that the file has, or gets. Without the stamps.
+    last: Session,
+    /// Where the window is, or was before it filled the screen.
+    place: Option<WindowPlace>,
+    /// Whether the files of the session are still being opened. Nothing is
+    /// saved until then.
+    returning: bool,
+    /// Whether something may have changed since the last look.
+    due: bool,
+    /// While it is due, or on its way to the file.
+    saving: Option<Task<()>>,
+    /// Follows the place of the window, and its end.
+    _subscriptions: [Subscription; 2],
+}
+
+/// A file that a start brings back.
+struct Returning {
+    file: TabFile,
+    opened: Result<Opened, OpenError>,
+    /// `None` for one that the session does not have.
+    had: Option<TabSession>,
 }
 
 /// One file with all that belongs to it. While it is not in front it is not
@@ -285,6 +319,10 @@ impl Origin {
     }
 }
 
+/// In place of the stamps of files, which are made when the session is
+/// written.
+const NOT_STAMPED: FileStamp = FileStamp { size: 0, start: 0 };
+
 /// The chips that are on: the version and the role of each, sorted by
 /// version.
 type Key = Vec<(u64, Role)>;
@@ -336,6 +374,21 @@ struct Log {
     hits: Option<Hits>,
     /// The marked lines, counted in the whole log. The panes have them, too.
     marks: Rc<Marks>,
+    /// The ranges of the marks for the session, since they were last asked
+    /// for. `None` if there are too many.
+    mark_ranges: OnceCell<Option<Vec<Range<u64>>>>,
+    returning: ReturningLines,
+}
+
+/// What a start has yet to bring back, as the log does not have the lines so
+/// far. Lines are counted in the whole log.
+#[derive(Default)]
+struct ReturningLines {
+    /// Marks, from the last to the first.
+    marks: Vec<Range<u64>>,
+    /// The top lines of the panes, unless those are moved before.
+    upper: Option<u64>,
+    lower: Option<u64>,
 }
 
 /// A file that is watched. Dropping it ends that.
@@ -605,6 +658,7 @@ impl MainView {
             scrolled_for: Default::default(),
             choosing: false,
             closed: Vec::new(),
+            keeping: None,
             _subscriptions: subscriptions,
         }
     }
@@ -764,15 +818,7 @@ impl MainView {
             }
             match opened {
                 Some(Ok(opened)) => {
-                    let n = if self.front().log.is_none() {
-                        self.front
-                    } else {
-                        let focus_handle = self.focus_handle.clone();
-                        self.tabs
-                            .push(Tab::new(self.next_tab, focus_handle, window, cx));
-                        self.next_tab += 1;
-                        self.tabs.len() - 1
-                    };
+                    let n = self.empty_tab(window, cx);
                     let tab = &mut self.tabs[n];
                     // It replaces a file still being opened there.
                     tab.opening = None;
@@ -795,6 +841,198 @@ impl MainView {
         if !again.is_empty() {
             self.open_in_tabs(again, window, cx);
         }
+    }
+
+    /// The tab in front if it is empty, or else a new one at the end.
+    fn empty_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> usize {
+        if self.front().log.is_none() {
+            return self.front;
+        }
+        let focus_handle = self.focus_handle.clone();
+        self.tabs
+            .push(Tab::new(self.next_tab, focus_handle, window, cx));
+        self.next_tab += 1;
+        self.tabs.len() - 1
+    }
+
+    /// Keeps the session of this window from now on, and opens the files of
+    /// `session`, the one of last time, and `file`, which comes to the front.
+    pub(crate) fn bring_back(
+        &mut self,
+        session: Option<Session>,
+        file: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let subscriptions = [
+            cx.observe_window_bounds(window, |this, window, cx| {
+                if let Some(keeping) = &mut this.keeping {
+                    keeping.place = place_of(window).or(keeping.place);
+                    this.session_changed(cx);
+                }
+            }),
+            cx.on_release(|this, cx| {
+                if let Some(save) = this.save_last(cx) {
+                    cx.background_spawn(async move { save.run() }).detach();
+                }
+            }),
+        ];
+        session_store::set_main(cx.weak_entity(), cx);
+        let place = place_of(window);
+        let mut last = session.clone().unwrap_or_else(|| self.session(place, cx));
+        for tab in &mut last.tabs {
+            tab.stamp = NOT_STAMPED;
+        }
+        let session = session.unwrap_or_else(|| last.clone());
+        let nothing = session.tabs.is_empty() && file.is_none();
+        self.keeping = Some(Keeping {
+            last,
+            place,
+            returning: !nothing,
+            due: false,
+            saving: None,
+            _subscriptions: subscriptions,
+        });
+        if nothing {
+            return;
+        }
+        let watch = app::watch_options(cx);
+        let work = cx.background_spawn(async move { open_all(session, file, watch) });
+        cx.spawn_in(window, async move |this, cx| {
+            let (files, front) = work.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.show_returned(files, front, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Shows the files that a start opened, each in a tab, with file `front`
+    /// in front. If that one could not be opened, the one after it is, or the
+    /// one before it.
+    fn show_returned(
+        &mut self,
+        files: Vec<Returning>,
+        front: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut failed = Vec::new();
+        // The tab of each file.
+        let mut places = Vec::new();
+        for Returning { file, opened, had } in files {
+            // The user may have opened it meanwhile.
+            let there = self.tabs.iter().position(|tab| {
+                let has = tab.file.as_ref();
+                has.is_some_and(|has| has.real == file.real)
+            });
+            places.push(match (there, opened) {
+                (Some(n), _) => Some(n),
+                (None, Ok(opened)) => {
+                    let n = self.empty_tab(window, cx);
+                    self.tabs[n].opening = None;
+                    self.tabs[n].bring_back(file, opened, had, window, cx);
+                    Some(n)
+                }
+                (None, Err(error)) => {
+                    failed.push((file.path, error));
+                    None
+                }
+            });
+        }
+        let after = places.iter().skip(front);
+        let before = places.iter().take(front).rev();
+        if let Some(n) = after.chain(before).flatten().next() {
+            self.bring_to_front(*n, window, cx);
+        }
+        match &failed[..] {
+            [] => {}
+            [(path, error)] => cannot_open(path, error, window, cx),
+            _ => {
+                let lines: Vec<String> = failed
+                    .iter()
+                    .map(|(path, error)| format!("{}: {}", path.display(), reason(error)))
+                    .collect();
+                let title = format!("Cannot open {} files", failed.len());
+                alert(title, lines.join("\n"), window, cx);
+            }
+        }
+        if let Some(keeping) = &mut self.keeping {
+            keeping.returning = false;
+        }
+        self.session_changed(cx);
+        cx.notify();
+    }
+
+    /// The session as it is now, without the stamps of the files.
+    fn session(&self, window: Option<WindowPlace>, cx: &App) -> Session {
+        let mut front = 0;
+        let mut tabs = Vec::new();
+        for (n, tab) in self.tabs.iter().enumerate() {
+            if let Some(tab) = tab.session(cx) {
+                tabs.push(tab);
+                front += usize::from(n < self.front);
+            }
+        }
+        Session {
+            window,
+            // The tab in front may not be among them.
+            front: front.min(tabs.len().saturating_sub(1)),
+            tabs,
+        }
+    }
+
+    /// Something of the session may have changed: looks a while later, and
+    /// saves it if so.
+    fn session_changed(&mut self, cx: &mut Context<Self>) {
+        let Some(keeping) = &mut self.keeping else {
+            return;
+        };
+        keeping.due = true;
+        if keeping.saving.is_some() {
+            return;
+        }
+        keeping.saving = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(SAVE_AFTER).await;
+                let Ok(save) = this.update(cx, |this, cx| this.next_save(cx)) else {
+                    return;
+                };
+                let Some(save) = save else { return };
+                let version = save.version();
+                cx.background_spawn(async move { save.run() }).await;
+                cx.update(|cx| session_store::saved(version, cx));
+            }
+        }));
+    }
+
+    /// The session if it changed. `None` ends the looks until something
+    /// changes again.
+    fn next_save(&mut self, cx: &mut App) -> Option<session_store::Save> {
+        let is_due = self
+            .keeping
+            .as_mut()
+            .is_some_and(|keeping| mem::take(&mut keeping.due));
+        let save = if is_due { self.save_last(cx) } else { None };
+        if save.is_none()
+            && let Some(keeping) = &mut self.keeping
+        {
+            keeping.saving = None;
+        }
+        save
+    }
+
+    /// The session if it is another one than the file has, or gets.
+    pub(crate) fn save_last(&mut self, cx: &mut App) -> Option<session_store::Save> {
+        let keeping = self.keeping.as_ref().filter(|keeping| !keeping.returning)?;
+        let session = self.session(keeping.place, cx);
+        if session == keeping.last {
+            return None;
+        }
+        if let Some(keeping) = &mut self.keeping {
+            keeping.last = session.clone();
+        }
+        Some(session_store::save(session, cx))
     }
 
     /// Asks for files, and opens each in a tab.
@@ -1049,6 +1287,68 @@ impl Tab {
         }
     }
 
+    /// Shows a file that a start opened, with what the tab `had`. Lines that
+    /// the log does not have yet come later: see `Log::take_returning`.
+    fn bring_back(
+        &mut self,
+        file: TabFile,
+        opened: Opened,
+        had: Option<TabSession>,
+        window: &mut Window,
+        cx: &mut Context<MainView>,
+    ) {
+        let Some(had) = had else {
+            self.opened(file, opened, window, cx);
+            return;
+        };
+        self.in_place = had.in_place;
+        self.follow = had.follow;
+        self.bar.update(cx, |bar, _| bar.bring_back(&had.chips));
+        self.opened(file, opened, window, cx);
+        let is_split = !had.in_place && self.bar.read(cx).chips().iter().any(|chip| chip.on);
+        let Some(log) = &mut self.log else { return };
+        log.returning.marks = had
+            .marks
+            .iter()
+            .map(|(first, last)| first - 1..*last)
+            .collect();
+        log.returning
+            .marks
+            .sort_unstable_by_key(|range| Reverse(range.start));
+        if !had.follow {
+            let index = |line: u64| line.saturating_sub(1);
+            log.returning.upper = Some(index(had.top));
+            log.returning.lower = had.lower_top.filter(|_| is_split).map(index);
+        }
+    }
+
+    /// What the session has of it. `None` without a file, or if the path of
+    /// that is no text.
+    fn session(&self, cx: &App) -> Option<TabSession> {
+        let (Some(file), Some(log)) = (&self.file, &self.log) else {
+            return None;
+        };
+        let path = path::absolute(&file.path).ok()?;
+        let chips = self.bar.read(cx).chips().iter().map(|chip| ChipSession {
+            text: chip.text.clone(),
+            exclude: chip.role == Role::Exclude,
+            regex: chip.regex,
+            match_case: chip.case,
+            on: chip.on,
+            color: chip.color,
+        });
+        Some(TabSession {
+            path: path.to_str()?.to_string(),
+            stamp: NOT_STAMPED,
+            chips: chips.collect(),
+            in_place: self.in_place,
+            follow: self.follow,
+            marks: log.kept_marks(),
+            top: log.kept_top(Pane::Log, cx).unwrap_or(1),
+            lower_top: log.kept_top(Pane::Matches, cx),
+        })
+    }
+
     /// Marks the lines selected in the search pane, or the line clicked last,
     /// or takes their marks away if each has one. Of the lines the pane shows
     /// only. Nothing without a log, or while a dialog is shown.
@@ -1077,6 +1377,7 @@ impl Tab {
             return;
         }
         if let Some(log) = &mut self.log {
+            log.returning.marks.clear();
             log.change_marks(Marks::clear, cx);
         }
     }
@@ -1130,6 +1431,8 @@ impl Tab {
     fn set_follow(&mut self, follow: bool, cx: &mut Context<MainView>) {
         self.follow = follow;
         if let Some(log) = &mut self.log {
+            log.returning.upper = None;
+            log.returning.lower = None;
             for pane in [Pane::Log, Pane::Matches] {
                 if let Some(view) = log.pane(pane) {
                     view.update(cx, |view, cx| view.keep_at_end(follow, cx));
@@ -1197,7 +1500,11 @@ impl Tab {
     fn bring_lower(&mut self, window: &mut Window, cx: &mut Context<MainView>) {
         let Some(log) = &mut self.log else { return };
         let upper = log.view.read(cx);
-        let anchor = Fixed::of(upper).line;
+        // It waits at its first line for its own top line.
+        let anchor = match log.returning_top(Pane::Matches, cx) {
+            Some(_) => 0,
+            None => Fixed::of(upper).line,
+        };
         let upper_moves = upper.moves();
         if log.lower.is_none() {
             let style = self.style.clone();
@@ -1264,6 +1571,7 @@ impl Tab {
     /// Takes the lower pane off screen, and gives its keys to the upper pane.
     fn hide_lower(&mut self, window: &mut Window, cx: &mut Context<MainView>) {
         let Some(log) = &mut self.log else { return };
+        log.returning.lower = None;
         let upper_moves = log.view.read(cx).moves();
         let Some(lower) = log.lower.as_mut().filter(|lower| lower.shown) else {
             return;
@@ -1917,6 +2225,8 @@ impl Tab {
             highlights: Default::default(),
             hits: None,
             marks: Rc::default(),
+            mark_ranges: OnceCell::new(),
+            returning: ReturningLines::default(),
         });
         if let Some(log) = &self.log {
             log.push_strips(cx);
@@ -2149,6 +2459,8 @@ impl Tab {
                 if let Some(tab) = this.tab(id) {
                     tab.watching = false;
                     tab.look(window, cx);
+                    // A tab that is not in front goes on without a frame.
+                    this.session_changed(cx);
                 }
             });
         });
@@ -2198,6 +2510,9 @@ impl Tab {
         log.advance_scans(cx.background_executor().now());
         if log.scans.values().all(|scan| scan.running.is_none()) {
             self.combine(window, cx);
+        }
+        if let Some(log) = &mut self.log {
+            log.take_returning(self.in_place, cx);
         }
     }
 
@@ -2271,6 +2586,9 @@ impl Tab {
         self.note_focus(window, cx);
         self.update_log(cx);
         self.update_filters(window, cx);
+        if let Some(log) = &mut self.log {
+            log.take_returning(self.in_place, cx);
+        }
         self.take_due_keys(window, cx);
         self.sync_menus(cx);
         let search_pane = self.search_pane();
@@ -2355,6 +2673,7 @@ impl Log {
         self.previous = Applied::default();
         self.combining = None;
         self.fixed = None;
+        self.returning = ReturningLines::default();
         let source = self.base.source();
         self.view.update(cx, |view, cx| view.start_over(source, cx));
         if let Some(lower) = &mut self.lower {
@@ -2376,10 +2695,126 @@ impl Log {
             view.update(cx, |view, cx| view.set_marks(None, cx));
         }
         change(Rc::make_mut(&mut self.marks));
+        self.mark_ranges = OnceCell::new();
         for view in self.views() {
             let marks = self.marks.clone();
             view.update(cx, |view, cx| view.set_marks(Some(marks), cx));
         }
+    }
+
+    /// Brings back what a start has yet to, as far as the log has the lines
+    /// by now, and every chip that is on has looked at them. After
+    /// `Log::follow_chips`.
+    fn take_returning(&mut self, in_place: bool, cx: &mut App) {
+        self.take_returning_marks(cx);
+        for pane in [Pane::Log, Pane::Matches] {
+            let (Some(line), Some(view)) = (self.returning_top(pane, cx), self.pane(pane)) else {
+                continue;
+            };
+            let moves = view.read(cx).moves();
+            let is_filtered = in_place || pane == Pane::Matches;
+            if is_filtered && self.applied.key != self.key {
+                continue;
+            }
+            let lines = self
+                .shown_matches(pane, in_place)
+                .map_or(self.line_count, Matches::scanned);
+            let has_all = self.indexed && lines >= self.line_count;
+            if lines <= line && !has_all {
+                continue;
+            }
+            // Until the log is indexed to its end, there may be too few lines
+            // below it. So it is fixed there.
+            let fixed = Some(Fixed {
+                line,
+                height: 0.,
+                selection: None,
+                moves,
+                lines: None,
+                placed: false,
+            });
+            match (pane, &mut self.lower) {
+                (Pane::Matches, Some(lower)) => {
+                    lower.fixed = fixed;
+                    self.returning.lower = None;
+                    self.push_lower(false, cx);
+                }
+                _ => {
+                    self.fixed = fixed;
+                    self.returning.upper = None;
+                    self.push_upper(false, in_place, cx);
+                }
+            }
+        }
+    }
+
+    /// Marks the lines there are by now. Once the log is indexed, the others
+    /// are left out.
+    fn take_returning_marks(&mut self, cx: &mut App) {
+        let lines = self.line_count;
+        let mut marks = mem::take(&mut self.returning.marks);
+        let mut ready = Vec::new();
+        while let Some(range) = marks.pop_if(|range| range.start < lines) {
+            ready.push(range.start..range.end.min(lines));
+            if range.end > lines {
+                marks.push(lines..range.end);
+            }
+        }
+        if !ready.is_empty() {
+            let mark = |marks: &mut Marks| ready.into_iter().for_each(|range| marks.mark(range));
+            self.change_marks(mark, cx);
+        }
+        if !self.indexed {
+            self.returning.marks = marks;
+        }
+    }
+
+    /// The line that `pane` has yet to go to after a start. `None` once it
+    /// was moved.
+    fn returning_top(&self, pane: Pane, cx: &App) -> Option<u64> {
+        let line = match pane {
+            Pane::Log => self.returning.upper,
+            Pane::Matches => self.returning.lower,
+        };
+        let view = self.pane(pane);
+        line.filter(|_| view.is_none_or(|view| view.read(cx).moves() == 0))
+    }
+
+    /// The top line of `pane` for the session, counted from 1. `None` if the
+    /// pane is not on screen.
+    fn kept_top(&self, pane: Pane, cx: &App) -> Option<u64> {
+        if let Some(line) = self.returning_top(pane, cx) {
+            return Some(line.saturating_add(1));
+        }
+        let view = self.pane(pane)?.read(cx);
+        let source = view.source();
+        let last = source.line_count().checked_sub(1);
+        let top = last.map(|last| source.number(view.position().line.min(last)));
+        Some(top.unwrap_or(0) + 1)
+    }
+
+    /// The marks for the session, also those that are yet to come back. None
+    /// if they are too many.
+    fn kept_marks(&self) -> Vec<(u64, u64)> {
+        let ranges = self
+            .mark_ranges
+            .get_or_init(|| self.marks.ranges(MOST_MARK_RANGES));
+        let Some(mut ranges) = ranges.clone() else {
+            return Vec::new();
+        };
+        for range in self.returning.marks.iter().rev() {
+            match ranges.last_mut() {
+                Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
+                _ => ranges.push(range.clone()),
+            }
+        }
+        if ranges.len() > MOST_MARK_RANGES {
+            return Vec::new();
+        }
+        ranges
+            .into_iter()
+            .map(|range| (range.start + 1, range.end))
+            .collect()
     }
 
     /// Makes room for what the chips that are on will find, and stops the
@@ -3103,6 +3538,67 @@ fn open(path: &Path, watch: Option<FollowOptions>) -> Result<Opened, OpenError> 
     Ok(Opened::Watched(following, news))
 }
 
+/// Opens the files of `session`, each once, and then `file`. Also tells which
+/// one is to be in front: `file`, or if that cannot be opened the one that
+/// was.
+fn open_all(
+    session: Session,
+    file: Option<PathBuf>,
+    watch: Option<FollowOptions>,
+) -> (Vec<Returning>, usize) {
+    let mut files: Vec<Returning> = Vec::new();
+    let mut place = |path: PathBuf, mut had: Option<TabSession>| {
+        let real = real_path(&path);
+        if let Some(n) = files.iter().position(|other| other.file.real == real) {
+            return (n, files[n].opened.is_ok());
+        }
+        if let Some(had) = had.as_mut().filter(|had| !had.stamp.holds(&path)) {
+            // Its lines are others now.
+            had.marks.clear();
+            had.top = 1;
+            had.lower_top = None;
+        }
+        let opened = open(&path, watch.clone());
+        let is_open = opened.is_ok();
+        files.push(Returning {
+            file: TabFile { path, real },
+            opened,
+            had,
+        });
+        (files.len() - 1, is_open)
+    };
+    let mut front = 0;
+    for (n, tab) in session.tabs.into_iter().enumerate() {
+        let (at, _) = place(PathBuf::from(&tab.path), Some(tab));
+        if n == session.front {
+            front = at;
+        }
+    }
+    if let Some(file) = file
+        && let (at, true) = place(file, None)
+    {
+        front = at;
+    }
+    (files, front)
+}
+
+/// Where the window is, and how large what is in it. `None` while it fills
+/// the screen.
+fn place_of(window: &Window) -> Option<WindowPlace> {
+    if window.is_fullscreen() {
+        return None;
+    }
+    // Not the size of the bounds: those have the title bar, which a window
+    // that opens gets on top of its size.
+    let (origin, size) = (window.bounds().origin, window.viewport_size());
+    Some(WindowPlace {
+        x: origin.x.into(),
+        y: origin.y.into(),
+        width: size.width.into(),
+        height: size.height.into(),
+    })
+}
+
 /// The path after links are followed, or as it is if the file is gone. Two
 /// paths to one file have the same.
 fn real_path(path: &Path) -> PathBuf {
@@ -3159,6 +3655,8 @@ impl Focusable for MainView {
 
 impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Whatever changed what is on screen. The look at it comes later.
+        self.session_changed(cx);
         let bar = (self.tabs.len() > 1).then(|| self.render_tabs(window, cx));
         let tab = self.front_mut();
         tab.update(window, cx);

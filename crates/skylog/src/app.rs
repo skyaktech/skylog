@@ -4,20 +4,21 @@ use std::{env, path::Path, time::Duration};
 
 use gpui_kit::{
     Action, AnyWindowHandle, App, AppContext as _, Bounds, Entity, Global, KeyBinding, Menu,
-    MenuItem, Result, SharedString, Task, TitlebarOptions, Window, WindowBounds, WindowId,
-    WindowOptions, actions, component::Theme, px, size,
+    MenuItem, Pixels, Result, SharedString, Task, TitlebarOptions, Window, WindowBounds, WindowId,
+    WindowOptions, actions, component::Theme, point, px, size,
 };
-use skylog_core::{file::FollowOptions, scroll::ScrollPosition};
+use skylog_core::{file::FollowOptions, scroll::ScrollPosition, session::WindowPlace};
 
 use crate::{
     args::{Options, Start},
     bench, highlighters,
     log_view::{self, LogView},
     main_view::MainView,
-    rule_store,
+    rule_store, session_store,
 };
 
 pub use crate::rule_store::{highlighters_path, keep_highlighters, rules, set_rules};
+pub use crate::session_store::{keep_session, session_path};
 
 actions!(
     skylog,
@@ -59,6 +60,11 @@ pub(crate) enum ShowTab {
 pub const MIN_WINDOW_WIDTH: f32 = 480.;
 pub const MIN_WINDOW_HEIGHT: f32 = 320.;
 
+/// A window of a session that is larger or further away than this, in pixels,
+/// is none that skylog had.
+const MAX_WINDOW_SIZE: f32 = 16_000.;
+const MAX_WINDOW_DISTANCE: f32 = 100_000.;
+
 const BENCH_GRACE: Duration = Duration::from_secs(3);
 
 /// Runs the app until it quits.
@@ -71,8 +77,13 @@ pub fn run(options: Options) {
             // A generated log is for measuring and trying: without the rules of
             // the user, and nothing that is done there gets into their file.
             let generated = matches!(options.start, Start::Generated { .. });
-            if !generated && let Some(home) = env::var_os("HOME").filter(|home| !home.is_empty()) {
-                keep_highlighters(highlighters_path(Path::new(&home)), cx);
+            let home = env::var_os("HOME").filter(|home| !home.is_empty());
+            let home = home.as_deref().map(Path::new);
+            if !generated && let Some(home) = home {
+                keep_highlighters(highlighters_path(home), cx);
+            }
+            if let Some(path) = session_path(&options, home) {
+                keep_session(path, cx);
             }
             let window = open(options, cx);
             cx.spawn(async move |cx| {
@@ -246,14 +257,46 @@ fn set_menus((in_place, scan, follows): MenuState, cx: &mut App) {
     ]);
 }
 
-/// Opens a window, on what the options say.
+/// Where a window of a session is opened, if it can be there.
+fn bounds_at(place: WindowPlace) -> Option<Bounds<Pixels>> {
+    let WindowPlace {
+        x,
+        y,
+        width,
+        height,
+    } = place;
+    // Not for what is no number, either.
+    let fits = x.abs().max(y.abs()) <= MAX_WINDOW_DISTANCE
+        && !x.is_nan()
+        && !y.is_nan()
+        && width <= MAX_WINDOW_SIZE
+        && height <= MAX_WINDOW_SIZE;
+    fits.then(|| {
+        Bounds::new(
+            point(px(x), px(y)),
+            size(
+                px(width.max(MIN_WINDOW_WIDTH)),
+                px(height.max(MIN_WINDOW_HEIGHT)),
+            ),
+        )
+    })
+}
+
+/// Opens a window, on what the options say. The first one also has the tabs
+/// of the session, see [`keep_session`].
 pub fn open(options: Options, cx: &mut App) -> Task<Result<(AnyWindowHandle, Entity<MainView>)>> {
+    let generated = matches!(options.start, Start::Generated { .. });
+    let kept = if options.session && !generated {
+        session_store::take(cx)
+    } else {
+        None
+    };
+    let place = kept.as_ref().and_then(|kept| kept.as_ref()?.window);
+    let bounds = place
+        .and_then(bounds_at)
+        .unwrap_or_else(|| Bounds::centered(None, size(px(1100.), px(760.)), cx));
     let window_options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            None,
-            size(px(1100.), px(760.)),
-            cx,
-        ))),
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
         window_min_size: Some(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT))),
         titlebar: Some(TitlebarOptions {
             // `MainView` names what it shows.
@@ -266,6 +309,16 @@ pub fn open(options: Options, cx: &mut App) -> Task<Result<(AnyWindowHandle, Ent
         let main = cx.new(|cx| MainView::new(window, cx));
         // Once the window can show a dialog.
         window.defer(cx, rule_store::tell_untold);
+        if let Some(session) = kept {
+            let file = match options.start {
+                Start::File(path) => Some(path),
+                Start::Empty | Start::Generated { .. } => None,
+            };
+            main.update(cx, |main, cx| {
+                main.bring_back(session, file, window, cx);
+            });
+            return main;
+        }
         match options.start {
             Start::Empty => {}
             Start::File(path) => main.update(cx, |main, cx| main.open_file(path, window, cx)),

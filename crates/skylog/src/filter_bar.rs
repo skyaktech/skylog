@@ -23,7 +23,10 @@ use gpui_kit::{
     prelude::*,
     px, relative,
 };
-use skylog_core::filter::{Pattern, PatternError, Role};
+use skylog_core::{
+    filter::{Pattern, PatternError, Role},
+    session::ChipSession,
+};
 
 /// The element ids.
 pub const BAR: &str = "filter-bar";
@@ -83,7 +86,7 @@ pub struct Chip {
     pub case: bool,
     pub on: bool,
     /// An index into the colors.
-    color: usize,
+    pub color: usize,
     pub pattern: Pattern,
 }
 
@@ -303,11 +306,46 @@ impl FilterBar {
         cx.notify();
     }
 
+    /// Puts the chips of a session in place of the chips, without those that
+    /// cannot be used.
+    pub fn bring_back(&mut self, chips: &[ChipSession]) {
+        self.chips.clear();
+        for chip in chips {
+            let Ok(pattern) = Pattern::new(&chip.text, chip.regex, chip.match_case) else {
+                continue;
+            };
+            let version = self.version();
+            self.chips.push(Chip {
+                version,
+                changes: 0,
+                text: chip.text.clone(),
+                role: if chip.exclude {
+                    Role::Exclude
+                } else {
+                    Role::Include
+                },
+                regex: chip.regex,
+                case: chip.match_case,
+                on: chip.on,
+                color: chip.color,
+                pattern,
+            });
+        }
+        // Only now, so that none gets the color of a later one.
+        for n in 0..self.chips.len() {
+            if self.chips[n].color >= HUES.len() {
+                self.chips[n].color = self.free_color();
+            }
+        }
+    }
+
     /// The color that the fewest chips have, the first of them.
     fn free_color(&self) -> usize {
         let mut used = [0usize; HUES.len()];
         for chip in &self.chips {
-            used[chip.color] += 1;
+            if let Some(count) = used.get_mut(chip.color) {
+                *count += 1;
+            }
         }
         let fewest = used.iter().copied().min().unwrap_or(0);
         used.iter().position(|&count| count == fewest).unwrap_or(0)
