@@ -1,0 +1,136 @@
+//! The file that the session is kept in. It is read once, and written in the
+//! background after a change. The session is that of the first window: which
+//! changes there are is up to `MainView`.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+
+use gpui_kit::{App, AppContext as _, Global, Subscription, WeakEntity};
+use skylog_core::session::{Session, Stamp, from_json, stamp, to_json};
+
+use crate::{
+    args::{Options, Start},
+    kept_file::{KeptFile, lock},
+    main_view::MainView,
+};
+
+/// The stamp of a file that cannot be read. It holds for no file.
+const NO_STAMP: Stamp = Stamp {
+    size: u64::MAX,
+    start: 0,
+};
+
+struct Keeping {
+    file: Arc<Mutex<KeptFile>>,
+    /// What the file had, until the first window takes it.
+    read: Option<Option<Session>>,
+    /// The window whose session it is.
+    main: Option<WeakEntity<MainView>>,
+    /// How often the session changed.
+    version: u64,
+    /// While the file has yet to get the last change.
+    unsaved: Option<Save>,
+    _quit: Subscription,
+}
+
+impl Global for Keeping {}
+
+/// Reads the session from the file at `path`, and keeps it there from now on.
+/// A file that cannot be read is as none.
+pub fn keep_session(path: PathBuf, cx: &mut App) {
+    let read = fs::read_to_string(&path).ok();
+    let read = read.and_then(|text| from_json(&text).ok());
+    let quit = cx.on_app_quit(|cx| {
+        // What changed since the last look, too.
+        let main = cx.global::<Keeping>().main.as_ref();
+        if let Some(main) = main.and_then(WeakEntity::upgrade) {
+            main.update(cx, |main, cx| main.save_last(cx));
+        }
+        let last = cx.global::<Keeping>().unsaved.clone();
+        cx.background_spawn(async move {
+            if let Some(last) = last {
+                last.run();
+            }
+        })
+    });
+    cx.set_global(Keeping {
+        file: Arc::new(Mutex::new(KeptFile::new(path))),
+        read: Some(read),
+        main: None,
+        version: 0,
+        unsaved: None,
+        _quit: quit,
+    });
+}
+
+/// Where the app keeps it, if it does.
+pub fn session_path(options: &Options, home: Option<&Path>) -> Option<PathBuf> {
+    let generated = matches!(options.start, Start::Generated { .. });
+    if !options.session || generated || options.bench.is_some() {
+        return None;
+    }
+    Some(home?.join("Library/Application Support/skylog/session.json"))
+}
+
+/// The session that was read, if there was one, for the first window that
+/// asks. That one keeps its session from then on. `None` for all others, and
+/// if none is kept.
+pub(crate) fn take(cx: &mut App) -> Option<Option<Session>> {
+    if !cx.has_global::<Keeping>() {
+        return None;
+    }
+    cx.global_mut::<Keeping>().read.take()
+}
+
+/// The session is that of this window from now on.
+pub(crate) fn set_main(main: WeakEntity<MainView>, cx: &mut App) {
+    cx.global_mut::<Keeping>().main = Some(main);
+}
+
+/// A session on its way to the file.
+#[derive(Clone)]
+pub(crate) struct Save {
+    file: Arc<Mutex<KeptFile>>,
+    version: u64,
+    /// Without the stamps of the files.
+    session: Session,
+}
+
+/// Has the file get `session` once this has run in the background, or else
+/// when the app quits.
+pub(crate) fn save(session: Session, cx: &mut App) -> Save {
+    let keeping = cx.global_mut::<Keeping>();
+    keeping.version += 1;
+    let save = Save {
+        file: keeping.file.clone(),
+        version: keeping.version,
+        session,
+    };
+    keeping.unsaved = Some(save.clone());
+    save
+}
+
+/// The save of this version has run.
+pub(crate) fn saved(version: u64, cx: &mut App) {
+    cx.global_mut::<Keeping>()
+        .unsaved
+        .take_if(|save| save.version == version);
+}
+
+impl Save {
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// Stamps the files and writes the session. Nobody is told if it fails:
+    /// the app works as without a session.
+    pub fn run(mut self) {
+        for tab in &mut self.session.tabs {
+            tab.stamp = stamp(Path::new(&tab.path)).unwrap_or(NO_STAMP);
+        }
+        let _ = lock(&self.file).write(self.version, &to_json(&self.session));
+    }
+}

@@ -229,6 +229,12 @@ Tabs (M7-1), on an M1 Max:
 - A switch between a tab with the 8 GB file, while a chip scans it, and a tab with 1,000 lines, there and back, 1100x760: the switch and the draw of its frame take 2.1 ms in the median and 8.9 ms at most, and 2 of 30 switches took over 8.3 ms. None of the 240 frames between them did, 4.8 ms at most. This is a release build without a window, with the fonts of macOS and without the time of the GPU, so it is not what the running app takes.
 - Not measured: the same in the running app. It could not be started where this was built, in a session without a screen.
 
+Session (M7-2), on an M1 Max:
+
+- `cargo bench -p skylog --bench scroll` against the commit before: from 0.8 % less to 3.2 % more. These benches scroll a `LogView` alone. The look at the session is not in them: it runs at most about three times a second while something changes.
+- From the start of the app to the first frame with the lines of the tab in front, with a session of three tabs, one of them the 8 GB file, in front at its middle, with a chip and marks: 25 ms in the median of 15 starts, 64 ms at most. Without a session, the 8 GB file as the argument: 15 ms, 35 ms at most. Without a session and a file, until the empty window: 1.6 ms, 2.5 ms at most. These are release builds without a window, without the start of the process and the opening of a window by macOS, so it is not what the running app takes.
+- Not measured or seen: the running app. It could not be started where this was built, in a session without a screen. The tabs were looked at in frames drawn without a window. To be seen on a screen: that the window comes back with the same size and at the same place.
+
 ## Targets (8 GB file, M4 Max, cached)
 
 - First screen: < 100 ms, before indexing ends
@@ -273,7 +279,7 @@ Riskiest first. Each ends in something runnable. From M1 on, built with skymill,
 | M4 | Find with highlight, next/previous. The search in core is done (M4-1), the find bar in the app with M4-2, and with it M4 | Works in both panes |
 | M5 | Follow, rotation, truncation. Following a file that grows is done in core with M5-1, loading one again that is cut, rewritten or replaced with M5-2, the app with M5-3, and with it M5 | Survives append, truncate and replace tests |
 | M6 | Highlighters, marks, minimap. Done: marks with M6-1, highlighters with M6-2, the minimap with M6-3 | Rules saved and reloaded |
-| M7 | Tabs, session restore, CLI args, drag and drop. Done: tabs with M7-1, and with them the menus tell of the tab in front of the window in front (finding 23 of #23). One path as argument works since M2; session restore, dropping files and more than one path are still to do | Restart restores files, filters, marks, position |
+| M7 | Tabs, session restore, CLI args, drag and drop. Done: tabs with M7-1, and with them the menus tell of the tab in front of the window in front (finding 23 of #23), and session restore with M7-2. One path as argument works since M2; dropping files and more than one path are still to do | Restart restores files, filters, marks, position |
 | M8 | `.app`/`.dmg`, `.log` association, README, licenses | Clean Mac installs and runs it |
 
 ## After v0.1 (proposed order)

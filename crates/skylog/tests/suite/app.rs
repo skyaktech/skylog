@@ -13,6 +13,7 @@ fn generated(lines: u64, bench: Option<Duration>) -> Options {
     Options {
         start: Start::Generated { lines },
         bench,
+        session: true,
     }
 }
 

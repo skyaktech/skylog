@@ -61,6 +61,7 @@ pub async fn empty(cx: &mut TestAppContext) -> Ui {
         Options {
             start: Start::Empty,
             bench: None,
+            session: true,
         },
         cx,
     )

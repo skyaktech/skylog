@@ -3,12 +3,13 @@
 use std::{path::PathBuf, time::Duration};
 
 pub const USAGE: &str = "\
-Usage: skylog [FILE]
+Usage: skylog [--no-session] [FILE]
        skylog [--lines N] [--bench SECONDS]
 
   FILE              the log file to open
   --lines N         show a generated log of N lines (default 1000000000)
   --bench SECONDS   scroll a generated log by itself, print frame times, then quit
+  --no-session      start without the tabs of last time, and keep none
   --help            show this text";
 
 const GENERATED_LINES: u64 = 1_000_000_000;
@@ -19,12 +20,25 @@ pub enum Command {
     Help,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Options {
     /// What the window shows first.
     pub start: Start,
     /// Measure scrolling for this long instead of waiting for input.
     pub bench: Option<Duration>,
+    /// Whether the tabs of last time come back, and those of this time are
+    /// kept.
+    pub session: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            start: Start::default(),
+            bench: None,
+            session: true,
+        }
+    }
 }
 
 /// What the window shows first.
@@ -43,6 +57,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
     let mut file: Option<String> = None;
     let mut lines = None;
     let mut bench = None;
+    let mut session = true;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -52,6 +67,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
                 0 => return Err("--bench needs at least 1 second".into()),
                 seconds => bench = Some(Duration::from_secs(seconds)),
             },
+            "--no-session" => session = false,
             _ if arg.starts_with('-') => return Err(format!("unknown argument '{arg}'")),
             _ if file.is_some() => {
                 return Err(format!("only one file can be opened, not also '{arg}'"));
@@ -71,7 +87,11 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
         },
         (None, None) => Start::Empty,
     };
-    Ok(Command::Run(Options { start, bench }))
+    Ok(Command::Run(Options {
+        start,
+        bench,
+        session,
+    }))
 }
 
 fn number(name: &str, value: Option<String>) -> Result<u64, String> {

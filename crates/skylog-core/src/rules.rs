@@ -1,14 +1,11 @@
 //! The rules of the highlighters: what a rule looks for and which color it
 //! gives, and a list of them as the text of a file.
 
-use std::fmt;
-use std::marker::PhantomData;
-
-use serde::de::value::MapAccessDeserializer;
-use serde::de::{Error as _, MapAccess, Visitor};
+use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::filter::{Pattern, PatternError};
+use crate::json::{self, Object};
 
 /// The most rules there can be.
 pub const MAX_RULES: usize = 32;
@@ -120,37 +117,6 @@ struct Read {
     rules: Vec<Object<Rule>>,
 }
 
-#[derive(Deserialize)]
-struct Version {
-    version: u64,
-}
-
-/// A `T` that is read from an object only. A struct alone is read from a list
-/// of its values, too.
-struct Object<T>(T);
-
-impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct ObjectVisitor<T>(PhantomData<T>);
-
-        impl<'de, T: Deserialize<'de>> Visitor<'de> for ObjectVisitor<T> {
-            type Value = T;
-
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("an object")
-            }
-
-            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<T, A::Error> {
-                T::deserialize(MapAccessDeserializer::new(map))
-            }
-        }
-
-        deserializer
-            .deserialize_map(ObjectVisitor(PhantomData))
-            .map(Self)
-    }
-}
-
 /// The text of a file with these rules.
 pub fn to_json(rules: &[Rule]) -> String {
     let written = Written {
@@ -167,13 +133,7 @@ pub fn to_json(rules: &[Rule]) -> String {
 /// whose pattern cannot be used is one of them. The error is a text for a
 /// person.
 pub fn from_json(text: &str) -> Result<Vec<Rule>, String> {
-    // First the version alone: another one may have rules that this one
-    // cannot read.
-    let Object(Version { version }) = serde_json::from_str(text).map_err(|e| e.to_string())?;
-    if version != VERSION {
-        return Err("made by another version of skylog".into());
-    }
-    let Object(Read { rules }) = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let Read { rules } = json::read(text, VERSION)?;
     let rules = rules.into_iter().map(|Object(rule)| rule);
     Ok(rules.take(MAX_RULES).collect())
 }
