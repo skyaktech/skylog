@@ -7,6 +7,7 @@ pub mod filter_bar;
 pub mod find_bar;
 pub mod go_to_line;
 pub mod highlighters;
+mod instance;
 mod kept_file;
 pub mod log_view;
 pub mod main_view;

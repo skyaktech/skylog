@@ -8,7 +8,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use gpui_kit::{App, AppContext as _, Global, Subscription, WeakEntity};
+use gpui_kit::{App, AppContext as _, Global, Subscription, Task, WeakEntity};
 use skylog_core::session::{Session, Stamp, from_json, stamp, to_json};
 
 use crate::{
@@ -43,19 +43,7 @@ impl Global for Keeping {}
 pub fn keep_session(path: PathBuf, cx: &mut App) {
     let read = fs::read_to_string(&path).ok();
     let read = read.and_then(|text| from_json(&text).ok());
-    let quit = cx.on_app_quit(|cx| {
-        // What changed since the last look, too.
-        let main = cx.global::<Keeping>().main.as_ref();
-        if let Some(main) = main.and_then(WeakEntity::upgrade) {
-            main.update(cx, |main, cx| main.save_last(cx));
-        }
-        let last = cx.global::<Keeping>().unsaved.clone();
-        cx.background_spawn(async move {
-            if let Some(last) = last {
-                last.run();
-            }
-        })
-    });
+    let quit = cx.on_app_quit(save_at_quit);
     cx.set_global(Keeping {
         file: Arc::new(Mutex::new(KeptFile::new(path))),
         read: Some(read),
@@ -64,6 +52,25 @@ pub fn keep_session(path: PathBuf, cx: &mut App) {
         unsaved: None,
         _quit: quit,
     });
+}
+
+/// Has the file get what it does not have yet, as the app quits. Done once the
+/// file has it, also if it was asked for before.
+pub(crate) fn save_at_quit(cx: &mut App) -> Task<()> {
+    if !cx.has_global::<Keeping>() {
+        return Task::ready(());
+    }
+    // What changed since the last look, too.
+    let main = cx.global::<Keeping>().main.as_ref();
+    if let Some(main) = main.and_then(WeakEntity::upgrade) {
+        main.update(cx, |main, cx| main.save_last(cx));
+    }
+    let last = cx.global::<Keeping>().unsaved.clone();
+    cx.background_spawn(async move {
+        if let Some(last) = last {
+            last.run();
+        }
+    })
 }
 
 /// Where the app keeps it, if it does.

@@ -1,10 +1,21 @@
 //! The real binary. Only runs that end before a window opens.
 
-use std::process::{Command, Output};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Output, Stdio},
+    sync::mpsc::{self, Receiver},
+    thread,
+    time::{Duration, Instant},
+};
 
 use skylog::args::USAGE;
+use skylog_core::instance::{Claim, Listening, Request, claim};
+use tempfile::TempDir;
 
 use crate::args::M7_3_USAGE;
+use crate::files::GUARD;
+use crate::instance_ui::{no_files, request};
 
 fn skylog(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_skylog"))
@@ -52,4 +63,133 @@ fn m7_3_ac4_help_prints_the_usage() {
     assert!(output.status.success());
     let printed = String::from_utf8_lossy(&output.stdout);
     assert_eq!(printed.trim_end(), M7_3_USAGE);
+}
+
+// Spec M7-4, AC-23 and AC-24.
+
+/// Another skylog that has the folder of a home of its own and listens.
+struct Other {
+    home: TempDir,
+    /// Where the second one is started.
+    work: PathBuf,
+    folder: PathBuf,
+    taken: Receiver<Request>,
+    _listening: Listening,
+}
+
+impl Other {
+    fn new() -> Self {
+        // The usual place is too long for a socket under `Library`.
+        let home = tempfile::Builder::new().prefix("skylog").tempdir_in("/tmp");
+        let home = home.expect("make a home folder");
+        let work = home.path().join("work");
+        fs::create_dir_all(work.join("sub")).unwrap();
+        // `/tmp` is a link, and a program is told where it leads.
+        let work = fs::canonicalize(work).unwrap();
+        for name in ["a.log", "sub/b.log", "-x.log"] {
+            fs::write(work.join(name), "one line\n").unwrap();
+        }
+        let folder = home.path().join("Library/Application Support/skylog");
+        let Claim::First(listener) = claim(&folder, &no_files(), GUARD) else {
+            panic!("the test does not get the folder");
+        };
+        let (send, taken) = mpsc::channel();
+        let listening = listener.listen(move |request| {
+            let _ = send.send(request);
+        });
+        Self {
+            home,
+            work,
+            folder,
+            taken,
+            _listening: listening,
+        }
+    }
+
+    /// Runs the real binary in `work` to its end. One that does not end is
+    /// killed: it has opened a window.
+    fn run(&self, args: &[&str]) -> Output {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_skylog"))
+            .args(args)
+            .current_dir(&self.work)
+            .env("HOME", self.home.path())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("start skylog");
+        let start = Instant::now();
+        while child.try_wait().expect("wait for skylog").is_none() {
+            if start.elapsed() > GUARD {
+                child.kill().expect("kill skylog");
+                let output = child.wait_with_output().expect("wait for skylog");
+                panic!("{args:?} did not end: {output:?}");
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        child.wait_with_output().expect("read what skylog wrote")
+    }
+
+    /// All requests that came. Sends one more to tell that they are all.
+    fn all_taken(&self) -> Vec<Request> {
+        let last = request(&["/the last one"]);
+        assert!(matches!(claim(&self.folder, &last, GUARD), Claim::Sent));
+        let mut requests = Vec::new();
+        loop {
+            let next = self.taken.recv_timeout(GUARD).expect("the last request");
+            if next == last {
+                return requests;
+            }
+            requests.push(next);
+        }
+    }
+}
+
+/// Asserts that a start with `args` hands over `files`, those that do not
+/// begin at the root in the folder it was started in, and says nothing.
+#[track_caller]
+fn assert_hands_over(args: &[&str], files: &[&str]) {
+    let other = Other::new();
+    let output = other.run(args);
+    let expected: Vec<PathBuf> = files.iter().map(|file| other.work.join(file)).collect();
+    assert!(expected.iter().all(|path| Path::is_absolute(path)));
+    assert_eq!(output.status.code(), Some(0), "{args:?}: {output:?}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "", "{args:?}");
+    assert_eq!(String::from_utf8_lossy(&output.stderr), "", "{args:?}");
+    assert_eq!(other.all_taken(), [request(&expected)], "{args:?}");
+}
+
+#[test]
+fn m7_4_ac23_a_start_without_files() {
+    assert_hands_over(&[], &[]);
+}
+
+#[test]
+fn m7_4_ac23_files_in_the_order_given() {
+    let files = ["a.log", "sub/b.log", "/tmp/c.log", "a.log"];
+    assert_hands_over(&files, &files);
+}
+
+#[test]
+fn m7_4_ac23_a_file_that_starts_with_a_dash() {
+    assert_hands_over(&["--", "-x.log"], &["-x.log"]);
+}
+
+#[test]
+fn m7_4_ac23_a_file_that_is_not_there() {
+    assert_hands_over(&["nothere.log"], &["nothere.log"]);
+}
+
+#[test]
+fn m7_4_ac24_help_and_a_mistake_send_nothing() {
+    let other = Other::new();
+    let output = other.run(&["--help"]);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim_end(), USAGE);
+    for args in [&["--lines", "many"][..], &["a.log", "--follow"]] {
+        let output = other.run(args);
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        assert!(!output.stderr.is_empty(), "{args:?}: no message");
+    }
+    assert_eq!(other.all_taken(), []);
 }

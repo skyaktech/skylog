@@ -89,11 +89,15 @@ Not kept are selections, the sideways place, the find bar, what is typed in the 
 - A file that is gone, or cannot be opened, is left out, and a dialog names it. It does not come back by itself later.
 - A file that only got more lines is as it was. One that was cut, written anew or replaced comes back with its chips, but without marks and from its first line. skylog tells by the size and the first 1,024 bytes.
 
-The session is in `~/Library/Application Support/skylog/session.json`, and is saved a moment after each change. It has the paths of the files and the texts of the chips, but no text of a log. When two skylogs run at once, the one that saves last wins. A file that skylog cannot read counts as none. `--no-session` starts without the tabs of last time, and keeps none:
+The session is in `~/Library/Application Support/skylog/session.json`, and is saved a moment after each change. It has the paths of the files and the texts of the chips, but no text of a log. One skylog runs for it, see below. A file that skylog cannot read counts as none. `--no-session` starts without the tabs of last time, and keeps none:
 
 ```sh
 cargo run --release -- --no-session server.log
 ```
+
+One skylog runs for a session. A second start hands its files to it and ends at once: they get tabs in the window that is open, as with `Open…`, and that window comes to the front. While a dialog is open there, they wait until it is closed. A second start without files only brings the window to the front.
+
+`--no-session` stands outside of this: it always opens a window of its own, and no other start hands files to it. If the skylog that runs does not answer within 3 seconds, the second one opens its files itself, as with `--no-session`, and leaves the session alone.
 
 ## Filter
 
