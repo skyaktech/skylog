@@ -10,7 +10,7 @@
 use std::{
     cell::{Cell, OnceCell},
     cmp::Reverse,
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     fs, io, mem,
     ops::Range,
     path::{self, Path, PathBuf},
@@ -20,9 +20,10 @@ use std::{
 };
 
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, Hsla, IntoElement,
-    MouseButton, PathPromptOptions, Pixels, Render, ScrollHandle, SharedString, Subscription, Task,
-    TestSupportExt as _, WeakEntity, Window, WindowId, base,
+    AnyElement, App, AppContext as _, Context, DispatchPhase, DragMoveEvent, Entity, ExternalPaths,
+    FocusHandle, Focusable, Hsla, IntoElement, MouseButton, MouseUpEvent, PathPromptOptions,
+    Pixels, Render, ScrollHandle, SharedString, Subscription, Task, TestSupportExt as _,
+    WeakEntity, Window, WindowId, base, canvas,
     component::{
         ActiveTheme as _, IconName, Sizable as _, Theme, WindowExt as _,
         button::{Button, ButtonVariants as _},
@@ -87,6 +88,8 @@ pub const TAB_BAR: &str = "tab-bar";
 pub const TAB: &str = "tab";
 /// Within a tab: the button that closes it.
 pub const TAB_CLOSE: &str = "tab-close";
+/// Over all of the window while files are dragged over it.
+pub const DROP_ZONE: &str = "drop-zone";
 /// The two panes, one above the other.
 const PANES: &str = "panes";
 
@@ -98,6 +101,7 @@ const TAB_MIN_WIDTH: Pixels = px(80.);
 const TAB_MAX_WIDTH: Pixels = px(240.);
 /// Shown while `Follow` is on.
 const FOLLOWING: &str = "Following";
+const DROP_TEXT: &str = "Drop to open in new tabs";
 /// Shown when no line passes the chips.
 const NO_MATCH: &str = "No matching lines";
 /// The opacity of what a chip colors in the log.
@@ -140,6 +144,12 @@ pub struct MainView {
     scrolled_for: (u64, Vec<SharedString>, Pixels),
     /// Whether the file dialog is shown.
     choosing: bool,
+    /// The files asked for that wait until those before them have their tabs.
+    asked: VecDeque<Asked>,
+    /// Whether files asked for are being opened.
+    opening: bool,
+    /// The files dragged over the window last. The drag may have ended since.
+    dragged: Option<ExternalPaths>,
     /// Logs of closed tabs. As `Tab::replaced`.
     closed: Vec<Replaced>,
     /// If the session of this window is kept.
@@ -192,6 +202,8 @@ struct Tab {
     log: Option<Log>,
     /// The file asked for last, while it is being opened.
     opening: Option<Task<()>>,
+    /// Whether a file was asked for in this tab: see `Tab::open_file`.
+    asked: bool,
     /// Whether the next frame looks for progress of indexing.
     watching: bool,
     replaced: Vec<Replaced>,
@@ -237,7 +249,15 @@ struct TabFile {
     real: PathBuf,
 }
 
-/// One of the files chosen in the file dialog.
+/// Files to open, each in a tab.
+enum Asked {
+    /// Those of a start: of the session, and then the ones given.
+    Start(Option<Session>, Vec<PathBuf>),
+    /// Those of `Open…`, of a drop or of [`MainView::open_in_tab`].
+    Tabs(Vec<PathBuf>),
+}
+
+/// One of the files of [`Asked::Tabs`].
 struct Chosen {
     file: TabFile,
     /// `None` if a tab had the file when it was asked for.
@@ -657,6 +677,9 @@ impl MainView {
             tabs_scroll: ScrollHandle::new(),
             scrolled_for: Default::default(),
             choosing: false,
+            asked: VecDeque::new(),
+            opening: false,
+            dragged: None,
             closed: Vec::new(),
             keeping: None,
             _subscriptions: subscriptions,
@@ -760,6 +783,50 @@ impl MainView {
     /// As [`Self::open_in_tab`] for each file, in this order. The last one
     /// comes to the front.
     fn open_in_tabs(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        self.ask(Asked::Tabs(paths), window, cx);
+    }
+
+    /// Opens the files that are dragged, as the drag ends in the window. Not
+    /// while a dialog is shown.
+    fn drop_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(files) = self.dragged.take()
+            && cx.has_active_drag()
+            && !window.has_active_dialog(cx)
+        {
+            self.open_in_tabs(files.paths().to_vec(), window, cx);
+        }
+    }
+
+    /// Opens files once those asked for before have their tabs.
+    fn ask(&mut self, asked: Asked, window: &mut Window, cx: &mut Context<Self>) {
+        self.asked.push_back(asked);
+        self.open_next(window, cx);
+    }
+
+    /// Opens the files asked for next, unless others are still being opened.
+    /// So the tabs come in the order of the asking, and each file finds the
+    /// tabs of all before it.
+    fn open_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.opening {
+            return;
+        }
+        let Some(asked) = self.asked.pop_front() else {
+            return;
+        };
+        self.opening = true;
+        match asked {
+            Asked::Start(session, files) => self.open_start(session, files, window, cx),
+            Asked::Tabs(paths) => self.open_chosen(paths, window, cx),
+        }
+    }
+
+    /// The files that were being opened are shown.
+    fn done_opening(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.opening = false;
+        self.open_next(window, cx);
+    }
+
+    fn open_chosen(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         let watch = app::watch_options(cx);
         let there: Vec<PathBuf> = self
             .tabs
@@ -790,6 +857,7 @@ impl MainView {
             let (there, chosen) = work.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.show_chosen(&there, chosen, window, cx);
+                this.done_opening(window, cx);
             });
         })
         .detach();
@@ -804,32 +872,40 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut last = None;
-        let mut failed = None;
-        let mut again = Vec::new();
-        for Chosen { file, opened } in chosen {
-            let has_file = |tab: &Tab| {
+        let tab_with = |tabs: &[Tab], file: &TabFile| {
+            tabs.iter().position(|tab| {
                 let has = tab.file.as_ref();
                 has.is_some_and(|has| *there.get(&has.path).unwrap_or(&has.real) == file.real)
-            };
-            if let Some(n) = self.tabs.iter().position(has_file) {
+            })
+        };
+        // The tab that had one of them closed meanwhile, or has another file.
+        // All are opened again, to keep their order.
+        if chosen
+            .iter()
+            .any(|one| one.opened.is_none() && tab_with(&self.tabs, &one.file).is_none())
+        {
+            let paths = chosen.into_iter().map(|one| one.file.path).collect();
+            self.asked.push_front(Asked::Tabs(paths));
+            return;
+        }
+        let mut last = None;
+        let mut failed = None;
+        for Chosen { file, opened } in chosen {
+            if let Some(n) = tab_with(&self.tabs, &file) {
                 last = Some(n);
                 continue;
             }
             match opened {
                 Some(Ok(opened)) => {
                     let n = self.empty_tab(window, cx);
-                    let tab = &mut self.tabs[n];
-                    // It replaces a file still being opened there.
-                    tab.opening = None;
-                    tab.opened(file, opened, window, cx);
+                    self.tabs[n].opened(file, opened, window, cx);
                     last = Some(n);
                 }
                 Some(Err(error)) => {
                     failed.get_or_insert((file.path, error));
                 }
-                // The tab that had it closed meanwhile, or has another file.
-                None => again.push(file.path),
+                // A tab has it: see above.
+                None => {}
             }
         }
         if let Some(n) = last {
@@ -838,14 +914,12 @@ impl MainView {
         if let Some((path, error)) = failed {
             cannot_open(&path, &error, window, cx);
         }
-        if !again.is_empty() {
-            self.open_in_tabs(again, window, cx);
-        }
     }
 
-    /// The tab in front if it is empty, or else a new one at the end.
+    /// The tab in front if it is empty and no file is being opened there, or
+    /// else a new one at the end.
     fn empty_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> usize {
-        if self.front().log.is_none() {
+        if self.front().log.is_none() && self.front().opening.is_none() {
             return self.front;
         }
         let focus_handle = self.focus_handle.clone();
@@ -855,12 +929,26 @@ impl MainView {
         self.tabs.len() - 1
     }
 
+    /// Opens the files of a start in a window that keeps no session. The last
+    /// one comes to the front.
+    pub(crate) fn start_with(
+        &mut self,
+        files: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !files.is_empty() {
+            self.ask(Asked::Start(None, files), window, cx);
+        }
+    }
+
     /// Keeps the session of this window from now on, and opens the files of
-    /// `session`, the one of last time, and `file`, which comes to the front.
+    /// `session`, the one of last time, and then `files`. The last of those
+    /// comes to the front.
     pub(crate) fn bring_back(
         &mut self,
         session: Option<Session>,
-        file: Option<PathBuf>,
+        files: Vec<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -883,8 +971,8 @@ impl MainView {
         for tab in &mut last.tabs {
             tab.stamp = NOT_STAMPED;
         }
-        let session = session.unwrap_or_else(|| last.clone());
-        let nothing = session.tabs.is_empty() && file.is_none();
+        let has_tabs = session.as_ref().is_some_and(|had| !had.tabs.is_empty());
+        let nothing = !has_tabs && files.is_empty();
         self.keeping = Some(Keeping {
             last,
             place,
@@ -893,15 +981,25 @@ impl MainView {
             saving: None,
             _subscriptions: subscriptions,
         });
-        if nothing {
-            return;
+        if !nothing {
+            self.ask(Asked::Start(session, files), window, cx);
         }
+    }
+
+    fn open_start(
+        &mut self,
+        session: Option<Session>,
+        given: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let watch = app::watch_options(cx);
-        let work = cx.background_spawn(async move { open_all(session, file, watch) });
+        let work = cx.background_spawn(async move { open_all(session, given, watch) });
         cx.spawn_in(window, async move |this, cx| {
             let (files, front) = work.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.show_returned(files, front, window, cx);
+                this.done_opening(window, cx);
             });
         })
         .detach();
@@ -920,7 +1018,17 @@ impl MainView {
         let mut failed = Vec::new();
         // The tab of each file.
         let mut places = Vec::new();
+        let is_only = files.len() == 1;
+        // Until a file has the tab that the window opened with: whether the
+        // user asked for one there meanwhile. That one is in place of the
+        // first one given, whichever was opened first.
+        let mut replaces = self.front().asked;
         for Returning { file, opened, had } in files {
+            if replaces && had.is_none() && (opened.is_ok() || is_only) {
+                replaces = false;
+                places.push(Some(self.front));
+                continue;
+            }
             // The user may have opened it meanwhile.
             let there = self.tabs.iter().position(|tab| {
                 let has = tab.file.as_ref();
@@ -929,8 +1037,12 @@ impl MainView {
             places.push(match (there, opened) {
                 (Some(n), _) => Some(n),
                 (None, Ok(opened)) => {
+                    // One of the session replaces a file still being opened.
+                    if had.is_some() && self.front().log.is_none() {
+                        self.front_mut().opening = None;
+                    }
                     let n = self.empty_tab(window, cx);
-                    self.tabs[n].opening = None;
+                    replaces = false;
                     self.tabs[n].bring_back(file, opened, had, window, cx);
                     Some(n)
                 }
@@ -1268,6 +1380,7 @@ impl Tab {
             focus_handle,
             log: None,
             opening: None,
+            asked: false,
             watching: false,
             replaced: Vec::new(),
             go_to_line: None,
@@ -1960,6 +2073,7 @@ impl Tab {
             (TabFile { path, real }, opened)
         });
         let id = self.id;
+        self.asked = true;
         // Dropping the task of an earlier file stops it.
         self.opening = Some(cx.spawn_in(window, async move |this, cx| {
             let (file, opened) = work.await;
@@ -3538,12 +3652,12 @@ fn open(path: &Path, watch: Option<FollowOptions>) -> Result<Opened, OpenError> 
     Ok(Opened::Watched(following, news))
 }
 
-/// Opens the files of `session`, each once, and then `file`. Also tells which
-/// one is to be in front: `file`, or if that cannot be opened the one that
-/// was.
+/// Opens the files of `session` and then those `given`, each once. Also tells
+/// which one is to be in front: the last one given that can be opened, or
+/// else the one that was.
 fn open_all(
-    session: Session,
-    file: Option<PathBuf>,
+    session: Option<Session>,
+    given: Vec<PathBuf>,
     watch: Option<FollowOptions>,
 ) -> (Vec<Returning>, usize) {
     let mut files: Vec<Returning> = Vec::new();
@@ -3568,16 +3682,18 @@ fn open_all(
         (files.len() - 1, is_open)
     };
     let mut front = 0;
-    for (n, tab) in session.tabs.into_iter().enumerate() {
-        let (at, _) = place(PathBuf::from(&tab.path), Some(tab));
-        if n == session.front {
-            front = at;
+    if let Some(session) = session {
+        for (n, tab) in session.tabs.into_iter().enumerate() {
+            let (at, _) = place(PathBuf::from(&tab.path), Some(tab));
+            if n == session.front {
+                front = at;
+            }
         }
     }
-    if let Some(file) = file
-        && let (at, true) = place(file, None)
-    {
-        front = at;
+    for path in given {
+        if let (at, true) = place(path, None) {
+            front = at;
+        }
     }
     (files, front)
 }
@@ -3657,6 +3773,9 @@ impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Whatever changed what is on screen. The look at it comes later.
         self.session_changed(cx);
+        // Nothing tells of every way a drag ends, but it is gone then.
+        self.dragged.take_if(|_| !cx.has_active_drag());
+        let zone = (self.dragged.is_some() && !window.has_active_dialog(cx)).then(|| drop_zone(cx));
         let bar = (self.tabs.len() > 1).then(|| self.render_tabs(window, cx));
         let tab = self.front_mut();
         tab.update(window, cx);
@@ -3706,8 +3825,19 @@ impl Render for MainView {
         v_flex()
             .id("main")
             .when_some(focus, |main, focus| main.track_focus(&focus))
+            .relative()
             .size_full()
             .bg(cx.theme().background)
+            // Wherever in the window they are.
+            .on_drag_move(
+                cx.listener(|this, event: &DragMoveEvent<ExternalPaths>, _, cx| {
+                    let files = event.drag(cx);
+                    if this.dragged.as_ref() != Some(files) {
+                        this.dragged = Some(files.clone());
+                        cx.notify();
+                    }
+                }),
+            )
             // Before a click takes the keys from a pane.
             .capture_any_mouse_down(
                 cx.listener(|this, _, window, cx| this.front_mut().note_focus(window, cx)),
@@ -3802,7 +3932,45 @@ impl Render for MainView {
                             .test_support(),
                     ),
             )
+            .child(drop_listener(cx))
+            .children(zone)
     }
+}
+
+/// Takes files that are dropped, wherever in the window. `on_drop` does not
+/// after a key was pressed: gpui holds that nothing is hovered until the
+/// mouse moves, which it does not while something is dragged from outside.
+fn drop_listener(cx: &mut Context<MainView>) -> impl IntoElement + use<> {
+    let dropped = cx.listener(|this, _: &MouseUpEvent, window, cx| this.drop_files(window, cx));
+    canvas(
+        |_, _, _| {},
+        move |_, _, window, _| {
+            window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture {
+                    dropped(event, window, cx);
+                }
+            });
+        },
+    )
+    .absolute()
+    .size_0()
+}
+
+/// What covers the window while files are dragged over it.
+fn drop_zone(cx: &App) -> impl IntoElement + use<> {
+    let theme = cx.theme();
+    v_flex()
+        .id(DROP_ZONE)
+        .absolute()
+        .inset_0()
+        .occlude()
+        .items_center()
+        .justify_center()
+        .border_2()
+        .border_color(theme.drag_border)
+        .bg(theme.background.opacity(0.85))
+        .child(Label::new(DROP_TEXT))
+        .test_support()
 }
 
 /// The element around a pane, with `No matching lines` over it if

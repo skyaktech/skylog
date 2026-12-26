@@ -309,19 +309,10 @@ pub fn open(options: Options, cx: &mut App) -> Task<Result<(AnyWindowHandle, Ent
         let main = cx.new(|cx| MainView::new(window, cx));
         // Once the window can show a dialog.
         window.defer(cx, rule_store::tell_untold);
-        if let Some(session) = kept {
-            let file = match options.start {
-                Start::File(path) => Some(path),
-                Start::Empty | Start::Generated { .. } => None,
-            };
-            main.update(cx, |main, cx| {
-                main.bring_back(session, file, window, cx);
-            });
-            return main;
-        }
-        match options.start {
-            Start::Empty => {}
-            Start::File(path) => main.update(cx, |main, cx| main.open_file(path, window, cx)),
+        let files = match options.start {
+            Start::Empty => Vec::new(),
+            Start::File(path) => vec![path],
+            Start::Files(paths) => paths,
             Start::Generated { lines } => {
                 main.update(cx, |main, cx| main.show_generated(lines, window, cx));
                 if let Some(duration) = options.bench {
@@ -329,8 +320,13 @@ pub fn open(options: Options, cx: &mut App) -> Task<Result<(AnyWindowHandle, Ent
                     let view = view.expect("a generated log is shown");
                     start_bench(view, lines, duration, window, cx);
                 }
+                return main;
             }
-        }
+        };
+        main.update(cx, |main, cx| match kept {
+            Some(session) => main.bring_back(session, files, window, cx),
+            None => main.start_with(files, window, cx),
+        });
         main
     })
 }

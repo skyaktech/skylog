@@ -1,7 +1,7 @@
 ---
 id: M7-3
 title: Files from the command line and by a drop, each in a tab
-status: approved     # draft | approved | implemented
+status: implemented     # draft | approved | implemented
 ui: false            # true = user-facing change, QA step runs
 risk: medium         # low | medium | high (informs who merges, and how carefully)
 source: https://github.com/skyaktech/skylog/issues/7
