@@ -95,10 +95,6 @@ fn ac1_a_mistake_before_help_is_explained() {
 #[test]
 fn ac2_new_mistakes_are_explained() {
     for (line, message) in [
-        (
-            "a.log b.log",
-            "only one file can be opened, not also 'b.log'",
-        ),
         ("a.log --lines 5", "--lines cannot be used with a file"),
         ("--lines 5 a.log", "--lines cannot be used with a file"),
         ("a.log --bench 3", "--bench cannot be used with a file"),
@@ -174,4 +170,138 @@ fn m7_2_ac26_the_usage_tells_of_no_session() {
         USAGE.lines().any(|line| line.trim() == expected),
         "no line '{expected}' in {USAGE}"
     );
+}
+
+// Spec M7-3, AC-1 to AC-4.
+
+fn files(paths: &[&str]) -> Start {
+    Start::Files(paths.iter().map(PathBuf::from).collect())
+}
+
+#[test]
+fn m7_3_ac1_several_files_in_the_order_given() {
+    for paths in [
+        &["b.log", "a.log"][..],
+        &["e.log", "a.log", "d.log", "b.log", "c.log"],
+        &["a.log", "a.log"],
+        &["a.log", "b.log", "a.log"],
+    ] {
+        let line = paths.join(" ");
+        assert_eq!(parse_line(&line), run(files(paths), None), "for '{line}'");
+    }
+}
+
+#[test]
+fn m7_3_ac1_options_stand_before_between_and_after_the_files() {
+    let paths = ["a.log", "b.log", "c.log"];
+    for line in [
+        "--no-session a.log b.log c.log",
+        "a.log --no-session b.log c.log",
+        "a.log b.log --no-session c.log",
+        "a.log b.log c.log --no-session",
+    ] {
+        assert_eq!(
+            parse_line(line),
+            without_session(files(&paths)),
+            "for '{line}'"
+        );
+    }
+    assert_eq!(
+        parse_line("a.log --no-session b.log"),
+        without_session(files(&["a.log", "b.log"]))
+    );
+}
+
+#[test]
+fn m7_3_ac2_after_two_dashes_every_argument_is_a_file() {
+    for (line, paths) in [
+        (
+            "-- -x.log --help --no-session",
+            &["-x.log", "--help", "--no-session"][..],
+        ),
+        ("a.log -- -b.log", &["a.log", "-b.log"]),
+        ("-- --lines 5", &["--lines", "5"]),
+        ("-- --bench -h", &["--bench", "-h"]),
+        // Only the first one tells that files follow.
+        ("-- a.log --", &["a.log", "--"]),
+    ] {
+        assert_eq!(parse_line(line), run(files(paths), None), "for '{line}'");
+    }
+    assert_eq!(
+        parse_line("--no-session -- -x.log --no-session"),
+        without_session(files(&["-x.log", "--no-session"]))
+    );
+    assert_eq!(
+        parse_line("-- -x.log"),
+        run(Start::File(PathBuf::from("-x.log")), None)
+    );
+}
+
+#[test]
+fn m7_3_ac2_two_dashes_with_nothing_after_them_change_nothing() {
+    assert_eq!(parse_line("--"), run(Start::Empty, None));
+    assert_eq!(
+        parse_line("a.log --"),
+        run(Start::File(PathBuf::from("a.log")), None)
+    );
+    assert_eq!(
+        parse_line("a.log b.log --"),
+        run(files(&["a.log", "b.log"]), None)
+    );
+    assert_eq!(
+        parse_line("--lines 42 --"),
+        run(Start::Generated { lines: 42 }, None)
+    );
+}
+
+#[test]
+fn m7_3_ac3_a_generated_log_with_any_number_of_files_fails() {
+    let lines = "--lines cannot be used with a file";
+    let bench = "--bench cannot be used with a file";
+    for (line, message) in [
+        ("a.log b.log --lines 5", lines),
+        ("a.log --lines 5 b.log", lines),
+        ("--lines 5 a.log b.log c.log", lines),
+        ("--lines 5 -- a.log b.log", lines),
+        ("--lines 5 -- a.log", lines),
+        ("--bench 3 a.log b.log", bench),
+        ("a.log b.log --bench 3", bench),
+        ("--bench 3 -- a.log", bench),
+    ] {
+        assert_eq!(parse_line(line), Err(message.to_string()), "for '{line}'");
+    }
+}
+
+#[test]
+fn m7_3_ac3_other_mistakes_with_several_files_are_explained_as_today() {
+    for (line, message) in [
+        ("--follow a.log b.log", "unknown argument '--follow'"),
+        ("a.log b.log -x", "unknown argument '-x'"),
+        ("-x -- a.log", "unknown argument '-x'"),
+        ("a.log b.log --lines", "--lines needs a number"),
+        (
+            "a.log b.log --lines many",
+            "--lines needs a whole number, not 'many'",
+        ),
+        ("a.log b.log --bench 0", "--bench needs at least 1 second"),
+    ] {
+        assert_eq!(parse_line(line), Err(message.to_string()), "for '{line}'");
+    }
+}
+
+/// The text of the criterion.
+pub const M7_3_USAGE: &str = "\
+Usage: skylog [--no-session] [--] [FILE...]
+       skylog [--lines N] [--bench SECONDS]
+
+  FILE              a log file to open, each in a tab of its own
+  --lines N         show a generated log of N lines (default 1000000000)
+  --bench SECONDS   scroll a generated log by itself, print frame times, then quit
+  --no-session      start without the tabs of last time, and keep none
+  --                what follows is a file, also if it starts with '-'
+  --help            show this text";
+
+#[test]
+fn m7_3_ac4_the_usage() {
+    assert_eq!(USAGE.trim_end(), M7_3_USAGE);
 }
