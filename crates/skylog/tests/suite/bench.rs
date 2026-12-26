@@ -59,6 +59,7 @@ fn a_run_scrolls_every_frame_and_ends(cx: &mut TestAppContext) {
             lines: 1_000_000_000,
         },
         bench: None,
+        session: true,
     };
     let opened = cx.update(|cx| app::open(options, cx));
     let (window, main) = cx.foreground_executor().block_test(opened).unwrap();

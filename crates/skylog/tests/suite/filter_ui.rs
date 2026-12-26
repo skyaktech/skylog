@@ -75,6 +75,7 @@ pub fn file(path: &Path) -> Options {
     Options {
         start: Start::File(path.to_owned()),
         bench: None,
+        session: true,
     }
 }
 
@@ -82,6 +83,7 @@ pub fn generated(lines: u64) -> Options {
     Options {
         start: Start::Generated { lines },
         bench: None,
+        session: true,
     }
 }
 

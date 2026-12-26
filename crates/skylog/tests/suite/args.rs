@@ -10,6 +10,7 @@ fn run(start: Start, bench: Option<u64>) -> Result<Command, String> {
     Ok(Command::Run(Options {
         start,
         bench: bench.map(Duration::from_secs),
+        session: true,
     }))
 }
 
@@ -20,7 +21,8 @@ fn ac1_no_arguments_means_no_file() {
         Options::default(),
         Options {
             start: Start::Empty,
-            bench: None
+            bench: None,
+            session: true
         }
     );
 }
@@ -128,4 +130,48 @@ fn ac3_the_usage_names_every_argument() {
     for name in ["FILE", "--lines", "--bench", "--help"] {
         assert!(USAGE.contains(name), "the usage does not name {name}");
     }
+}
+
+// Spec M7-2, AC-26.
+
+fn without_session(start: Start) -> Result<Command, String> {
+    Ok(Command::Run(Options {
+        start,
+        bench: None,
+        session: false,
+    }))
+}
+
+#[test]
+fn m7_2_ac26_no_session_is_an_option_of_its_own() {
+    let file = || Start::File(PathBuf::from("server.log"));
+    for (line, start) in [
+        ("--no-session", Start::Empty),
+        ("--no-session server.log", file()),
+        ("server.log --no-session", file()),
+        ("--no-session --lines 42", Start::Generated { lines: 42 }),
+        ("--lines 42 --no-session", Start::Generated { lines: 42 }),
+    ] {
+        assert_eq!(parse_line(line), without_session(start), "for '{line}'");
+    }
+}
+
+#[test]
+fn m7_2_ac26_without_it_there_is_a_session() {
+    for line in ["", "server.log", "--lines 42", "--bench 3"] {
+        let Ok(Command::Run(options)) = parse_line(line) else {
+            panic!("'{line}' does not run the app");
+        };
+        assert!(options.session, "for '{line}'");
+    }
+    assert!(Options::default().session, "by default");
+}
+
+#[test]
+fn m7_2_ac26_the_usage_tells_of_no_session() {
+    let expected = "--no-session      start without the tabs of last time, and keep none";
+    assert!(
+        USAGE.lines().any(|line| line.trim() == expected),
+        "no line '{expected}' in {USAGE}"
+    );
 }

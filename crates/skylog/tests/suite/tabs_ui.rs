@@ -509,19 +509,34 @@ fn common_rows<'a>(
 ///
 /// Switches `Follow` off, and scrolls the panes.
 pub async fn assert_as_fresh_window(ui: &mut Ui, path: &Path, chips: &[Chip], when: &str) {
+    let mut cx = ui.cx.clone();
+    assert_as_fresh_window_of(&mut cx, ui, path, &on(chips), when).await;
+}
+
+/// As [`assert_as_fresh_window`], with chips that are on or off, and with the
+/// fresh window in the app `cx`, which is set up.
+pub async fn assert_as_fresh_window_of(
+    cx: &mut TestAppContext,
+    ui: &mut Ui,
+    path: &Path,
+    chips: &[(Chip, bool)],
+    when: &str,
+) {
     assert!(!ui.bar_open(), "{when}: the find bar is open");
     let mode = if ui.is_in_place() {
         Mode::InPlace
     } else {
         Mode::Split
     };
-    let mut cx = ui.cx.clone();
-    let mut fresh = window(mode, file(path), &mut cx).await;
+    let mut fresh = window(mode, file(path), cx).await;
     wait_until_shown(&mut fresh, path, &[]).await;
-    for chip in chips {
+    for (n, (chip, on)) in chips.iter().enumerate() {
         fresh.add(chip);
+        if !on {
+            fresh.click_chip(n);
+        }
     }
-    wait_until_shown(&mut fresh, path, &on(chips)).await;
+    wait_until_shown(&mut fresh, path, chips).await;
     rest(&mut fresh).await;
     let expected = Seen::of(&mut fresh);
     if follows(ui) {
