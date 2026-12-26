@@ -202,6 +202,8 @@ struct Tab {
     log: Option<Log>,
     /// The file asked for last, while it is being opened.
     opening: Option<Task<()>>,
+    /// Whether a file was asked for in this tab: see `Tab::open_file`.
+    asked: bool,
     /// Whether the next frame looks for progress of indexing.
     watching: bool,
     replaced: Vec<Replaced>,
@@ -896,10 +898,7 @@ impl MainView {
             match opened {
                 Some(Ok(opened)) => {
                     let n = self.empty_tab(window, cx);
-                    let tab = &mut self.tabs[n];
-                    // It replaces a file still being opened there.
-                    tab.opening = None;
-                    tab.opened(file, opened, window, cx);
+                    self.tabs[n].opened(file, opened, window, cx);
                     last = Some(n);
                 }
                 Some(Err(error)) => {
@@ -917,9 +916,10 @@ impl MainView {
         }
     }
 
-    /// The tab in front if it is empty, or else a new one at the end.
+    /// The tab in front if it is empty and no file is being opened there, or
+    /// else a new one at the end.
     fn empty_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> usize {
-        if self.front().log.is_none() {
+        if self.front().log.is_none() && self.front().opening.is_none() {
             return self.front;
         }
         let focus_handle = self.focus_handle.clone();
@@ -1018,7 +1018,17 @@ impl MainView {
         let mut failed = Vec::new();
         // The tab of each file.
         let mut places = Vec::new();
+        let is_only = files.len() == 1;
+        // Until a file has the tab that the window opened with: whether the
+        // user asked for one there meanwhile. That one is in place of the
+        // first one given, whichever was opened first.
+        let mut replaces = self.front().asked;
         for Returning { file, opened, had } in files {
+            if replaces && had.is_none() && (opened.is_ok() || is_only) {
+                replaces = false;
+                places.push(Some(self.front));
+                continue;
+            }
             // The user may have opened it meanwhile.
             let there = self.tabs.iter().position(|tab| {
                 let has = tab.file.as_ref();
@@ -1027,12 +1037,12 @@ impl MainView {
             places.push(match (there, opened) {
                 (Some(n), _) => Some(n),
                 (None, Ok(opened)) => {
-                    let n = self.empty_tab(window, cx);
-                    // A file asked for in this tab since then replaces one
-                    // that was given, but not one of the session.
-                    if had.is_some() {
-                        self.tabs[n].opening = None;
+                    // One of the session replaces a file still being opened.
+                    if had.is_some() && self.front().log.is_none() {
+                        self.front_mut().opening = None;
                     }
+                    let n = self.empty_tab(window, cx);
+                    replaces = false;
                     self.tabs[n].bring_back(file, opened, had, window, cx);
                     Some(n)
                 }
@@ -1370,6 +1380,7 @@ impl Tab {
             focus_handle,
             log: None,
             opening: None,
+            asked: false,
             watching: false,
             replaced: Vec::new(),
             go_to_line: None,
@@ -2062,6 +2073,7 @@ impl Tab {
             (TabFile { path, real }, opened)
         });
         let id = self.id;
+        self.asked = true;
         // Dropping the task of an earlier file stops it.
         self.opening = Some(cx.spawn_in(window, async move |this, cx| {
             let (file, opened) = work.await;
