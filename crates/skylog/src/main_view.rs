@@ -255,9 +255,12 @@ enum Asked {
     Start(Option<Session>, Vec<PathBuf>),
     /// Those of `Open…`, of a drop or of [`MainView::open_in_tab`].
     Tabs(Vec<PathBuf>),
+    /// Those of a request of another skylog. They wait while a dialog is
+    /// shown, and all that cannot be opened are told.
+    Request(Vec<PathBuf>),
 }
 
-/// One of the files of [`Asked::Tabs`].
+/// One of the files of [`Asked::Tabs`] or [`Asked::Request`].
 struct Chosen {
     file: TabFile,
     /// `None` if a tab had the file when it was asked for.
@@ -803,11 +806,19 @@ impl MainView {
         self.open_next(window, cx);
     }
 
-    /// Opens the files asked for next, unless others are still being opened.
-    /// So the tabs come in the order of the asking, and each file finds the
-    /// tabs of all before it.
-    fn open_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.opening {
+    /// Files of a request, to be opened with [`Self::open_next`].
+    pub(crate) fn request_files(&mut self, files: Vec<PathBuf>) {
+        if !files.is_empty() {
+            self.asked.push_back(Asked::Request(files));
+        }
+    }
+
+    /// Opens the files asked for next, unless others are still being opened,
+    /// or they wait for a dialog to close. So the tabs come in the order of
+    /// the asking, and each file finds the tabs of all before it.
+    pub(crate) fn open_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let is_request = matches!(self.asked.front(), Some(Asked::Request(_)));
+        if self.opening || is_request && window.has_active_dialog(cx) {
             return;
         }
         let Some(asked) = self.asked.pop_front() else {
@@ -816,7 +827,8 @@ impl MainView {
         self.opening = true;
         match asked {
             Asked::Start(session, files) => self.open_start(session, files, window, cx),
-            Asked::Tabs(paths) => self.open_chosen(paths, window, cx),
+            Asked::Tabs(paths) => self.open_chosen(paths, false, window, cx),
+            Asked::Request(paths) => self.open_chosen(paths, true, window, cx),
         }
     }
 
@@ -826,7 +838,14 @@ impl MainView {
         self.open_next(window, cx);
     }
 
-    fn open_chosen(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens files of `Open…` and the like, or those of a request.
+    fn open_chosen(
+        &mut self,
+        paths: Vec<PathBuf>,
+        is_request: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let watch = app::watch_options(cx);
         let there: Vec<PathBuf> = self
             .tabs
@@ -856,7 +875,7 @@ impl MainView {
         cx.spawn_in(window, async move |this, cx| {
             let (there, chosen) = work.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.show_chosen(&there, chosen, window, cx);
+                this.show_chosen(&there, chosen, is_request, window, cx);
                 this.done_opening(window, cx);
             });
         })
@@ -869,6 +888,7 @@ impl MainView {
         &mut self,
         there: &HashMap<PathBuf, PathBuf>,
         chosen: Vec<Chosen>,
+        is_request: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -885,11 +905,15 @@ impl MainView {
             .any(|one| one.opened.is_none() && tab_with(&self.tabs, &one.file).is_none())
         {
             let paths = chosen.into_iter().map(|one| one.file.path).collect();
-            self.asked.push_front(Asked::Tabs(paths));
+            self.asked.push_front(if is_request {
+                Asked::Request(paths)
+            } else {
+                Asked::Tabs(paths)
+            });
             return;
         }
         let mut last = None;
-        let mut failed = None;
+        let mut failed: Vec<(TabFile, OpenError)> = Vec::new();
         for Chosen { file, opened } in chosen {
             if let Some(n) = tab_with(&self.tabs, &file) {
                 last = Some(n);
@@ -902,7 +926,16 @@ impl MainView {
                     last = Some(n);
                 }
                 Some(Err(error)) => {
-                    failed.get_or_insert((file.path, error));
+                    // Of a choice only the first is told, of a request each
+                    // file once.
+                    let is_told = if is_request {
+                        failed.iter().any(|(other, _)| other.real == file.real)
+                    } else {
+                        !failed.is_empty()
+                    };
+                    if !is_told {
+                        failed.push((file, error));
+                    }
                 }
                 // A tab has it: see above.
                 None => {}
@@ -911,9 +944,7 @@ impl MainView {
         if let Some(n) = last {
             self.bring_to_front(n, window, cx);
         }
-        if let Some((path, error)) = failed {
-            cannot_open(&path, &error, window, cx);
-        }
+        cannot_open(&failed, window, cx);
     }
 
     /// The tab in front if it is empty and no file is being opened there, or
@@ -1047,7 +1078,7 @@ impl MainView {
                     Some(n)
                 }
                 (None, Err(error)) => {
-                    failed.push((file.path, error));
+                    failed.push((file, error));
                     None
                 }
             });
@@ -1057,18 +1088,7 @@ impl MainView {
         if let Some(n) = after.chain(before).flatten().next() {
             self.bring_to_front(*n, window, cx);
         }
-        match &failed[..] {
-            [] => {}
-            [(path, error)] => cannot_open(path, error, window, cx),
-            _ => {
-                let lines: Vec<String> = failed
-                    .iter()
-                    .map(|(path, error)| format!("{}: {}", path.display(), reason(error)))
-                    .collect();
-                let title = format!("Cannot open {} files", failed.len());
-                alert(title, lines.join("\n"), window, cx);
-            }
-        }
+        cannot_open(&failed, window, cx);
         if let Some(keeping) = &mut self.keeping {
             keeping.returning = false;
         }
@@ -2082,7 +2102,7 @@ impl Tab {
                 tab.opening = None;
                 match opened {
                     Ok(opened) => tab.opened(file, opened, window, cx),
-                    Err(error) => cannot_open(&file.path, &error, window, cx),
+                    Err(error) => cannot_open(&[(file, error)], window, cx),
                 }
             });
         }));
@@ -3729,9 +3749,24 @@ fn name_of(path: &Path) -> String {
     )
 }
 
-fn cannot_open(path: &Path, error: &OpenError, window: &mut Window, cx: &mut App) {
-    let title = format!("Cannot open {}", name_of(path));
-    alert(title, reason(error), window, cx);
+/// Tells in one dialog of the files that cannot be opened, if there are any.
+fn cannot_open(failed: &[(TabFile, OpenError)], window: &mut Window, cx: &mut App) {
+    let (title, text) = match failed {
+        [] => return,
+        [(file, error)] => (
+            format!("Cannot open {}", name_of(&file.path)),
+            reason(error),
+        ),
+        _ => {
+            let lines: Vec<String> = failed
+                .iter()
+                .map(|(file, error)| format!("{}: {}", file.path.display(), reason(error)))
+                .collect();
+            let title = format!("Cannot open {} files", failed.len());
+            (title, lines.join("\n"))
+        }
+    };
+    alert(title, text, window, cx);
 }
 
 fn find_color(cx: &App) -> Hsla {
@@ -3775,6 +3810,10 @@ impl Render for MainView {
         self.session_changed(cx);
         // Nothing tells of every way a drag ends, but it is gone then.
         self.dragged.take_if(|_| !cx.has_active_drag());
+        // Files of a request may have waited for a dialog that is closed now.
+        if !self.opening && !self.asked.is_empty() && !window.has_active_dialog(cx) {
+            cx.defer_in(window, Self::open_next);
+        }
         let zone = (self.dragged.is_some() && !window.has_active_dialog(cx)).then(|| drop_zone(cx));
         let bar = (self.tabs.len() > 1).then(|| self.render_tabs(window, cx));
         let tab = self.front_mut();

@@ -1,22 +1,32 @@
 //! Starts the app and opens its window.
 
-use std::{env, path::Path, time::Duration};
+use std::{
+    env,
+    path::{self, Path},
+    time::Duration,
+};
 
 use gpui_kit::{
     Action, AnyWindowHandle, App, AppContext as _, Bounds, Entity, Global, KeyBinding, Menu,
     MenuItem, Pixels, Result, SharedString, Task, TitlebarOptions, Window, WindowBounds, WindowId,
     WindowOptions, actions, component::Theme, point, px, size,
 };
-use skylog_core::{file::FollowOptions, scroll::ScrollPosition, session::WindowPlace};
+use skylog_core::{
+    file::FollowOptions,
+    instance::{Claim, Request, claim},
+    scroll::ScrollPosition,
+    session::{Session, WindowPlace},
+};
 
 use crate::{
     args::{Options, Start},
-    bench, highlighters,
+    bench, highlighters, instance,
     log_view::{self, LogView},
     main_view::MainView,
     rule_store, session_store,
 };
 
+pub use crate::instance::{instance_folder, take, take_requests};
 pub use crate::rule_store::{highlighters_path, keep_highlighters, rules, set_rules};
 pub use crate::session_store::{keep_session, session_path};
 
@@ -67,8 +77,26 @@ const MAX_WINDOW_DISTANCE: f32 = 100_000.;
 
 const BENCH_GRACE: Duration = Duration::from_secs(3);
 
-/// Runs the app until it quits.
-pub fn run(options: Options) {
+/// How long a start waits for the answer of the skylog that runs.
+const HAND_OVER_PATIENCE: Duration = Duration::from_secs(3);
+
+/// Runs the app until it quits. If another skylog runs for the session, hands
+/// it the files instead.
+pub fn run(mut options: Options) {
+    let home = env::var_os("HOME").filter(|home| !home.is_empty());
+    let listener = match instance_folder(&options, home.as_deref().map(Path::new)) {
+        None => None,
+        Some(folder) => match claim(&folder, &request_of(&options.start), HAND_OVER_PATIENCE) {
+            Claim::First(listener) => Some(listener),
+            Claim::Sent => return,
+            // The session is that of the other one.
+            Claim::Busy => {
+                options.session = false;
+                None
+            }
+            Claim::Alone(_) => None,
+        },
+    };
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
@@ -77,13 +105,15 @@ pub fn run(options: Options) {
             // A generated log is for measuring and trying: without the rules of
             // the user, and nothing that is done there gets into their file.
             let generated = matches!(options.start, Start::Generated { .. });
-            let home = env::var_os("HOME").filter(|home| !home.is_empty());
             let home = home.as_deref().map(Path::new);
             if !generated && let Some(home) = home {
                 keep_highlighters(highlighters_path(home), cx);
             }
             if let Some(path) = session_path(&options, home) {
                 keep_session(path, cx);
+            }
+            if let Some(listener) = listener {
+                take_requests(listener, cx);
             }
             let window = open(options, cx);
             cx.spawn(async move |cx| {
@@ -95,6 +125,19 @@ pub fn run(options: Options) {
             .detach();
             cx.activate(true);
         });
+}
+
+/// What a start asks of the skylog that runs, which may be in another folder.
+fn request_of(start: &Start) -> Request {
+    let files = match start {
+        Start::Empty | Start::Generated { .. } => &[],
+        Start::File(path) => std::slice::from_ref(path),
+        Start::Files(paths) => &paths[..],
+    };
+    let full = |path: &Path| path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    Request {
+        files: files.iter().map(|path| full(path)).collect(),
+    }
 }
 
 /// How files are watched that are opened from now on.
@@ -309,26 +352,39 @@ pub fn open(options: Options, cx: &mut App) -> Task<Result<(AnyWindowHandle, Ent
         let main = cx.new(|cx| MainView::new(window, cx));
         // Once the window can show a dialog.
         window.defer(cx, rule_store::tell_untold);
-        let files = match options.start {
-            Start::Empty => Vec::new(),
-            Start::File(path) => vec![path],
-            Start::Files(paths) => paths,
-            Start::Generated { lines } => {
-                main.update(cx, |main, cx| main.show_generated(lines, window, cx));
-                if let Some(duration) = options.bench {
-                    let view = main.read(cx).log_view().cloned();
-                    let view = view.expect("a generated log is shown");
-                    start_bench(view, lines, duration, window, cx);
-                }
-                return main;
-            }
-        };
-        main.update(cx, |main, cx| match kept {
-            Some(session) => main.bring_back(session, files, window, cx),
-            None => main.start_with(files, window, cx),
-        });
+        show_first(&main, options, kept, window, cx);
+        instance::window_opened(&main, window, cx);
         main
     })
+}
+
+/// Shows in a new window what the options say, and what was `kept` of the
+/// session.
+fn show_first(
+    main: &Entity<MainView>,
+    options: Options,
+    kept: Option<Option<Session>>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let files = match options.start {
+        Start::Empty => Vec::new(),
+        Start::File(path) => vec![path],
+        Start::Files(paths) => paths,
+        Start::Generated { lines } => {
+            main.update(cx, |main, cx| main.show_generated(lines, window, cx));
+            if let Some(duration) = options.bench {
+                let view = main.read(cx).log_view().cloned();
+                let view = view.expect("a generated log is shown");
+                start_bench(view, lines, duration, window, cx);
+            }
+            return;
+        }
+    };
+    main.update(cx, |main, cx| match kept {
+        Some(session) => main.bring_back(session, files, window, cx),
+        None => main.start_with(files, window, cx),
+    });
 }
 
 /// Scrolls from the middle of the log, prints frame times, then quits.

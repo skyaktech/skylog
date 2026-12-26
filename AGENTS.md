@@ -30,6 +30,7 @@
 - Files are watched only after `app::watch_files`. A test that does not call it has a file as it was when it was opened. One that does allows a wake from another thread first, as `init` in `follow_ui.rs`.
 - Tests have highlighter rules only through `app::set_rules`, or by typing in the dialog, and a file for them only after `app::keep_highlighters`. Without it nothing is read or written.
 - A test has a session only after `app::keep_session`. Without it nothing is read or written. A second start is a new app from `new_app`, once the window of the first is closed.
+- An app listens to other skylogs only after `app::take_requests`. Tests give it requests with `app::take`.
 - A test drops files with `Outside::drop_files` or `drop_at` of `outside_ui.rs`: `FileDropEvent::Entered`, `Pending` and `Submit` through `window.dispatch_event`.
 - No timing limits in tests. Speed is measured by benches.
 - `scripts/coverage.sh` prints line coverage and every line no test reaches. It needs `rustup component add llvm-tools`. What is left uncovered should need a real window: starting and quitting the app.
