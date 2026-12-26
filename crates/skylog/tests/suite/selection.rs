@@ -1668,10 +1668,10 @@ impl Ui {
         self.cx.did_prompt_for_paths()
     }
 
-    /// Shows the file dialog with Cmd-O and answers it with `path`, or
+    /// Shows the file dialog with Cmd-Shift-O and answers it with `path`, or
     /// cancels it.
     fn choose(&mut self, path: Option<&Path>) {
-        self.press("cmd-o");
+        self.press("cmd-shift-o");
         assert!(self.dialog_pending(), "no file dialog was shown");
         let path = path.map(Path::to_path_buf);
         self.cx

@@ -1088,8 +1088,8 @@ impl LogView {
         self.scroll_to(position, cx);
     }
 
-    /// The left button is up.
-    fn release(&mut self) {
+    /// The left button is up, or the log goes off screen.
+    pub(crate) fn release(&mut self) {
         self.grabbed = None;
         self.selection_drag = None;
     }

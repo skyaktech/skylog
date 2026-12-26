@@ -1,5 +1,5 @@
-//! What is in the window: the filter bar and the log, or an offer to open
-//! one, and the status bar. Opens files in the background and explains why
+//! What is in the window: the bar of tabs, and of the tab in front the filter
+//! bar and the log, or an offer to open one, and the status bar. Opens files in the background and explains why
 //! one cannot be opened. Scans the log for the chips of the bar, and shows
 //! the lines that pass them: split, in a pane below the whole log, or in
 //! place of it. Searches the log for the text of the find bar, and goes to
@@ -10,9 +10,9 @@
 use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
-    io, mem,
+    fs, io, mem,
     ops::Range,
-    path::PathBuf,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
@@ -20,12 +20,13 @@ use std::{
 
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, Hsla, IntoElement,
-    PathPromptOptions, Pixels, Render, SharedString, Subscription, Task, TestSupportExt as _,
-    WeakEntity, Window,
+    MouseButton, PathPromptOptions, Pixels, Render, ScrollHandle, SharedString, Subscription, Task,
+    TestSupportExt as _, WeakEntity, Window, WindowId, base,
     component::{
-        ActiveTheme as _, Theme, WindowExt as _,
+        ActiveTheme as _, IconName, Sizable as _, Theme, WindowExt as _,
         button::{Button, ButtonVariants as _},
         dialog::{Confirm, DialogClose, DialogFooter, DialogId},
+        h_flex,
         label::Label,
         resizable::{ResizableState, resizable_panel, v_resizable},
         status_bar::StatusBar,
@@ -36,7 +37,7 @@ use gpui_kit::{
     px,
 };
 use skylog_core::{
-    file::{FileLog, Following, Indexing, OpenError, Progress},
+    file::{FileLog, FollowOptions, Following, Indexing, OpenError, Progress},
     filter::{Filtered, Matches, Pattern, Role, Scan, ScanError, combine, combine_after},
     marks::Marks,
     scroll::{ColumnPosition, ScrollPosition, Viewport},
@@ -47,9 +48,9 @@ use skylog_core::{
 
 use crate::{
     app::{
-        self, AddFilter, ClearMarks, FilterInPlace, Find, FindNext, FindPrevious, FocusLogPane,
-        FocusMatchesPane, Follow, GoToLine, Highlighters, NextMark, Open, PreviousMark, ScanItem,
-        StopFiltering, ToggleMark,
+        self, AddFilter, ClearMarks, CloseTab, FilterInPlace, Find, FindNext, FindPrevious,
+        FocusLogPane, FocusMatchesPane, Follow, GoToLine, Highlighters, NextMark, NextTab, Open,
+        OpenInThisTab, PreviousMark, PreviousTab, ScanItem, ShowTab, StopFiltering, ToggleMark,
     },
     filter_bar::{BarEvent, Chip, ChipStatus, FilterBar, Switched},
     find_bar::{FindBar, FindEvent},
@@ -78,10 +79,21 @@ pub const STATUS_FOLLOW: &str = "status-follow";
 pub const LOG_PANE: &str = "log-pane";
 /// The element around the lower pane.
 pub const MATCHES_PANE: &str = "matches-pane";
+/// The bar of tabs. There while the window has more than one.
+pub const TAB_BAR: &str = "tab-bar";
+/// Tab `n`, counted from 0 in the order of the bar, is `(TAB, n)`.
+pub const TAB: &str = "tab";
+/// Within a tab: the button that closes it.
+pub const TAB_CLOSE: &str = "tab-close";
 /// The two panes, one above the other.
 const PANES: &str = "panes";
 
 const TITLE: &str = "skylog";
+const TAB_BAR_HEIGHT: Pixels = px(30.);
+/// A tab is as wide as its title needs, within these. The widest fits in the
+/// smallest window.
+const TAB_MIN_WIDTH: Pixels = px(80.);
+const TAB_MAX_WIDTH: Pixels = px(240.);
 /// Shown while `Follow` is on.
 const FOLLOWING: &str = "Following";
 /// Shown when no line passes the chips.
@@ -107,18 +119,48 @@ const NOT_FOUND_SO_FAR: &str = "Not found so far";
 const UNREADABLE: &str = "Some lines can no longer be read";
 
 pub struct MainView {
+    focus_handle: FocusHandle,
+    /// In the order of the bar. Never empty.
+    tabs: Vec<Tab>,
+    /// The place of the tab in front.
+    front: usize,
+    /// Tells each tab apart from the ones before.
+    next_tab: u64,
+    /// Where the bar of tabs is scrolled to.
+    tabs_scroll: ScrollHandle,
+    /// What the bar of tabs was last scrolled for: the tab in front, the
+    /// titles, which make the widths of the tabs, and the width of the window.
+    scrolled_for: (u64, Vec<SharedString>, Pixels),
+    /// Whether the file dialog is shown.
+    choosing: bool,
+    /// Logs of closed tabs. As `Tab::replaced`.
+    closed: Vec<Replaced>,
+    /// Follows the light or dark appearance of the window, whether it is in
+    /// front, the theme and the rules.
+    _subscriptions: [Subscription; 4],
+}
+
+/// One file with all that belongs to it. While it is not in front it is not
+/// drawn, and goes on by itself: see `Tab::go_on_behind`.
+struct Tab {
+    /// `MainView::next_tab` when it was made.
+    id: u64,
+    window: WindowId,
+    title: SharedString,
+    file: Option<TabFile>,
+    /// Whether it is the tab that the window shows.
+    in_front: bool,
+    /// Whether something came for it while it was not in front.
+    due: bool,
     style: LogStyle,
+    /// That of the window, which has the keys while there is no log.
     focus_handle: FocusHandle,
     log: Option<Log>,
     /// The file asked for last, while it is being opened.
     opening: Option<Task<()>>,
-    /// Whether the file dialog is shown.
-    choosing: bool,
     /// Whether the next frame looks for progress of indexing.
     watching: bool,
-    /// Logs no longer on screen, with what shows why copying failed. One
-    /// lives on while it copies.
-    replaced: Vec<(WeakEntity<LogView>, Subscription)>,
+    replaced: Vec<Replaced>,
     /// The dialog `Go to Line` shown last. It may be closed.
     go_to_line: Option<DialogId>,
     bar: Entity<FilterBar>,
@@ -127,7 +169,7 @@ pub struct MainView {
     /// Whether the lines that pass are shown in place of the whole log, not
     /// in a pane below it.
     in_place: bool,
-    /// Where the border between the panes is. It stays while the window is
+    /// Where the border between the panes is. It stays while the tab is
     /// open.
     panes: Entity<ResizableState>,
     /// The pane that had the keys last.
@@ -139,18 +181,33 @@ pub struct MainView {
     before: Option<Before>,
     /// Whether every pane on screen is kept at its end.
     follow: bool,
-    /// What the menus show: `Filter in Place` checked, the item that stops
-    /// and continues scans, and `Follow` checked.
-    menus: (bool, ScanItem, bool),
     find_bar: Entity<FindBar>,
     /// Whether the find bar is shown.
     finding: bool,
     searching: Option<Searching>,
     /// Where a changed text is searched from.
     origin: Option<Origin>,
-    /// Follows the light or dark appearance of the window, and the theme,
-    /// the rules, and the two bars.
-    _subscriptions: [Subscription; 5],
+    /// Follows the two bars.
+    _subscriptions: [Subscription; 2],
+}
+
+/// A log no longer on screen, with what shows why copying failed. It lives on
+/// while it copies.
+type Replaced = (WeakEntity<LogView>, Subscription);
+
+/// The file of a tab.
+struct TabFile {
+    /// As it was given.
+    path: PathBuf,
+    /// Where it led when the file was opened: see [`real_path`].
+    real: PathBuf,
+}
+
+/// One of the files chosen in the file dialog.
+struct Chosen {
+    file: TabFile,
+    /// `None` if a tab had the file when it was asked for.
+    opened: Option<Result<Opened, OpenError>>,
 }
 
 /// One of the two panes.
@@ -284,7 +341,7 @@ struct Log {
 /// A file that is watched. Dropping it ends that.
 struct Watched {
     following: Following,
-    /// Has the window draw when something came.
+    /// Has the tab take it when something came.
     _draw: Task<()>,
 }
 
@@ -508,39 +565,471 @@ struct PaneBefore {
 }
 
 impl MainView {
-    /// A window without a file. It takes the keys.
+    /// A window with one tab, without a file. It takes the keys.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
-        window.set_window_title(TITLE);
-        let bar = cx.new(|cx| FilterBar::new(window, cx));
-        let find_bar = cx.new(|cx| FindBar::new(window, cx));
+        app::window_came_to_front(window.window_handle().window_id(), cx);
         let subscriptions = [
             window.observe_window_appearance(|window, cx| {
                 Theme::sync_system_appearance(Some(window), cx);
             }),
-            cx.observe_global_in::<Theme>(window, |this, _, cx| this.restyle(cx)),
-            cx.observe_global::<Rules>(|this, cx| this.push_rules(cx)),
-            cx.subscribe_in(&bar, window, |this, _, event, window, cx| match event {
-                BarEvent::Changed => cx.notify(),
-                BarEvent::Done => this.focus_last_pane(window, cx),
+            cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    app::window_came_to_front(window.window_handle().window_id(), cx);
+                    this.front().sync_menus(cx);
+                }
             }),
-            cx.subscribe_in(
-                &find_bar,
-                window,
-                |this, _, event, window, cx| match event {
-                    FindEvent::Changed => this.search_changed(window, cx),
-                    FindEvent::Go(direction) => this.search_on(*direction, window, cx),
-                    FindEvent::Close => this.close_find(window, cx),
-                },
-            ),
+            cx.observe_global_in::<Theme>(window, |this, _, cx| {
+                for tab in &mut this.tabs {
+                    tab.restyle(cx);
+                }
+                cx.notify();
+            }),
+            cx.observe_global::<Rules>(|this, cx| {
+                for tab in &mut this.tabs {
+                    tab.push_rules(cx);
+                }
+            }),
+        ];
+        let mut tab = Tab::new(0, focus_handle.clone(), window, cx);
+        tab.in_front = true;
+        window.set_window_title(&tab.title);
+        tab.sync_menus(cx);
+        Self {
+            focus_handle,
+            tabs: vec![tab],
+            front: 0,
+            next_tab: 1,
+            tabs_scroll: ScrollHandle::new(),
+            scrolled_for: Default::default(),
+            choosing: false,
+            closed: Vec::new(),
+            _subscriptions: subscriptions,
+        }
+    }
+
+    fn front(&self) -> &Tab {
+        &self.tabs[self.front]
+    }
+
+    fn front_mut(&mut self) -> &mut Tab {
+        &mut self.tabs[self.front]
+    }
+
+    /// The tab with this `Tab::id`, unless it is closed.
+    fn tab(&mut self, id: u64) -> Option<&mut Tab> {
+        self.tabs.iter_mut().find(|tab| tab.id == id)
+    }
+
+    pub fn tab_count(&self) -> usize {
+        self.tabs.len()
+    }
+
+    /// The place of the tab in front, counted from 0.
+    pub fn front_tab(&self) -> usize {
+        self.front
+    }
+
+    /// The titles, in the order of the tabs.
+    pub fn tab_titles(&self, _: &App) -> Vec<String> {
+        self.tabs.iter().map(|tab| tab.title.to_string()).collect()
+    }
+
+    // All that follows tells of the tab in front, and changes it.
+
+    /// The upper pane, or the only pane. `None` while no file is open.
+    pub fn log_view(&self) -> Option<&Entity<LogView>> {
+        self.front().log.as_ref().map(|log| &log.view)
+    }
+
+    /// The lower pane. `None` unless the window is split and a chip is on.
+    pub fn matches_view(&self) -> Option<&Entity<LogView>> {
+        let log = self.front().log.as_ref()?;
+        log.shown_lower().map(|lower| &lower.view)
+    }
+
+    /// Whether the lines that pass are shown in place of the whole log.
+    pub fn is_in_place(&self) -> bool {
+        self.front().in_place
+    }
+
+    /// Whether `Follow` is on.
+    pub fn follows(&self) -> bool {
+        self.front().follow
+    }
+
+    /// How many lines of the log are marked. 0 without a log.
+    pub fn mark_count(&self) -> u64 {
+        self.front().log.as_ref().map_or(0, |log| log.marks.len())
+    }
+
+    /// Whether the line is marked. Counted from 0, in the log, not in what
+    /// a pane shows.
+    pub fn is_marked(&self, line: u64) -> bool {
+        let log = self.front().log.as_ref();
+        log.is_some_and(|log| log.marks.contains(line))
+    }
+
+    /// The color of chip `n`.
+    pub fn chip_color(&self, n: usize, cx: &App) -> Option<Hsla> {
+        self.front().bar.read(cx).chip_color(n)
+    }
+
+    /// The color of the hits in the log, as it is in `Highlighted::color`.
+    pub fn find_color(&self, cx: &App) -> Hsla {
+        find_color(cx)
+    }
+
+    /// The color of the current hit.
+    pub fn current_hit_color(&self, cx: &App) -> Hsla {
+        current_hit_color(cx)
+    }
+
+    /// Shows a generated log of `lines` lines.
+    pub fn show_generated(&mut self, lines: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.front_mut().show_generated(lines, window, cx);
+    }
+
+    /// Opens the file in the background, and shows it in place of the log on
+    /// screen. Replaces a file still being opened.
+    pub fn open_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.front_mut().open_file(path, window, cx);
+    }
+
+    /// Opens the file in a new tab, or in the tab in front if that is empty.
+    /// A tab that has the file comes to the front instead.
+    pub fn open_in_tab(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_in_tabs(vec![path], window, cx);
+    }
+
+    /// As [`Self::open_in_tab`] for each file, in this order. The last one
+    /// comes to the front.
+    fn open_in_tabs(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let watch = app::watch_options(cx);
+        let there: Vec<PathBuf> = self
+            .tabs
+            .iter()
+            .filter_map(|tab| Some(tab.file.as_ref()?.path.clone()))
+            .collect();
+        let work = cx.background_spawn(async move {
+            // Anew, as a link may lead elsewhere by now.
+            let there: HashMap<PathBuf, PathBuf> = there
+                .into_iter()
+                .map(|path| (path.clone(), real_path(&path)))
+                .collect();
+            let chosen: Vec<Chosen> = paths
+                .into_iter()
+                .map(|path| {
+                    let real = real_path(&path);
+                    let is_there = there.values().any(|other| *other == real);
+                    let opened = (!is_there).then(|| open(&path, watch.clone()));
+                    Chosen {
+                        file: TabFile { path, real },
+                        opened,
+                    }
+                })
+                .collect();
+            (there, chosen)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let (there, chosen) = work.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.show_chosen(&there, chosen, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Shows the files that were opened. `there` tells where the paths of the
+    /// tabs led when they were.
+    fn show_chosen(
+        &mut self,
+        there: &HashMap<PathBuf, PathBuf>,
+        chosen: Vec<Chosen>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut last = None;
+        let mut failed = None;
+        let mut again = Vec::new();
+        for Chosen { file, opened } in chosen {
+            let has_file = |tab: &Tab| {
+                let has = tab.file.as_ref();
+                has.is_some_and(|has| *there.get(&has.path).unwrap_or(&has.real) == file.real)
+            };
+            if let Some(n) = self.tabs.iter().position(has_file) {
+                last = Some(n);
+                continue;
+            }
+            match opened {
+                Some(Ok(opened)) => {
+                    let n = if self.front().log.is_none() {
+                        self.front
+                    } else {
+                        let focus_handle = self.focus_handle.clone();
+                        self.tabs
+                            .push(Tab::new(self.next_tab, focus_handle, window, cx));
+                        self.next_tab += 1;
+                        self.tabs.len() - 1
+                    };
+                    let tab = &mut self.tabs[n];
+                    // It replaces a file still being opened there.
+                    tab.opening = None;
+                    tab.opened(file, opened, window, cx);
+                    last = Some(n);
+                }
+                Some(Err(error)) => {
+                    failed.get_or_insert((file.path, error));
+                }
+                // The tab that had it closed meanwhile, or has another file.
+                None => again.push(file.path),
+            }
+        }
+        if let Some(n) = last {
+            self.bring_to_front(n, window, cx);
+        }
+        if let Some((path, error)) = failed {
+            cannot_open(&path, &error, window, cx);
+        }
+        if !again.is_empty() {
+            self.open_in_tabs(again, window, cx);
+        }
+    }
+
+    /// Asks for files, and opens each in a tab.
+    fn choose_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.choose(true, window, cx, Self::open_in_tabs);
+    }
+
+    /// Asks for a file, and opens it in the tab in front.
+    fn choose_for_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.front().id;
+        self.choose(false, window, cx, move |this, paths, window, cx| {
+            if let (Some(tab), Some(path)) = (this.tab(id), paths.into_iter().next()) {
+                tab.open_file(path, window, cx);
+            }
+        });
+    }
+
+    /// Shows the file dialog, unless it or a dialog of the app is shown
+    /// already.
+    fn choose(
+        &mut self,
+        multiple: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        open: impl FnOnce(&mut Self, Vec<PathBuf>, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        if self.choosing || window.has_active_dialog(cx) {
+            return;
+        }
+        self.choosing = true;
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple,
+            prompt: None,
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let chosen = chosen.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.choosing = false;
+                if let Some(paths) = chosen.ok().and_then(Result::ok).flatten() {
+                    open(this, paths, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Brings tab `n` to the front, if there is one and no dialog is shown.
+    fn show_tab(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if n < self.tabs.len() && !window.has_active_dialog(cx) {
+            self.bring_to_front(n, window, cx);
+        }
+    }
+
+    fn bring_to_front(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if n != self.front {
+            self.front_mut().leave(window, cx);
+            self.front = n;
+            self.front_mut().come_to_front(window, cx);
+        }
+    }
+
+    /// Closes the tab, and the window with the last one, unless a dialog is
+    /// shown.
+    fn close_tab(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(n) = self.tabs.iter().position(|tab| tab.id == id) else {
+            return;
+        };
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        if self.tabs.len() == 1 {
+            window.remove_window();
+            return;
+        }
+        let tab = self.tabs.remove(n);
+        self.closed.retain(|(view, _)| view.upgrade().is_some());
+        self.closed.extend(tab.replaced);
+        self.closed
+            .extend(tab.log.into_iter().flat_map(Log::replaced));
+        if n == self.front {
+            self.front = n.min(self.tabs.len() - 1);
+            self.front_mut().come_to_front(window, cx);
+        } else if n < self.front {
+            self.front -= 1;
+        }
+        cx.notify();
+    }
+
+    /// The bar of tabs, in one row. The tab in front is scrolled into view
+    /// when it, the tabs or the width of the window change, and stays where
+    /// the user scrolls it otherwise.
+    fn render_tabs(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let shown = (
+            self.front().id,
+            self.tabs.iter().map(|tab| tab.title.clone()).collect(),
+            window.viewport_size().width,
+        );
+        if self.scrolled_for != shown {
+            self.scrolled_for = shown;
+            self.tabs_scroll.scroll_to_item(self.front);
+        }
+        let count = self.tabs.len();
+        let tabs: Vec<_> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .map(|(n, tab)| render_tab(n, count, tab, cx))
+            .collect();
+        let theme = cx.theme();
+        div()
+            .id(TAB_BAR)
+            .test_support()
+            // A press gives the keys to a pane, not to the bar.
+            .capture_any_mouse_down(|_, window, _| window.prevent_default())
+            .flex_shrink_0()
+            .w_full()
+            .h(TAB_BAR_HEIGHT)
+            .border_b_1()
+            .border_color(theme.border)
+            .bg(theme.tab_bar)
+            .child(
+                base::Tabs::new("tabs").size_full().child(
+                    h_flex()
+                        .id("tabs-scroll")
+                        .size_full()
+                        .overflow_x_scroll()
+                        .track_scroll(&self.tabs_scroll)
+                        .children(tabs),
+                ),
+            )
+    }
+}
+
+/// Tab `n` of `count` in the bar.
+fn render_tab(
+    n: usize,
+    count: usize,
+    tab: &Tab,
+    cx: &mut Context<MainView>,
+) -> impl IntoElement + use<> {
+    let id = tab.id;
+    let show = move |this: &mut MainView, window: &mut Window, cx: &mut Context<MainView>| {
+        if let Some(n) = this.tabs.iter().position(|tab| tab.id == id) {
+            this.show_tab(n, window, cx);
+        }
+    };
+    let close = Button::new(TAB_CLOSE)
+        .ghost()
+        .xsmall()
+        .icon(IconName::Close)
+        .accessibility_label(format!("Close {}", tab.title))
+        .on_click(cx.listener(move |this, _, window, cx| this.close_tab(id, window, cx)));
+    let theme = cx.theme();
+    let (background, foreground) = if tab.in_front {
+        (theme.tab_active, theme.tab_active_foreground)
+    } else {
+        (theme.tab, theme.tab_foreground)
+    };
+    base::Tab::new((TAB, n))
+        .selected(tab.in_front)
+        .accessibility_label(tab.title.clone())
+        .set_position(n + 1, count)
+        // For the keyboard and screen readers. The mouse is faster.
+        .on_click(cx.listener(move |this, _, window, cx| show(this, window, cx)))
+        .flex_shrink_0()
+        .h_full()
+        .min_w(TAB_MIN_WIDTH)
+        .max_w(TAB_MAX_WIDTH)
+        .border_r_1()
+        .border_color(theme.border)
+        .bg(background)
+        .text_color(foreground)
+        .text_sm()
+        .child(
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .pl_3()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| show(this, window, cx)),
+                )
+                .child(Label::new(tab.title.clone()).truncate()),
+        )
+        .child(
+            div()
+                .flex_shrink_0()
+                .px_1()
+                // A press here does not reach the tab.
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(close),
+        )
+}
+
+impl Tab {
+    /// An empty tab, not in front.
+    fn new(
+        id: u64,
+        focus_handle: FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<MainView>,
+    ) -> Self {
+        let bar = cx.new(|cx| FilterBar::new(window, cx));
+        let find_bar = cx.new(|cx| FindBar::new(window, cx));
+        let subscriptions = [
+            cx.subscribe_in(&bar, window, move |this, _, event, window, cx| {
+                let Some(tab) = this.tab(id) else { return };
+                match event {
+                    BarEvent::Changed => tab.changed(window, cx),
+                    BarEvent::Done => tab.focus_last_pane(window, cx),
+                }
+            }),
+            cx.subscribe_in(&find_bar, window, move |this, _, event, window, cx| {
+                let Some(tab) = this.tab(id) else { return };
+                match event {
+                    FindEvent::Changed => tab.search_changed(window, cx),
+                    FindEvent::Go(direction) => tab.search_on(*direction, window, cx),
+                    FindEvent::Close => tab.close_find(window, cx),
+                }
+            }),
         ];
         Self {
+            id,
+            window: window.window_handle().window_id(),
+            title: TITLE.into(),
+            file: None,
+            in_front: false,
+            due: false,
             style: log_style(cx),
             focus_handle,
             log: None,
             opening: None,
-            choosing: false,
             watching: false,
             replaced: Vec::new(),
             go_to_line: None,
@@ -552,7 +1041,6 @@ impl MainView {
             keys_due: false,
             before: None,
             follow: false,
-            menus: (false, ScanItem::Grey, false),
             find_bar,
             finding: false,
             searching: None,
@@ -561,43 +1049,10 @@ impl MainView {
         }
     }
 
-    /// The upper pane, or the only pane. `None` while no file is open.
-    pub fn log_view(&self) -> Option<&Entity<LogView>> {
-        self.log.as_ref().map(|log| &log.view)
-    }
-
-    /// The lower pane. `None` unless the window is split and a chip is on.
-    pub fn matches_view(&self) -> Option<&Entity<LogView>> {
-        self.log.as_ref()?.shown_lower().map(|lower| &lower.view)
-    }
-
-    /// Whether the lines that pass are shown in place of the whole log.
-    pub fn is_in_place(&self) -> bool {
-        self.in_place
-    }
-
-    /// Whether `Follow` is on.
-    pub fn follows(&self) -> bool {
-        self.follow
-    }
-
-    /// How many lines of the log are marked. 0 without a log.
-    pub fn mark_count(&self) -> u64 {
-        self.log.as_ref().map_or(0, |log| log.marks.len())
-    }
-
-    /// Whether the line is marked. Counted from 0, in the log, not in what
-    /// a pane shows.
-    pub fn is_marked(&self, line: u64) -> bool {
-        self.log
-            .as_ref()
-            .is_some_and(|log| log.marks.contains(line))
-    }
-
     /// Marks the lines selected in the search pane, or the line clicked last,
     /// or takes their marks away if each has one. Of the lines the pane shows
     /// only. Nothing without a log, or while a dialog is shown.
-    fn toggle_mark(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn toggle_mark(&mut self, window: &mut Window, cx: &mut Context<MainView>) {
         if window.has_active_dialog(cx) {
             return;
         }
@@ -617,7 +1072,7 @@ impl MainView {
     }
 
     /// Takes every mark away, unless a dialog is shown.
-    fn clear_marks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn clear_marks(&mut self, window: &mut Window, cx: &mut Context<MainView>) {
         if window.has_active_dialog(cx) {
             return;
         }
@@ -629,7 +1084,12 @@ impl MainView {
     /// Goes to the next or the previous marked line that the search pane
     /// shows, as `Go to Line` does. Nothing without a log, or while a dialog is
     /// shown.
-    fn go_to_mark(&mut self, direction: Direction, window: &mut Window, cx: &mut Context<Self>) {
+    fn go_to_mark(
+        &mut self,
+        direction: Direction,
+        window: &mut Window,
+        cx: &mut Context<MainView>,
+    ) {
         if window.has_active_dialog(cx) {
             return;
         }
@@ -656,7 +1116,7 @@ impl MainView {
 
     /// Switches `Follow` on or off, if a log is on screen and no dialog is
     /// shown.
-    fn switch_follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn switch_follow(&mut self, window: &mut Window, cx: &mut Context<MainView>) {
         if self.log.is_none() || window.has_active_dialog(cx) {
             return;
         }
@@ -667,7 +1127,7 @@ impl MainView {
 
     /// Keeps the panes on screen at their ends from now on, or leaves them
     /// where they are.
-    fn set_follow(&mut self, follow: bool, cx: &mut Context<Self>) {
+    fn set_follow(&mut self, follow: bool, cx: &mut Context<MainView>) {
         self.follow = follow;
         if let Some(log) = &mut self.log {
             for pane in [Pane::Log, Pane::Matches] {
@@ -688,7 +1148,7 @@ impl MainView {
     }
 
     /// Switches between split and in place, unless a dialog is shown.
-    fn switch_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn switch_mode(&mut self, window: &mut Window, cx: &mut Context<MainView>) {
         // A dialog that has the keys gets the action first, and it does not
         // come here. This is for a dialog that is open while something else
         // has the keys.
@@ -720,7 +1180,7 @@ impl MainView {
     }
 
     /// Shows the lower pane, or hides it, as the mode and the chips ask.
-    fn sync_lower(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn sync_lower(&mut self, window: &mut Window, cx: &mut Context<MainView>) {
         let Some(log) = &self.log else { return };
         let wanted = !self.in_place && !log.key.is_empty();
         let shown = log.shown_lower().is_some();
@@ -734,7 +1194,7 @@ impl MainView {
     /// Puts the lower pane on screen: as it was if it went for the chips
     /// only, else at the first line that passes at or after the fixed line
     /// of the upper pane.
-    fn bring_lower(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn bring_lower(&mut self, window: &mut Window, cx: &mut Context<MainView>) {
         let Some(log) = &mut self.log else { return };
         let upper = log.view.read(cx);
         let anchor = Fixed::of(upper).line;
@@ -754,7 +1214,7 @@ impl MainView {
                 view
             });
             let copy_failed = subscribe_copy_failed(&view, window, cx);
-            let followed = follow_pane(Pane::Matches, &view, cx);
+            let followed = follow_pane(self.id, Pane::Matches, &view, cx);
             log.lower = Some(Lower {
                 view,
                 matches: Matches::new([], 0),
@@ -802,7 +1262,7 @@ impl MainView {
     }
 
     /// Takes the lower pane off screen, and gives its keys to the upper pane.
-    fn hide_lower(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn hide_lower(&mut self, window: &mut Window, cx: &mut Context<MainView>) {
         let Some(log) = &mut self.log else { return };
         let upper_moves = log.view.read(cx).moves();
         let Some(lower) = log.lower.as_mut().filter(|lower| lower.shown) else {
@@ -832,7 +1292,7 @@ impl MainView {
 
     /// A press on `line` of `pane` shows the line in the other pane, while
     /// split.
-    fn pressed(&mut self, pane: Pane, line: u64, cx: &mut Context<Self>) {
+    fn pressed(&mut self, pane: Pane, line: u64, cx: &mut Context<MainView>) {
         let Some(log) = &self.log else { return };
         let Some(lower) = log.shown_lower() else {
             return;
@@ -849,7 +1309,7 @@ impl MainView {
 
     /// Gives the keys to the pane that had them last, or to the upper pane
     /// if that one is gone.
-    fn focus_last_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn focus_last_pane(&mut self, window: &mut Window, cx: &mut Context<MainView>) {
         self.focus_pane(self.search_pane(), window, cx);
     }
 
@@ -862,12 +1322,19 @@ impl MainView {
         }
     }
 
-    /// Gives the keys to a log that was just shown, once no dialog has them.
+    /// Gives the keys to a log or a tab that was just shown, once no dialog
+    /// has them.
     /// A dialog that has faded gives them back to what had them before it,
     /// which may be off screen by now: a log shown earlier, or the window
     /// without a log.
-    fn take_due_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.log.is_none() || window.has_active_dialog(cx) {
+    fn take_due_keys(&mut self, window: &mut Window, cx: &mut Context<MainView>) {
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        if self.log.is_none() {
+            if mem::take(&mut self.keys_due) {
+                self.focus_handle.focus(window, cx);
+            }
             return;
         }
         let off_screen = self.focus_handle.is_focused(window)
@@ -895,27 +1362,23 @@ impl MainView {
     }
 
     /// Gives the keys to `pane`, if it is on screen.
-    fn focus_pane(&mut self, pane: Pane, window: &mut Window, cx: &mut Context<Self>) {
+    fn focus_pane(&mut self, pane: Pane, window: &mut Window, cx: &mut Context<MainView>) {
         if let Some(view) = self.log.as_ref().and_then(|log| log.pane(pane)) {
             view.focus_handle(cx).focus(window, cx);
         }
     }
 
-    /// The color of chip `n`.
-    pub fn chip_color(&self, n: usize, cx: &App) -> Option<Hsla> {
-        self.bar.read(cx).chip_color(n)
-    }
-
     /// Shows a generated log of `lines` lines.
-    pub fn show_generated(&mut self, lines: u64, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn show_generated(&mut self, lines: u64, window: &mut Window, cx: &mut Context<MainView>) {
         let title = format!("{TITLE}: {lines} generated lines");
         let base = Base::Generated(SyntheticLog::new(lines));
-        self.show(base, &title, window, cx);
+        self.show(base, title, window, cx);
+        self.file = None;
     }
 
     /// Gives the keys to the field of the filter bar, if a log is on screen
     /// and no dialog is shown.
-    fn add_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn add_filter(&mut self, window: &mut Window, cx: &mut Context<MainView>) {
         if self.log.is_none() || window.has_active_dialog(cx) {
             return;
         }
@@ -923,28 +1386,10 @@ impl MainView {
         self.bar.update(cx, |bar, cx| bar.focus_field(window, cx));
     }
 
-    /// The color of the hits in the log, as it is in `Highlighted::color`.
-    pub fn find_color(&self, cx: &App) -> Hsla {
-        if cx.theme().is_dark() {
-            hsla(80. / 360., 1., 0.22, 1.)
-        } else {
-            hsla(75. / 360., 1., 0.5, 1.)
-        }
-    }
-
-    /// The color of the current hit.
-    pub fn current_hit_color(&self, cx: &App) -> Hsla {
-        if cx.theme().is_dark() {
-            hsla(18. / 360., 1., 0.4, 1.)
-        } else {
-            hsla(28. / 360., 1., 0.52, 1.)
-        }
-    }
-
     /// Shows the find bar and gives the keys to its field, with the selected
     /// text in it if it can be. Nothing without a log, or while a dialog is
     /// shown.
-    fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_find(&mut self, window: &mut Window, cx: &mut Context<MainView>) {
         if self.log.is_none() || window.has_active_dialog(cx) {
             return;
         }
@@ -984,7 +1429,7 @@ impl MainView {
 
     /// Cmd-G and Cmd-Shift-G: to the next hit or the previous one, with the
     /// bar shown and the keys where they are. Without a text as Cmd-F.
-    fn find_next(&mut self, direction: Direction, window: &mut Window, cx: &mut Context<Self>) {
+    fn find_next(&mut self, direction: Direction, window: &mut Window, cx: &mut Context<MainView>) {
         if self.log.is_none() || window.has_active_dialog(cx) {
             return;
         }
@@ -998,7 +1443,7 @@ impl MainView {
     }
 
     /// Hides the find bar. Its keys go to the search pane.
-    fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn close_find(&mut self, window: &mut Window, cx: &mut Context<MainView>) {
         self.stop_search(cx);
         self.origin = None;
         self.finding = false;
@@ -1009,14 +1454,14 @@ impl MainView {
     }
 
     /// Stops the search that runs, if any. No notice is left.
-    fn stop_search(&mut self, cx: &mut Context<Self>) {
+    fn stop_search(&mut self, cx: &mut Context<MainView>) {
         self.searching = None;
         self.find_bar.update(cx, |bar, cx| bar.set_notice("", cx));
     }
 
     /// Searches for a changed text, from where the first of these changes
     /// was made. The notice stays until the search tells its own.
-    fn search_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn search_changed(&mut self, window: &mut Window, cx: &mut Context<MainView>) {
         cx.notify();
         self.note_focus(window, cx);
         let pane = self.search_pane();
@@ -1039,7 +1484,7 @@ impl MainView {
 
     /// Goes to the next hit or the previous one. While a search runs, only
     /// the other direction does something, from the place of that search.
-    fn search_on(&mut self, direction: Direction, window: &mut Window, cx: &mut Context<Self>) {
+    fn search_on(&mut self, direction: Direction, window: &mut Window, cx: &mut Context<MainView>) {
         if self.find_bar.read(cx).pattern().is_none() {
             return;
         }
@@ -1066,7 +1511,7 @@ impl MainView {
         place: Range<TextPosition>,
         direction: Direction,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<MainView>,
     ) {
         let (Some(log), Some((pattern, _))) = (&self.log, self.find_bar.read(cx).pattern()) else {
             return;
@@ -1089,7 +1534,7 @@ impl MainView {
     }
 
     /// Stops a search among shown lines once other chips are on.
-    fn stop_outdated_search(&mut self, cx: &mut Context<Self>) {
+    fn stop_outdated_search(&mut self, cx: &mut Context<MainView>) {
         let (Some(log), Some(running)) = (&self.log, &self.searching) else {
             return;
         };
@@ -1108,7 +1553,7 @@ impl MainView {
     /// is. Gives whether something changed on screen, and `None` if no
     /// search runs. Only between two frames, so that the panes have their
     /// size.
-    fn follow_search(&mut self, cx: &mut Context<Self>) -> Option<bool> {
+    fn follow_search(&mut self, cx: &mut Context<MainView>) -> Option<bool> {
         self.searching.as_ref()?;
         self.stop_outdated_search(cx);
         let (Some(running), Some(log)) = (&mut self.searching, &self.log) else {
@@ -1151,7 +1596,7 @@ impl MainView {
     }
 
     /// Selects `hit` in `pane`, and shows its line in the other pane.
-    fn go_to_hit(&mut self, pane: Pane, hit: &Hit, cx: &mut Context<Self>) {
+    fn go_to_hit(&mut self, pane: Pane, hit: &Hit, cx: &mut Context<MainView>) {
         let Some(log) = &self.log else { return };
         let Some(view) = log.pane(pane).cloned() else {
             return;
@@ -1175,8 +1620,8 @@ impl MainView {
     }
 
     /// Colors the hits in every pane while the find bar is shown.
-    fn color_hits(&mut self, cx: &mut Context<Self>) {
-        let (color, current_color) = (self.find_color(cx), self.current_hit_color(cx));
+    fn color_hits(&mut self, cx: &mut Context<MainView>) {
+        let (color, current_color) = (find_color(cx), current_hit_color(cx));
         let bar = self.find_bar.read(cx);
         let found = bar.pattern().filter(|_| self.finding);
         let Some(log) = &mut self.log else { return };
@@ -1199,33 +1644,31 @@ impl MainView {
 
     /// Opens the file in the background, and shows it in place of the log on
     /// screen. Replaces a file still being opened.
-    pub fn open_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<MainView>) {
         let watch = app::watch_options(cx);
-        let opened = cx.background_spawn({
-            let path = path.clone();
-            async move {
-                let Some(options) = watch else {
-                    return FileLog::open_in_background(path).map(Opened::AsItIs);
-                };
-                let news = Arc::new(News::default());
-                let tell = Arc::clone(&news);
-                let following = FileLog::follow(path, options, move || tell.tell())?;
-                Ok(Opened::Watched(following, news))
-            }
+        let work = cx.background_spawn(async move {
+            let real = real_path(&path);
+            let opened = open(&path, watch);
+            (TabFile { path, real }, opened)
         });
+        let id = self.id;
         // Dropping the task of an earlier file stops it.
         self.opening = Some(cx.spawn_in(window, async move |this, cx| {
-            let opened = opened.await;
+            let (file, opened) = work.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.opening = None;
-                this.opened(path, opened, window, cx);
+                let Some(tab) = this.tab(id) else { return };
+                tab.opening = None;
+                match opened {
+                    Ok(opened) => tab.opened(file, opened, window, cx),
+                    Err(error) => cannot_open(&file.path, &error, window, cx),
+                }
             });
         }));
     }
 
     /// Takes the colors and fonts of the theme, for the log on screen and the
     /// logs shown later.
-    fn restyle(&mut self, cx: &mut Context<Self>) {
+    fn restyle(&mut self, cx: &mut Context<MainView>) {
         self.style = log_style(cx);
         if let Some(log) = &self.log {
             for view in log.views() {
@@ -1234,11 +1677,10 @@ impl MainView {
             }
             log.push_strips(cx);
         }
-        cx.notify();
     }
 
     /// Has every pane color what the rules match.
-    fn push_rules(&mut self, cx: &mut Context<Self>) {
+    fn push_rules(&mut self, cx: &mut Context<MainView>) {
         let rules = cx.global::<Rules>().colors().clone();
         for view in self.log.iter().flat_map(Log::views) {
             let rules = rules.clone();
@@ -1247,7 +1689,7 @@ impl MainView {
     }
 
     /// Shows the dialog `Highlighters`, unless a dialog is shown.
-    fn edit_rules(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn edit_rules(&mut self, window: &mut Window, cx: &mut Context<MainView>) {
         if window.has_active_dialog(cx) {
             return;
         }
@@ -1257,13 +1699,14 @@ impl MainView {
 
     /// Asks for a line to go to, if a log is on screen and no dialog is
     /// shown.
-    fn ask_for_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn ask_for_line(&mut self, window: &mut Window, cx: &mut Context<MainView>) {
         if self.log.is_none() || window.has_active_dialog(cx) {
             return;
         }
         self.note_focus(window, cx);
         let form = cx.new(|cx| Form::new(window, cx));
         let main = cx.weak_entity();
+        let tab = self.id;
         let first = Cell::new(true);
         let go_focus = cx.focus_handle();
         let id = window.open_dialog(cx, move |dialog, window, cx| {
@@ -1298,7 +1741,10 @@ impl MainView {
                 )
                 .on_ok(move |_, window, cx| {
                     let typed = ok_form.read(cx).text(cx);
-                    let went = main.update(cx, |main, cx| main.go_to_line(&typed, cx));
+                    let went = main.update(cx, |main, cx| {
+                        main.tab(tab)
+                            .map_or(Ok(()), |tab| tab.go_to_line(&typed, cx))
+                    });
                     match went {
                         Ok(Err(message)) => {
                             ok_form.update(cx, |form, cx| form.refuse(message, cx));
@@ -1307,7 +1753,11 @@ impl MainView {
                         // Gone to the line, or the window is gone.
                         Ok(Ok(())) | Err(_) => {
                             // At once, not after the dialog has faded.
-                            let _ = main.update(cx, |main, cx| main.focus_last_pane(window, cx));
+                            let _ = main.update(cx, |main, cx| {
+                                if let Some(tab) = main.tab(tab) {
+                                    tab.focus_last_pane(window, cx);
+                                }
+                            });
                             true
                         }
                     }
@@ -1318,7 +1768,7 @@ impl MainView {
 
     /// Goes to the line in `typed`, with the lines found by now, or tells
     /// why not.
-    fn go_to_line(&mut self, typed: &str, cx: &mut Context<Self>) -> Result<(), String> {
+    fn go_to_line(&mut self, typed: &str, cx: &mut Context<MainView>) -> Result<(), String> {
         self.update_log(cx);
         let chips = self.bar.read(cx).chips().to_vec();
         let Some(log) = &mut self.log else {
@@ -1354,51 +1804,20 @@ impl MainView {
         Ok(())
     }
 
-    /// Shows the file dialog, unless it is shown already.
-    fn choose_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.choosing {
-            return;
-        }
-        self.choosing = true;
-        let chosen = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: None,
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let chosen = chosen.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.choosing = false;
-                let path = chosen
-                    .ok()
-                    .and_then(Result::ok)
-                    .flatten()
-                    .and_then(|paths| paths.into_iter().next());
-                if let Some(path) = path {
-                    this.open_file(path, window, cx);
-                }
-            });
-        })
-        .detach();
-    }
-
+    /// Shows a file that was just opened.
     fn opened(
         &mut self,
-        path: PathBuf,
-        opened: Result<Opened, OpenError>,
+        file: TabFile,
+        opened: Opened,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<MainView>,
     ) {
-        let name = path.file_name().map_or_else(
-            || path.display().to_string(),
-            |name| name.to_string_lossy().into_owned(),
-        );
+        let name = name_of(&file.path);
         match opened {
-            Ok(Opened::AsItIs(indexing)) => {
+            Opened::AsItIs(indexing) => {
                 let shown = indexing.progress();
                 let snapshot = indexing.snapshot();
-                self.show(Base::File(snapshot), &name, window, cx);
+                self.show(Base::File(snapshot), name, window, cx);
                 if let Some(log) = &mut self.log {
                     log.right = status::indexing(shown).into();
                     log.indexing = Some(indexing);
@@ -1406,15 +1825,21 @@ impl MainView {
                     log.shown = shown;
                 }
             }
-            Ok(Opened::Watched(following, news)) => {
+            Opened::Watched(following, news) => {
                 let snapshot = following.snapshot();
                 let shown = snapshot.progress();
-                self.show(Base::File(snapshot), &name, window, cx);
-                let draw = cx.spawn(async move |this, cx| {
+                self.show(Base::File(snapshot), name, window, cx);
+                let id = self.id;
+                let draw = cx.spawn_in(window, async move |this, cx| {
                     loop {
                         news.come().await;
                         // The next frame takes all that came until then.
-                        if this.update(cx, |_, cx| cx.notify()).is_err() {
+                        let told = this.update_in(cx, |this, window, cx| {
+                            if let Some(tab) = this.tab(id) {
+                                tab.changed(window, cx);
+                            }
+                        });
+                        if told.is_err() {
                             return;
                         }
                     }
@@ -1427,15 +1852,13 @@ impl MainView {
                     log.begin(shown);
                 }
             }
-            Err(error) => {
-                let title = format!("Cannot open {name}");
-                alert(title, reason(&error), window, cx);
-            }
         }
+        self.file = Some(file);
+        self.changed(window, cx);
     }
 
     /// Shows `base` from its first line, in place of the log on screen.
-    fn show(&mut self, base: Base, title: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn show(&mut self, base: Base, title: String, window: &mut Window, cx: &mut Context<MainView>) {
         let style = self.style.clone();
         let line_count = base.line_count();
         let source = base.source();
@@ -1448,9 +1871,7 @@ impl MainView {
             view
         });
         // The line asked for was one of the log that goes.
-        if let Some(id) = self.go_to_line.take() {
-            window.close_dialog_by_id(id, cx);
-        }
+        self.close_go_to_line(window, cx);
         self.last_pane = Pane::Log;
         self.stop_search(cx);
         self.origin = None;
@@ -1458,15 +1879,14 @@ impl MainView {
         // them.
         self.keys_due = true;
         let copy_failed = subscribe_copy_failed(&view, window, cx);
-        let followed = follow_pane(Pane::Log, &view, cx);
-        window.set_window_title(title);
+        let followed = follow_pane(self.id, Pane::Log, &view, cx);
+        self.title = title.into();
+        if self.in_front {
+            window.set_window_title(&self.title);
+        }
         self.replaced.retain(|(view, _)| view.upgrade().is_some());
         if let Some(old) = self.log.take() {
-            self.replaced.push((old.view.downgrade(), old.copy_failed));
-            if let Some(lower) = old.lower {
-                self.replaced
-                    .push((lower.view.downgrade(), lower.copy_failed));
-            }
+            self.replaced.extend(old.replaced());
         }
         self.logs += 1;
         self.log = Some(Log {
@@ -1507,7 +1927,7 @@ impl MainView {
     /// Takes the lines indexed since the last frame, if there are more, and
     /// the outcome of indexing once it has ended. Or shows a watched file
     /// anew that was loaded again.
-    fn update_log(&mut self, cx: &mut Context<Self>) {
+    fn update_log(&mut self, cx: &mut Context<MainView>) {
         let Some(log) = &mut self.log else { return };
         if let Some(Watched { following, .. }) = &log.watched {
             log.file_notice = match following.error() {
@@ -1549,7 +1969,7 @@ impl MainView {
     /// Shows a watched file that was cut, rewritten or replaced, from its
     /// first line. The panes stay, and whatever has the keys keeps them.
     /// Nothing found in the earlier lines counts.
-    fn loaded_again(&mut self, snapshot: FileLog, cx: &mut Context<Self>) {
+    fn loaded_again(&mut self, snapshot: FileLog, cx: &mut Context<MainView>) {
         self.stop_search(cx);
         self.origin = None;
         self.before = None;
@@ -1562,7 +1982,7 @@ impl MainView {
 
     /// Scans the log for the chips that are on, and shows what they found
     /// so far.
-    fn update_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn update_filters(&mut self, window: &mut Window, cx: &mut Context<MainView>) {
         let bar = self.bar.read(cx);
         let (chips, switched) = (bar.chips().to_vec(), bar.switched());
         let undone = self.follow_clicks(switched, cx);
@@ -1578,7 +1998,7 @@ impl MainView {
         log.advance_scans(cx.background_executor().now());
         let counts = log.counts(&chips);
         self.bar.update(cx, |bar, _| bar.set_counts(counts));
-        self.combine(cx);
+        self.combine(window, cx);
         if let Some(before) = undone {
             self.put_back(before, cx);
         }
@@ -1618,7 +2038,7 @@ impl MainView {
     /// Puts the panes back as they were `before` a click, with the
     /// selections, if they show the same lines again and did not move
     /// otherwise.
-    fn put_back(&mut self, before: Before, cx: &mut Context<Self>) {
+    fn put_back(&mut self, before: Before, cx: &mut Context<MainView>) {
         let Some(log) = self.log.as_mut().filter(|log| log.id == before.log) else {
             return;
         };
@@ -1641,7 +2061,7 @@ impl MainView {
 
     /// Shows what the chips that are on found, once it is combined in the
     /// background.
-    fn combine(&mut self, cx: &mut Context<Self>) {
+    fn combine(&mut self, window: &mut Window, cx: &mut Context<MainView>) {
         let Some(log) = &mut self.log else { return };
         if log.key.is_empty() {
             log.show_all_without_chips(self.in_place, cx);
@@ -1679,10 +2099,14 @@ impl MainView {
                 None => combine(&sets, lines),
             }
         });
-        let id = log.id;
-        let task = cx.spawn(async move |this, cx| {
+        let (tab, id) = (self.id, log.id);
+        let task = cx.spawn_in(window, async move |this, cx| {
             let matches = work.await;
-            let _ = this.update(cx, |this, cx| this.combined(id, matches, cx));
+            let _ = this.update_in(cx, |this, window, cx| {
+                if let Some(tab) = this.tab(tab) {
+                    tab.combined(id, matches, window, cx);
+                }
+            });
         });
         log.combining = Some(Combining {
             applied: next,
@@ -1690,7 +2114,13 @@ impl MainView {
         });
     }
 
-    fn combined(&mut self, id: u64, matches: Matches, cx: &mut Context<Self>) {
+    fn combined(
+        &mut self,
+        id: u64,
+        matches: Matches,
+        window: &mut Window,
+        cx: &mut Context<MainView>,
+    ) {
         let Some(log) = &mut self.log else { return };
         if log.id != id {
             return;
@@ -1703,29 +2133,106 @@ impl MainView {
             ..combining.applied
         };
         log.apply(applied, self.in_place, cx);
-        cx.notify();
+        self.changed(window, cx);
     }
 
     /// Draws again at the next frame if indexing, a scan or a search went
     /// on, and looks again at the frame after that otherwise.
-    fn watch_next_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn watch_next_frame(&mut self, window: &mut Window, cx: &mut Context<MainView>) {
         if self.watching {
             return;
         }
         self.watching = true;
-        let this = cx.weak_entity();
+        let (this, id) = (cx.weak_entity(), self.id);
         window.on_next_frame(move |window, cx| {
             let _ = this.update(cx, |this, cx| {
-                this.watching = false;
-                let searched = this.follow_search(cx);
-                let Some(log) = &this.log else { return };
-                match (log.news(cx.background_executor().now()), searched) {
-                    (Some(true), _) | (_, Some(true)) => cx.notify(),
-                    (None, None) => {}
-                    _ => this.watch_next_frame(window, cx),
+                if let Some(tab) = this.tab(id) {
+                    tab.watching = false;
+                    tab.look(window, cx);
                 }
             });
         });
+    }
+
+    /// Between two frames: whether to draw, or for a tab that is not in front
+    /// whether to go on.
+    fn look(&mut self, window: &mut Window, cx: &mut Context<MainView>) {
+        if !self.in_front {
+            let ended = self.log.as_ref().and_then(Log::ended);
+            if mem::take(&mut self.due) || ended == Some(true) {
+                self.go_on_behind(window, cx);
+            }
+            if self.log.as_ref().is_some_and(|log| log.ended().is_some()) {
+                self.watch_next_frame(window, cx);
+            }
+            return;
+        }
+        let searched = self.follow_search(cx);
+        let Some(log) = &self.log else { return };
+        match (log.news(cx.background_executor().now()), searched) {
+            (Some(true), _) | (_, Some(true)) => cx.notify(),
+            (None, None) => {}
+            _ => self.watch_next_frame(window, cx),
+        }
+    }
+
+    /// Has the next frame show what came. A tab that is not in front draws
+    /// nothing, and takes it between two frames.
+    fn changed(&mut self, window: &mut Window, cx: &mut Context<MainView>) {
+        if self.in_front {
+            cx.notify();
+        } else {
+            self.due = true;
+            self.watch_next_frame(window, cx);
+        }
+    }
+
+    /// Takes the lines indexed and what the scans found while the tab is not
+    /// in front, and starts the scans that are due. The lines that pass are
+    /// combined only once no scan runs. A search waits with what it found.
+    fn go_on_behind(&mut self, window: &mut Window, cx: &mut Context<MainView>) {
+        self.update_log(cx);
+        let chips = self.bar.read(cx).chips().to_vec();
+        let Some(log) = &mut self.log else { return };
+        log.follow_chips(&chips);
+        log.advance_scans(cx.background_executor().now());
+        if log.scans.values().all(|scan| scan.running.is_none()) {
+            self.combine(window, cx);
+        }
+    }
+
+    /// Another tab comes to the front.
+    fn leave(&mut self, window: &mut Window, cx: &mut Context<MainView>) {
+        self.note_focus(window, cx);
+        self.close_go_to_line(window, cx);
+        // A chip may have changed since the last frame.
+        self.update_filters(window, cx);
+        // A selection that is dragged would scroll on by itself.
+        for view in self.log.iter().flat_map(Log::views) {
+            view.update(cx, |view, _| view.release());
+        }
+        if let Some(running) = &mut self.searching {
+            // The window may have another size when the tab comes back.
+            running.laid_out = false;
+        }
+        self.in_front = false;
+        self.changed(window, cx);
+    }
+
+    /// The window shows this tab from now on.
+    fn come_to_front(&mut self, window: &mut Window, cx: &mut Context<MainView>) {
+        self.in_front = true;
+        self.keys_due = true;
+        self.take_due_keys(window, cx);
+        window.set_window_title(&self.title);
+        self.sync_menus(cx);
+        cx.notify();
+    }
+
+    fn close_go_to_line(&mut self, window: &mut Window, cx: &mut Context<MainView>) {
+        if let Some(id) = self.go_to_line.take() {
+            window.close_dialog_by_id(id, cx);
+        }
     }
 
     fn is_scanning_or_indexing(&self, cx: &App) -> bool {
@@ -1733,19 +2240,17 @@ impl MainView {
         self.log.as_ref().is_some_and(|log| log.news(now).is_some())
     }
 
-    /// Sets the menus anew if what they show changed.
-    fn sync_menus(&mut self, cx: &mut App) {
-        let item = self.log.as_ref().map_or(ScanItem::Grey, Log::scan_item);
-        let menus = (self.in_place, item, self.follow);
-        if self.menus != menus {
-            self.menus = menus;
-            app::set_menus(self.in_place, item, self.follow, cx);
+    /// Sets the menus anew if what they show of the tab in front changed.
+    fn sync_menus(&self, cx: &mut App) {
+        if self.in_front {
+            let item = self.log.as_ref().map_or(ScanItem::Grey, Log::scan_item);
+            app::sync_menus(self.window, (self.in_place, item, self.follow), cx);
         }
     }
 
     /// `Stop Filtering` or `Continue Filtering`, as the menu shows it.
     /// Nothing while the item is grey or a dialog is shown.
-    fn stop_or_continue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn stop_or_continue(&mut self, window: &mut Window, cx: &mut Context<MainView>) {
         if window.has_active_dialog(cx) {
             return;
         }
@@ -1759,6 +2264,23 @@ impl MainView {
         }
         self.sync_menus(cx);
         cx.notify();
+    }
+
+    /// Takes all that is new, before a frame shows the tab.
+    fn update(&mut self, window: &mut Window, cx: &mut Context<MainView>) {
+        self.note_focus(window, cx);
+        self.update_log(cx);
+        self.update_filters(window, cx);
+        self.take_due_keys(window, cx);
+        self.sync_menus(cx);
+        let search_pane = self.search_pane();
+        self.origin.take_if(|origin| origin.pane != search_pane);
+        if let Some(running) = &mut self.searching {
+            running.laid_out |= self.finding;
+        }
+        if self.searching.is_some() || self.is_scanning_or_indexing(cx) {
+            self.watch_next_frame(window, cx);
+        }
     }
 
     fn status_texts(&self) -> (SharedString, SharedString) {
@@ -2238,6 +2760,25 @@ impl Log {
         is_running.then_some(false)
     }
 
+    /// Whether a scan or indexing runs, and if so whether one has ended.
+    /// `None` if nothing runs.
+    fn ended(&self) -> Option<bool> {
+        let indexing = self.indexing.iter().map(Indexing::is_finished);
+        let scans = self.scans.values().filter_map(|scan| scan.running.as_ref());
+        indexing
+            .chain(scans.map(|running| running.scan.is_finished()))
+            .reduce(|one, other| one || other)
+    }
+
+    /// What stays of it when it goes.
+    fn replaced(self) -> impl Iterator<Item = Replaced> {
+        let lower = self.lower.map(|lower| (lower.view, lower.copy_failed));
+        [(self.view, self.copy_failed)]
+            .into_iter()
+            .chain(lower)
+            .map(|(view, copy_failed)| (view.downgrade(), copy_failed))
+    }
+
     /// Shows `applied`.
     fn apply(&mut self, applied: Applied, in_place: bool, cx: &mut App) {
         let filters_changed = applied.key != self.applied.key;
@@ -2502,21 +3043,28 @@ fn in_whole_log(view: &LogView) -> Range<TextPosition> {
 /// Follows presses on the lines of `pane` and in its margin, and switches
 /// `Follow` off once it is scrolled away from its end.
 fn follow_pane(
+    tab: u64,
     pane: Pane,
     view: &Entity<LogView>,
     cx: &mut Context<MainView>,
 ) -> [Subscription; 3] {
     [
         cx.subscribe(view, move |this, _, event: &Pressed, cx| {
-            this.pressed(pane, event.line, cx);
+            if let Some(tab) = this.tab(tab) {
+                tab.pressed(pane, event.line, cx);
+            }
         }),
-        cx.subscribe(view, |this, view, event: &MarginPressed, cx| {
+        cx.subscribe(view, move |this, view, event: &MarginPressed, cx| {
             let line = view.read(cx).source().number(event.line);
-            if let Some(log) = &mut this.log {
+            if let Some(log) = this.tab(tab).and_then(|tab| tab.log.as_mut()) {
                 log.change_marks(|marks| marks.toggle(line), cx);
             }
         }),
-        cx.subscribe(view, |this, _, _: &LeftEnd, cx| this.set_follow(false, cx)),
+        cx.subscribe(view, move |this, _, _: &LeftEnd, cx| {
+            if let Some(tab) = this.tab(tab) {
+                tab.set_follow(false, cx);
+            }
+        }),
     ]
 }
 
@@ -2544,6 +3092,52 @@ pub(crate) fn alert(title: String, text: String, window: &mut Window, cx: &mut A
     });
 }
 
+/// Opens the file and starts to index it.
+fn open(path: &Path, watch: Option<FollowOptions>) -> Result<Opened, OpenError> {
+    let Some(options) = watch else {
+        return FileLog::open_in_background(path).map(Opened::AsItIs);
+    };
+    let news = Arc::new(News::default());
+    let tell = Arc::clone(&news);
+    let following = FileLog::follow(path, options, move || tell.tell())?;
+    Ok(Opened::Watched(following, news))
+}
+
+/// The path after links are followed, or as it is if the file is gone. Two
+/// paths to one file have the same.
+fn real_path(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// The name of the file, for the title and the dialog.
+fn name_of(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
+fn cannot_open(path: &Path, error: &OpenError, window: &mut Window, cx: &mut App) {
+    let title = format!("Cannot open {}", name_of(path));
+    alert(title, reason(error), window, cx);
+}
+
+fn find_color(cx: &App) -> Hsla {
+    if cx.theme().is_dark() {
+        hsla(80. / 360., 1., 0.22, 1.)
+    } else {
+        hsla(75. / 360., 1., 0.5, 1.)
+    }
+}
+
+fn current_hit_color(cx: &App) -> Hsla {
+    if cx.theme().is_dark() {
+        hsla(18. / 360., 1., 0.4, 1.)
+    } else {
+        hsla(28. / 360., 1., 0.52, 1.)
+    }
+}
+
 /// Why a file cannot be opened, as a sentence.
 fn reason(error: &OpenError) -> String {
     match error {
@@ -2565,21 +3159,12 @@ impl Focusable for MainView {
 
 impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.note_focus(window, cx);
-        self.update_log(cx);
-        self.update_filters(window, cx);
-        self.take_due_keys(window, cx);
-        self.sync_menus(cx);
-        let search_pane = self.search_pane();
-        self.origin.take_if(|origin| origin.pane != search_pane);
-        if let Some(running) = &mut self.searching {
-            running.laid_out |= self.finding;
-        }
-        if self.searching.is_some() || self.is_scanning_or_indexing(cx) {
-            self.watch_next_frame(window, cx);
-        }
-        let (left, right) = self.status_texts();
-        let content = match &self.log {
+        let bar = (self.tabs.len() > 1).then(|| self.render_tabs(window, cx));
+        let tab = self.front_mut();
+        tab.update(window, cx);
+        let tab = self.front();
+        let (left, right) = tab.status_texts();
+        let content = match &tab.log {
             Some(log) => {
                 let no_match = log.shows_no_match();
                 match log.shown_lower() {
@@ -2589,7 +3174,7 @@ impl Render for MainView {
                         .min_h_0()
                         .child(
                             v_resizable(PANES)
-                                .with_state(&self.panes)
+                                .with_state(&tab.panes)
                                 .child(
                                     resizable_panel().child(pane(LOG_PANE, &log.view, false, true)),
                                 )
@@ -2613,63 +3198,98 @@ impl Render for MainView {
                 .child(
                     Button::new(OPEN_BUTTON)
                         .label("Open…")
-                        .on_click(cx.listener(|this, _, window, cx| this.choose_file(window, cx))),
+                        .on_click(cx.listener(|this, _, window, cx| this.choose_files(window, cx))),
                 )
                 .into_any_element(),
         };
         // With a log on screen, a click outside it must not take the keys
         // from it: only the window without a log takes the focus.
-        let focus = self.log.is_none().then(|| self.focus_handle.clone());
+        let focus = tab.log.is_none().then(|| self.focus_handle.clone());
         v_flex()
             .id("main")
             .when_some(focus, |main, focus| main.track_focus(&focus))
             .size_full()
             .bg(cx.theme().background)
             // Before a click takes the keys from a pane.
-            .capture_any_mouse_down(cx.listener(|this, _, window, cx| this.note_focus(window, cx)))
-            .on_action(cx.listener(|this, _: &Open, window, cx| this.choose_file(window, cx)))
-            .on_action(cx.listener(|this, _: &GoToLine, window, cx| this.ask_for_line(window, cx)))
-            .on_action(cx.listener(|this, _: &Highlighters, window, cx| {
-                this.edit_rules(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &Follow, window, cx| this.switch_follow(window, cx)))
-            .on_action(cx.listener(|this, _: &AddFilter, window, cx| this.add_filter(window, cx)))
-            .on_action(
-                cx.listener(|this, _: &FilterInPlace, window, cx| this.switch_mode(window, cx)),
+            .capture_any_mouse_down(
+                cx.listener(|this, _, window, cx| this.front_mut().note_focus(window, cx)),
             )
+            .on_action(cx.listener(|this, _: &Open, window, cx| this.choose_files(window, cx)))
+            .on_action(cx.listener(|this, _: &OpenInThisTab, window, cx| {
+                this.choose_for_tab(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
+                this.close_tab(this.front().id, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NextTab, window, cx| {
+                this.show_tab((this.front + 1) % this.tabs.len(), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PreviousTab, window, cx| {
+                let before = this.front.checked_sub(1);
+                this.show_tab(before.unwrap_or(this.tabs.len() - 1), window, cx);
+            }))
+            .on_action(cx.listener(|this, action: &ShowTab, window, cx| {
+                let n = match action {
+                    ShowTab::At(n) => *n,
+                    ShowTab::Last => this.tabs.len() - 1,
+                };
+                this.show_tab(n, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &GoToLine, window, cx| {
+                this.front_mut().ask_for_line(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &Highlighters, window, cx| {
+                this.front_mut().edit_rules(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &Follow, window, cx| {
+                this.front_mut().switch_follow(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &AddFilter, window, cx| {
+                this.front_mut().add_filter(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FilterInPlace, window, cx| {
+                this.front_mut().switch_mode(window, cx)
+            }))
             .on_action(cx.listener(|this, _: &StopFiltering, window, cx| {
-                this.stop_or_continue(window, cx);
+                this.front_mut().stop_or_continue(window, cx);
             }))
             .on_action(cx.listener(|this, _: &FocusLogPane, window, cx| {
-                this.focus_pane(Pane::Log, window, cx);
+                this.front_mut().focus_pane(Pane::Log, window, cx);
             }))
             .on_action(cx.listener(|this, _: &FocusMatchesPane, window, cx| {
-                this.focus_pane(Pane::Matches, window, cx);
+                this.front_mut().focus_pane(Pane::Matches, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &Find, window, cx| this.open_find(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &Find, window, cx| this.front_mut().open_find(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &FindNext, window, cx| {
-                this.find_next(Direction::Forward, window, cx);
+                this.front_mut().find_next(Direction::Forward, window, cx);
             }))
             .on_action(cx.listener(|this, _: &FindPrevious, window, cx| {
-                this.find_next(Direction::Backward, window, cx);
+                this.front_mut().find_next(Direction::Backward, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &ToggleMark, window, cx| this.toggle_mark(window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleMark, window, cx| {
+                this.front_mut().toggle_mark(window, cx)
+            }))
             .on_action(cx.listener(|this, _: &NextMark, window, cx| {
-                this.go_to_mark(Direction::Forward, window, cx);
+                this.front_mut().go_to_mark(Direction::Forward, window, cx);
             }))
             .on_action(cx.listener(|this, _: &PreviousMark, window, cx| {
-                this.go_to_mark(Direction::Backward, window, cx);
+                this.front_mut().go_to_mark(Direction::Backward, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &ClearMarks, window, cx| this.clear_marks(window, cx)))
-            .when(self.log.is_some(), |main| main.child(self.bar.clone()))
+            .on_action(cx.listener(|this, _: &ClearMarks, window, cx| {
+                this.front_mut().clear_marks(window, cx)
+            }))
+            .children(bar)
+            .when(tab.log.is_some(), |main| main.child(tab.bar.clone()))
             .child(content)
-            .when(self.log.is_some() && self.finding, |main| {
-                main.child(self.find_bar.clone())
+            .when(tab.log.is_some() && tab.finding, |main| {
+                main.child(tab.find_bar.clone())
             })
             .child(
                 StatusBar::new()
                     .left(div().id(STATUS_LEFT).child(Label::new(left)).test_support())
-                    .when(self.follow, |bar| {
+                    .when(tab.follow, |bar| {
                         bar.child(
                             div()
                                 .id(STATUS_FOLLOW)

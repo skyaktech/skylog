@@ -223,6 +223,12 @@ Minimap (M6-3, `cargo bench -p skylog --bench scroll`), on an M1 Max. Compare on
 - Against the baseline `before-m63`, no bench of before got slower by more than 1.1 %.
 - The ticks alone, for a track of 1,400 px, measured once by hand: under 0.1 ms for the lines that pass or all marks among 64M and 1,000M lines. Where a pane shows only the lines that pass, the marks among them are found first, which looks at the compressed sets block by block, not at lines: 0.006 ms for five marks and 24M of 64M lines, 1.7 ms if all 64M lines are marked, and 25 ms for 1,000M lines that are all marked. This is only for a frame in which the marks or the lines of the pane changed.
 
+Tabs (M7-1), on an M1 Max:
+
+- `cargo bench -p skylog --bench scroll` against the commit before: from 1.4 % less to 4.2 % more.
+- A switch between a tab with the 8 GB file, while a chip scans it, and a tab with 1,000 lines, there and back, 1100x760: the switch and the draw of its frame take 2.1 ms in the median and 8.9 ms at most, and 2 of 30 switches took over 8.3 ms. None of the 240 frames between them did, 4.8 ms at most. This is a release build without a window, with the fonts of macOS and without the time of the GPU, so it is not what the running app takes.
+- Not measured: the same in the running app. It could not be started where this was built, in a session without a screen.
+
 ## Targets (8 GB file, M4 Max, cached)
 
 - First screen: < 100 ms, before indexing ends
@@ -267,7 +273,7 @@ Riskiest first. Each ends in something runnable. From M1 on, built with skymill,
 | M4 | Find with highlight, next/previous. The search in core is done (M4-1), the find bar in the app with M4-2, and with it M4 | Works in both panes |
 | M5 | Follow, rotation, truncation. Following a file that grows is done in core with M5-1, loading one again that is cut, rewritten or replaced with M5-2, the app with M5-3, and with it M5 | Survives append, truncate and replace tests |
 | M6 | Highlighters, marks, minimap. Done: marks with M6-1, highlighters with M6-2, the minimap with M6-3 | Rules saved and reloaded |
-| M7 | Tabs, session restore, CLI args, drag and drop. One path as argument works since M2; dropping files and more than one path are still to do. With a second window, `Filter in Place` gets the checkmark of the window in front: today it has that of the window that switched last (finding 23 of #23) | Restart restores files, filters, marks, position |
+| M7 | Tabs, session restore, CLI args, drag and drop. Done: tabs with M7-1, and with them the menus tell of the tab in front of the window in front (finding 23 of #23). One path as argument works since M2; session restore, dropping files and more than one path are still to do | Restart restores files, filters, marks, position |
 | M8 | `.app`/`.dmg`, `.log` association, README, licenses | Clean Mac installs and runs it |
 
 ## After v0.1 (proposed order)

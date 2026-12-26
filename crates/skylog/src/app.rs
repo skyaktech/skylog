@@ -3,9 +3,9 @@
 use std::{env, path::Path, time::Duration};
 
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Bounds, Entity, Global, KeyBinding, Menu, MenuItem,
-    Result, SharedString, Task, TitlebarOptions, Window, WindowBounds, WindowOptions, actions,
-    component::Theme, px, size,
+    Action, AnyWindowHandle, App, AppContext as _, Bounds, Entity, Global, KeyBinding, Menu,
+    MenuItem, Result, SharedString, Task, TitlebarOptions, Window, WindowBounds, WindowId,
+    WindowOptions, actions, component::Theme, px, size,
 };
 use skylog_core::{file::FollowOptions, scroll::ScrollPosition};
 
@@ -38,9 +38,22 @@ actions!(
         NextMark,
         PreviousMark,
         ClearMarks,
-        Highlighters
+        Highlighters,
+        OpenInThisTab,
+        CloseTab,
+        NextTab,
+        PreviousTab
     ]
 );
+
+/// Brings a tab to the front.
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = skylog, no_json)]
+pub(crate) enum ShowTab {
+    /// The one at this place, counted from 0, if there is one.
+    At(usize),
+    Last,
+}
 
 /// The window cannot get smaller than this, in pixels.
 pub const MIN_WINDOW_WIDTH: f32 = 480.;
@@ -99,6 +112,24 @@ pub fn init(cx: &mut App) {
     highlighters::bind_keys(cx);
     cx.bind_keys([
         KeyBinding::new("cmd-o", Open, None),
+        KeyBinding::new("cmd-shift-o", OpenInThisTab, None),
+        KeyBinding::new("cmd-w", CloseTab, None),
+        KeyBinding::new("cmd-shift-]", NextTab, None),
+        KeyBinding::new("cmd-shift-[", PreviousTab, None),
+        // What macOS makes of these two.
+        KeyBinding::new("cmd-}", NextTab, None),
+        KeyBinding::new("cmd-{", PreviousTab, None),
+        KeyBinding::new("ctrl-tab", NextTab, None),
+        KeyBinding::new("ctrl-shift-tab", PreviousTab, None),
+        KeyBinding::new("cmd-1", ShowTab::At(0), None),
+        KeyBinding::new("cmd-2", ShowTab::At(1), None),
+        KeyBinding::new("cmd-3", ShowTab::At(2), None),
+        KeyBinding::new("cmd-4", ShowTab::At(3), None),
+        KeyBinding::new("cmd-5", ShowTab::At(4), None),
+        KeyBinding::new("cmd-6", ShowTab::At(5), None),
+        KeyBinding::new("cmd-7", ShowTab::At(6), None),
+        KeyBinding::new("cmd-8", ShowTab::At(7), None),
+        KeyBinding::new("cmd-9", ShowTab::Last, None),
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-l", GoToLine, None),
         KeyBinding::new("cmd-alt-f", AddFilter, None),
@@ -122,7 +153,12 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-[", PreviousMark, Some(log_view::KEY_CONTEXT)),
     ]);
     cx.on_action(|_: &Quit, cx| cx.quit());
-    set_menus(false, ScanItem::Grey, false, cx);
+    let shown = (false, ScanItem::Grey, false);
+    cx.set_global(Menus {
+        window: None,
+        shown,
+    });
+    set_menus(shown, cx);
     cx.on_window_closed(|cx, _| {
         if cx.windows().is_empty() {
             cx.quit();
@@ -142,16 +178,44 @@ pub(crate) enum ScanItem {
     Grey,
 }
 
-/// Sets the menus, with a checkmark at `Filter in Place` if `in_place`,
-/// and at `Follow` if `follows`.
-pub(crate) fn set_menus(in_place: bool, scan: ScanItem, follows: bool, cx: &mut App) {
+/// What the menus show of a tab: `Filter in Place` checked, the item that
+/// stops and continues scans, and `Follow` checked.
+type MenuState = (bool, ScanItem, bool);
+
+struct Menus {
+    /// The window in front, or the one that was last.
+    window: Option<WindowId>,
+    shown: MenuState,
+}
+
+impl Global for Menus {}
+
+/// The menus are those of `window` from now on.
+pub(crate) fn window_came_to_front(window: WindowId, cx: &mut App) {
+    cx.global_mut::<Menus>().window = Some(window);
+}
+
+/// Sets the menus anew if `window` is in front and they show something else.
+pub(crate) fn sync_menus(window: WindowId, state: MenuState, cx: &mut App) {
+    let menus = cx.global::<Menus>();
+    if menus.window == Some(window) && menus.shown != state {
+        cx.global_mut::<Menus>().shown = state;
+        set_menus(state, cx);
+    }
+}
+
+fn set_menus((in_place, scan, follows): MenuState, cx: &mut App) {
     let scan_name = match scan {
         ScanItem::Continue => "Continue Filtering",
         ScanItem::Stop | ScanItem::Grey => "Stop Filtering",
     };
     cx.set_menus([
         Menu::new("skylog").items([MenuItem::action("Quit skylog", Quit)]),
-        Menu::new("File").items([MenuItem::action("Open…", Open)]),
+        Menu::new("File").items([
+            MenuItem::action("Open…", Open),
+            MenuItem::action("Open in This Tab…", OpenInThisTab),
+            MenuItem::action("Close Tab", CloseTab),
+        ]),
         Menu::new("Edit").items([
             MenuItem::action("Copy", log_view::Copy),
             MenuItem::action("Select All", log_view::SelectAll),
@@ -175,6 +239,10 @@ pub(crate) fn set_menus(in_place: bool, scan: ScanItem, follows: bool, cx: &mut 
             MenuItem::action("Clear All Marks", ClearMarks),
         ]),
         Menu::new("View").items([MenuItem::action("Highlighters…", Highlighters)]),
+        Menu::new("Window").items([
+            MenuItem::action("Show Next Tab", NextTab),
+            MenuItem::action("Show Previous Tab", PreviousTab),
+        ]),
     ]);
 }
 

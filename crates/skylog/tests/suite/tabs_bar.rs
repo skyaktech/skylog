@@ -1,0 +1,336 @@
+//! The bar of tabs, the title of the window, and the room the bar takes.
+//! Spec M7-1, AC-1 to AC-3, AC-26 and AC-27.
+
+use std::path::{Path, PathBuf};
+
+use gpui_kit::{Bounds, Pixels, TestAppContext, bounds, point, px, size, test::TestWindowExt as _};
+use skylog::{
+    app::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH},
+    args::Options,
+    filter_bar::BAR,
+    main_view::{TAB, TAB_BAR},
+};
+
+use crate::files::{numbered, temp_dir, write_file};
+use crate::filter_ui::{Chip, Ui, generated};
+use crate::follow_ui::{init_unwatched, rest, window, window_on};
+use crate::scan_ui::Mode;
+use crate::split_ui::{Pane, Split as _};
+use crate::tabs_ui::{CLOSE_KEY, NEXT_KEYS, OPEN_HERE_KEY, OPEN_KEY, Tabs as _, log_files, tabs};
+
+fn rect(x: f32, y: f32, width: f32, height: f32) -> Bounds<Pixels> {
+    bounds(point(px(x), px(y)), size(px(width), px(height)))
+}
+
+/// The filter bar, and the frame of each pane on screen.
+fn layout(ui: &mut Ui) -> (Bounds<Pixels>, Vec<Bounds<Pixels>>) {
+    let bar = ui.read(|window, _| window.find(BAR).bounds());
+    let panes = crate::chip_ui::panes(ui);
+    (
+        bar,
+        panes
+            .into_iter()
+            .map(|pane| ui.frame_bounds(pane))
+            .collect(),
+    )
+}
+
+/// The layout of a window of 1,100 by 760 pixels before spec M7-1: without
+/// chips, and with one, split and in place.
+fn plain() -> (Bounds<Pixels>, Vec<Bounds<Pixels>>) {
+    (rect(0., 0., 1100., 33.), vec![rect(0., 33., 1100., 686.)])
+}
+
+fn split_with_chip() -> (Bounds<Pixels>, Vec<Bounds<Pixels>>) {
+    (
+        rect(0., 0., 1100., 63.),
+        vec![rect(0., 63., 1100., 317.5), rect(0., 397.5, 1100., 321.5)],
+    )
+}
+
+fn in_place_with_chip() -> (Bounds<Pixels>, Vec<Bounds<Pixels>>) {
+    (rect(0., 0., 1100., 63.), vec![rect(0., 63., 1100., 656.)])
+}
+
+// AC-1
+
+#[gpui_kit::test]
+async fn ac1_a_window_with_a_file_has_one_tab_and_no_bar(cx: &mut TestAppContext) {
+    let (_dir, _, mut ui) = tabs(1, cx).await;
+    ui.assert_tabs(&["a.log"], 0, "a file");
+    assert_eq!(layout(&mut ui), plain(), "without a chip");
+    ui.add(&Chip::include("a"));
+    ui.press("escape");
+    rest(&mut ui).await;
+    ui.assert_tabs(&["a.log"], 0, "a file and a chip");
+    assert_eq!(layout(&mut ui), split_with_chip(), "split");
+    ui.switch();
+    assert_eq!(layout(&mut ui), in_place_with_chip(), "in place");
+}
+
+#[gpui_kit::test]
+async fn ac1_a_window_without_a_file_has_one_tab_and_no_bar(cx: &mut TestAppContext) {
+    init_unwatched(cx);
+    let mut ui = window(Mode::Split, Options::default(), cx).await;
+    ui.assert_tabs(&["skylog"], 0, "without a file");
+    assert!(ui.shows("No file open"));
+}
+
+#[gpui_kit::test]
+async fn ac1_a_window_with_a_generated_log_has_one_tab_and_no_bar(cx: &mut TestAppContext) {
+    init_unwatched(cx);
+    let mut ui = window(Mode::Split, generated(1_000), cx).await;
+    ui.wait_for_status("1,000 lines").await;
+    ui.assert_tabs(&["skylog: 1000 generated lines"], 0, "a generated log");
+    assert_eq!(layout(&mut ui), plain());
+}
+
+#[gpui_kit::test]
+async fn ac1_with_one_tab_left_the_window_is_as_before(cx: &mut TestAppContext) {
+    let (_dir, _, mut ui) = tabs(2, cx).await;
+    assert_ne!(layout(&mut ui), plain(), "the bar takes no room");
+    ui.press(CLOSE_KEY);
+    rest(&mut ui).await;
+    ui.assert_tabs(&["a.log"], 0, "one tab left");
+    assert_eq!(layout(&mut ui), plain());
+}
+
+// AC-2 and AC-3
+
+/// Asserts that the bar is at the top of the window, over the filter bar.
+#[track_caller]
+fn assert_at_top(ui: &mut Ui, when: &str) {
+    let (tabs, filters) =
+        ui.read(|window, _| (window.find(TAB_BAR).bounds(), window.find(BAR).bounds()));
+    assert_eq!(tabs.top(), px(0.), "{when}: the top of the bar");
+    assert!(tabs.size.height > px(0.), "{when}: the bar has no height");
+    assert!(
+        filters.top() >= tabs.bottom(),
+        "{when}: the bar is at {tabs:?}, the filter bar at {filters:?}"
+    );
+}
+
+#[gpui_kit::test]
+async fn ac2_ac3_two_tabs(cx: &mut TestAppContext) {
+    let (_dir, _, mut ui) = tabs(2, cx).await;
+    ui.assert_tabs(&["a.log", "b.log"], 1, "opened");
+    assert_at_top(&mut ui, "opened");
+    ui.go_to_tab(0);
+    ui.assert_tabs(&["a.log", "b.log"], 0, "the first");
+    ui.add(&Chip::include("a"));
+    assert_at_top(&mut ui, "with a chip");
+    ui.go_to_tab(1);
+    ui.assert_tabs(&["a.log", "b.log"], 1, "the second again");
+}
+
+#[gpui_kit::test]
+async fn ac2_ac3_five_tabs(cx: &mut TestAppContext) {
+    let (_dir, _, mut ui) = tabs(5, cx).await;
+    let titles = ["a.log", "b.log", "c.log", "d.log", "e.log"];
+    ui.assert_tabs(&titles, 4, "opened");
+    for n in [2, 0, 3, 1, 4] {
+        ui.go_to_tab(n);
+        ui.assert_tabs(&titles, n, &format!("tab {n}"));
+        assert_at_top(&mut ui, &format!("tab {n}"));
+    }
+}
+
+#[gpui_kit::test]
+async fn ac3_the_title_after_the_first_file_and_after_closing(cx: &mut TestAppContext) {
+    let (_dir, paths) = log_files(3);
+    init_unwatched(cx);
+    let mut ui = window(Mode::Split, Options::default(), cx).await;
+    assert_eq!(ui.title(), "skylog");
+    ui.choose_with(OPEN_KEY, &[&paths[0]]);
+    ui.wait_for_tabs(&["a.log"], 0).await;
+    assert_eq!(ui.title(), "a.log", "the first file");
+    ui.open_tabs(&paths[1..]).await;
+    assert_eq!(ui.title(), "c.log", "three tabs");
+    ui.go_to_tab(1);
+    assert_eq!(ui.title(), "b.log", "switched");
+    ui.press(CLOSE_KEY);
+    ui.assert_tabs(&["a.log", "c.log"], 1, "the one in front closed");
+    ui.click_close(0);
+    ui.assert_tabs(&["c.log"], 0, "the other one closed");
+}
+
+#[gpui_kit::test]
+async fn ac3_the_title_with_another_file_in_this_tab(cx: &mut TestAppContext) {
+    let (_dir, paths, mut ui) = tabs(2, cx).await;
+    ui.choose_with(OPEN_HERE_KEY, &[&paths[0]]);
+    ui.wait_for_tabs(&["a.log", "a.log"], 1).await;
+    ui.assert_tabs(&["a.log", "a.log"], 1, "in this tab");
+}
+
+// AC-26
+
+const MANY: usize = 30;
+
+/// `count` files. The name of one in the middle is longer than the smallest
+/// window is wide.
+fn many_files(dir: &Path, count: usize) -> Vec<PathBuf> {
+    (0..count)
+        .map(|n| {
+            let name = if n == 15 {
+                format!("log-{}.log", "long-".repeat(30))
+            } else {
+                format!("log-{n:02}.log")
+            };
+            let path = dir.join(name);
+            std::fs::write(&path, numbered("line", 10)).expect("write the test file");
+            path
+        })
+        .collect()
+}
+
+fn make_smallest(ui: &mut Ui) {
+    let smallest = size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT));
+    ui.cx.simulate_window_resize(ui.window, smallest);
+    ui.settle();
+    let found = ui.read(|window, _| window.viewport_size());
+    assert_eq!(found, size(px(480.), px(320.)));
+}
+
+fn bar_height(ui: &mut Ui) -> f32 {
+    ui.read(|window, _| f32::from(window.find(TAB_BAR).bounds().size.height))
+}
+
+/// Asserts that the tab in front lies in the window and in the bar, once the
+/// bar has come to rest.
+async fn assert_front_inside(ui: &mut Ui, front: usize, when: &str) {
+    ui.idle(100).await;
+    assert_eq!(ui.front_tab(), front, "{when}: the tab in front");
+    let (bar, tab) = ui.read(|window, _| {
+        (
+            window.find(TAB_BAR).bounds(),
+            window.find((TAB, front)).bounds(),
+        )
+    });
+    assert!(
+        tab.left() >= px(0.) && tab.right() <= px(MIN_WINDOW_WIDTH) && tab.size.width > px(0.),
+        "{when}: tab {front} is at {tab:?}"
+    );
+    assert!(
+        tab.top() >= bar.top() && tab.bottom() <= bar.bottom(),
+        "{when}: tab {front} is at {tab:?}, the bar at {bar:?}"
+    );
+}
+
+#[gpui_kit::test]
+async fn ac26_thirty_tabs_in_the_smallest_window(cx: &mut TestAppContext) {
+    let dir = temp_dir();
+    let paths = many_files(dir.path(), MANY);
+    init_unwatched(cx);
+    let mut ui = window_on(Mode::Split, &paths[0], &[], cx).await;
+    make_smallest(&mut ui);
+    ui.open_tabs(&paths[1..2]).await;
+    let height = bar_height(&mut ui);
+    ui.open_tabs(&paths[2..]).await;
+    assert_eq!(ui.tab_count(), MANY);
+    let now = bar_height(&mut ui);
+    assert!(now <= height + 0.5, "{now} px high, {height} with two tabs");
+    let tops: Vec<Pixels> = ui.read(|window, _| {
+        (0..MANY)
+            .map(|n| window.find((TAB, n)).bounds().top())
+            .collect()
+    });
+    assert!(tops.iter().all(|top| *top == tops[0]), "rows: {tops:?}");
+
+    assert_front_inside(&mut ui, MANY - 1, "opened").await;
+    ui.press("cmd-1");
+    assert_front_inside(&mut ui, 0, "Cmd-1").await;
+    ui.press("cmd-9");
+    assert_front_inside(&mut ui, MANY - 1, "Cmd-9").await;
+    // Round the end, and then each tab.
+    for n in 0..MANY {
+        ui.press(NEXT_KEYS[0]);
+        assert_front_inside(&mut ui, n, "the next tab").await;
+    }
+    ui.press(CLOSE_KEY);
+    assert_front_inside(&mut ui, MANY - 2, "the last one closed").await;
+    assert!(bar_height(&mut ui) <= height + 0.5, "later");
+}
+
+#[gpui_kit::test]
+async fn ac26_a_window_with_thirty_tabs_gets_smaller(cx: &mut TestAppContext) {
+    let dir = temp_dir();
+    let paths = many_files(dir.path(), MANY);
+    init_unwatched(cx);
+    let mut ui = window_on(Mode::Split, &paths[0], &[], cx).await;
+    ui.open_tabs(&paths[1..]).await;
+    make_smallest(&mut ui);
+    assert_front_inside(&mut ui, MANY - 1, "smaller").await;
+}
+
+// AC-27
+
+/// A split window on 1,000 lines with a chip that all of them pass, and both
+/// panes a little below the top of line 400.
+async fn at_400(cx: &mut TestAppContext) -> (tempfile::TempDir, PathBuf, Ui) {
+    let dir = temp_dir();
+    let path = write_file(&dir, "a.log", &numbered("line", 1_000));
+    let other = write_file(&dir, "b.log", &numbered("other", 1_000));
+    init_unwatched(cx);
+    let chips = [Chip::include("line")];
+    let mut ui = window_on(Mode::Split, &path, &chips, cx).await;
+    for pane in Pane::BOTH {
+        ui.scroll_in(pane, 399, 5.0);
+    }
+    rest(&mut ui).await;
+    (dir, other, ui)
+}
+
+/// Position, first row, and where each pane lies.
+fn tops(ui: &mut Ui) -> Vec<((u64, f32), u64)> {
+    Pane::BOTH
+        .map(|pane| (ui.position_in(pane), ui.numbers_in(pane)[0]))
+        .to_vec()
+}
+
+fn heights(ui: &mut Ui) -> f32 {
+    let bounds = Pane::BOTH.map(|pane| ui.bounds_of(pane));
+    for bounds in bounds {
+        assert_eq!(bounds.left(), px(0.), "a pane moved sideways");
+        assert_eq!(bounds.size.width, px(1100.), "the width of a pane");
+    }
+    bounds.iter().map(|each| f32::from(each.size.height)).sum()
+}
+
+#[gpui_kit::test]
+async fn ac27_the_panes_keep_their_lines_as_the_bar_comes_and_goes(cx: &mut TestAppContext) {
+    let (_dir, other, mut ui) = at_400(cx).await;
+    let before = tops(&mut ui);
+    assert_eq!(before, [((399, 5.0), 400); 2]);
+    let height = heights(&mut ui);
+
+    ui.open_tabs(&[other]).await;
+    let bar = bar_height(&mut ui);
+    ui.go_to_tab(0);
+    assert_eq!(tops(&mut ui), before, "the bar came");
+    rest(&mut ui).await;
+    assert_eq!(tops(&mut ui), before, "the bar came, at rest");
+    let lower = heights(&mut ui);
+    assert!(
+        (height - lower - bar).abs() <= 1.0,
+        "the panes are {lower} px high, {height} before, with a bar of {bar}"
+    );
+
+    ui.click_close(1);
+    ui.assert_tabs(&["a.log"], 0, "closed");
+    assert_eq!(tops(&mut ui), before, "the bar went");
+    rest(&mut ui).await;
+    assert_eq!(tops(&mut ui), before, "the bar went, at rest");
+    assert!((heights(&mut ui) - height).abs() <= 1.0, "the heights");
+}
+
+#[gpui_kit::test]
+async fn ac27_the_tab_in_front_closes_and_the_bar_goes(cx: &mut TestAppContext) {
+    let (_dir, other, mut ui) = at_400(cx).await;
+    let before = tops(&mut ui);
+    ui.open_tabs(&[other]).await;
+    ui.press(CLOSE_KEY);
+    ui.assert_tabs(&["a.log"], 0, "closed");
+    assert_eq!(tops(&mut ui), before);
+    rest(&mut ui).await;
+    assert_eq!(tops(&mut ui), before, "at rest");
+}

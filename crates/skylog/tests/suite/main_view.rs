@@ -53,7 +53,9 @@ fn generated(lines: u64) -> Options {
     }
 }
 
-/// The ways to ask for the file dialog.
+/// The ways to ask for the file dialog. Since spec M7-1, Cmd-Shift-O opens
+/// one file in place of the log. The button and the item `Open…` ask for
+/// files.
 #[derive(Clone, Copy, Debug)]
 enum Ask {
     Keys,
@@ -123,7 +125,7 @@ impl Ui {
 
     fn ask(&mut self, way: Ask) {
         match way {
-            Ask::Keys => self.press("cmd-o"),
+            Ask::Keys => self.press("cmd-shift-o"),
             Ask::Button => self.act(|window, cx| window.click(OPEN_BUTTON, cx)),
             Ask::Menu => {
                 let action = self.cx.update(open_menu_item);
@@ -154,7 +156,7 @@ impl Ui {
         options.expect("the dialog was answered")
     }
 
-    /// Chooses a file with Cmd-O and the file dialog.
+    /// Chooses a file with Cmd-Shift-O and the file dialog.
     fn choose(&mut self, path: &Path) {
         self.ask(Ask::Keys);
         self.answer(Some(path));
@@ -458,13 +460,13 @@ async fn ac6_a_generated_log_looks_as_today(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn ac7_each_way_shows_the_file_dialog_without_a_log(cx: &mut TestAppContext) {
     let mut ui = Ui::start(Options::default(), cx).await;
-    for way in [Ask::Keys, Ask::Button, Ask::Menu] {
+    for (way, many) in [(Ask::Keys, false), (Ask::Button, true), (Ask::Menu, true)] {
         ui.ask(way);
         assert!(ui.dialog_pending(), "{way:?} showed no file dialog");
         let (files, folders, several) = ui.answer(None);
         assert!(files, "{way:?}: the dialog takes no files");
         assert!(!folders, "{way:?}: the dialog takes folders");
-        assert!(!several, "{way:?}: the dialog takes more than one file");
+        assert_eq!(several, many, "{way:?}: more than one file");
     }
 }
 
@@ -472,11 +474,12 @@ async fn ac7_each_way_shows_the_file_dialog_without_a_log(cx: &mut TestAppContex
 async fn ac7_keys_and_menu_show_the_file_dialog_with_a_log(cx: &mut TestAppContext) {
     let mut ui = Ui::start(generated(1_000), cx).await;
     ui.wait_for_status("1,000 lines").await;
-    for way in [Ask::Keys, Ask::Menu] {
+    for (way, many) in [(Ask::Keys, false), (Ask::Menu, true)] {
         ui.ask(way);
         assert!(ui.dialog_pending(), "{way:?} showed no file dialog");
         let (files, folders, several) = ui.answer(None);
-        assert!(files && !folders && !several, "{way:?}: wrong options");
+        assert!(files && !folders, "{way:?}: wrong options");
+        assert_eq!(several, many, "{way:?}: more than one file");
     }
 }
 
@@ -691,7 +694,7 @@ async fn ac16_ac17_lines_are_shown_and_scrolled_while_indexing_runs(cx: &mut Tes
 
 // Errors
 
-/// Opens `path` with Cmd-O in a window without a file and checks the error.
+/// Opens `path` with Cmd-Shift-O in a window without a file and checks the error.
 async fn assert_cannot_open(path: &Path, reason: &str, cx: &mut TestAppContext) {
     let mut ui = Ui::start(Options::default(), cx).await;
     ui.choose(path);
