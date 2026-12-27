@@ -93,26 +93,33 @@ fn starts_commands(line: &str) -> bool {
     line.trim() == "```sh"
 }
 
-/// The blocks that start with "```sh", as one script. A block in a list is
-/// indented, and its lines lose that here.
-pub fn script(text: &str) -> String {
-    let mut script = String::new();
+/// The blocks that start with "```sh". A block in a list is indented, and its
+/// lines lose that here.
+pub fn blocks(text: &str) -> Vec<String> {
+    let mut blocks: Vec<String> = Vec::new();
     let mut indent = None;
     for (line, is_code) in lines(text) {
         match indent {
             None if is_code && starts_commands(line) => {
                 indent = Some(line.len() - line.trim_start().len());
+                blocks.push(String::new());
             }
             Some(_) if line.trim_start().starts_with("```") => indent = None,
             Some(indent) => {
                 let blank = line.len() - line.trim_start().len();
-                script.push_str(&line[blank.min(indent)..]);
-                script.push('\n');
+                let block = blocks.last_mut().expect("a block");
+                block.push_str(&line[blank.min(indent)..]);
+                block.push('\n');
             }
             None => {}
         }
     }
-    script
+    blocks
+}
+
+/// These blocks, as one script.
+pub fn script(text: &str) -> String {
+    blocks(text).concat()
 }
 
 /// The commands of these blocks, without comments. One that goes on after a
