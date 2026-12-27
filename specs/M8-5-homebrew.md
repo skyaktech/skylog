@@ -1,7 +1,7 @@
 ---
 id: M8-5
 title: Skylog by Homebrew, from the tap of Skyak Tech
-status: approved     # draft | approved | implemented
+status: implemented  # draft | approved | implemented
 ui: false            # true = user-facing change, QA step runs
 risk: medium         # low | medium | high (informs who merges, and how carefully)
 source: PLAN.md, milestone M8
