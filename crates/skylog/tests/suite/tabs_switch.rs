@@ -385,12 +385,12 @@ async fn ac15_in_an_empty_tab_the_window_has_the_keys(cx: &mut TestAppContext) {
     wait_until_shown(&mut ui, &paths[0], &[]).await;
     ui.wait_for_log_focus().await;
     if ui.tab_count() == 2 {
-        ui.assert_tabs(&["skylog", "a.log"], 1, "the empty tab stayed");
+        ui.assert_tabs(&["Skylog", "a.log"], 1, "the empty tab stayed");
         ui.go_to_tab(0);
         assert!(ui.log().is_none(), "the empty tab has a log");
         ui.go_to_tab(1);
         ui.press(CLOSE_KEY);
-        ui.assert_tabs(&["skylog"], 0, "the second tab closed");
+        ui.assert_tabs(&["Skylog"], 0, "the second tab closed");
         assert!(ui.log().is_none(), "the empty tab has a log");
     } else {
         ui.assert_tabs(&["a.log"], 0, "the empty tab got the file");

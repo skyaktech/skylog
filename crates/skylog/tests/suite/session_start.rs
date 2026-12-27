@@ -134,7 +134,7 @@ async fn ac21_a_generated_log(cx: &mut TestAppContext) {
     let mut ui = start_with(&kept.path, generated(1_000), cx).await;
     ui.wait_for_lines(1_000).await;
     ui.long_rest().await;
-    ui.assert_tabs(&["skylog: 1000 generated lines"], 0, "a generated log");
+    ui.assert_tabs(&["Skylog: 1000 generated lines"], 0, "a generated log");
     assert_eq!(ui.line_count(), 1_000);
 
     ui.add(&Chip::include("INFO"));

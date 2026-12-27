@@ -265,7 +265,7 @@ async fn ac20_the_empty_tab_closes_while_a_file_is_opened(cx: &mut TestAppContex
     init_unwatched(cx);
     let mut ui = window(Mode::Split, Options::default(), cx).await;
     ask_and_close_tab(&mut ui, &huge);
-    assert_stays_closed(ui, &["skylog"], "an empty tab").await;
+    assert_stays_closed(ui, &["Skylog"], "an empty tab").await;
 }
 
 #[gpui_kit::test(iterations = 5)]

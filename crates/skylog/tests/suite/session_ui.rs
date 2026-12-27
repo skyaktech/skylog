@@ -420,7 +420,7 @@ pub fn end_at_once(cx: &TestAppContext) {
 /// Asserts that the window has one tab, which is empty, for a while.
 pub async fn assert_stays_empty(ui: &mut Ui, when: &str) {
     ui.long_rest().await;
-    assert_eq!(ui.tab_titles(), ["skylog"], "{when}: the tabs");
+    assert_eq!(ui.tab_titles(), ["Skylog"], "{when}: the tabs");
     assert!(ui.log().is_none(), "{when}: a log is shown");
     assert!(!ui.has(TAB_BAR), "{when}: a bar of tabs is shown");
 }

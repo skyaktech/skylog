@@ -351,7 +351,7 @@ async fn ac9_the_window_without_a_file_stays_without_one(cx: &mut TestAppContext
         "The file does not exist.",
     )
     .await;
-    ui.assert_tabs(&["skylog"], 0, "after the dialog");
+    ui.assert_tabs(&["Skylog"], 0, "after the dialog");
     assert!(ui.log().is_none());
 }
 

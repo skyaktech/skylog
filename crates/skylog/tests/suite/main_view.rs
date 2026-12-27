@@ -412,7 +412,7 @@ async fn wait_until_closed(ui: &mut Ui, id: (u64, u64)) {
 #[gpui_kit::test]
 async fn ac4_without_a_file_the_window_offers_to_open_one(cx: &mut TestAppContext) {
     let mut ui = Ui::start(Options::default(), cx).await;
-    assert_eq!(ui.title().as_deref(), Some("skylog"));
+    assert_eq!(ui.title().as_deref(), Some("Skylog"));
     assert!(ui.shows(NO_FILE), "'{NO_FILE}' is not shown");
     let button = ui.read(|window, _| window.find(OPEN_BUTTON));
     assert_eq!(button.label(), Some("Open…"));
@@ -441,7 +441,7 @@ async fn ac5_a_missing_file_as_argument_is_explained(cx: &mut TestAppContext) {
     let (title, reason) = ui.wait_for_alert().await;
     assert_eq!(title, "Cannot open missing.log");
     assert_eq!(reason, "The file does not exist.");
-    assert_eq!(ui.title().as_deref(), Some("skylog"));
+    assert_eq!(ui.title().as_deref(), Some("Skylog"));
     assert!(ui.shows(NO_FILE), "'{NO_FILE}' is not shown");
     assert!(ui.log().is_none(), "a log is open");
     assert_eq!(ui.status(), (String::new(), String::new()));
@@ -451,7 +451,7 @@ async fn ac5_a_missing_file_as_argument_is_explained(cx: &mut TestAppContext) {
 async fn ac6_a_generated_log_looks_as_today(cx: &mut TestAppContext) {
     let mut ui = Ui::start(generated(7), cx).await;
     ui.wait_for_status("7 lines").await;
-    assert_eq!(ui.title().as_deref(), Some("skylog: 7 generated lines"));
+    assert_eq!(ui.title().as_deref(), Some("Skylog: 7 generated lines"));
     assert_eq!(ui.status(), ("7 lines".to_string(), String::new()));
     assert_eq!(ui.rows().len(), 7);
     assert!(!ui.shows(NO_FILE));
@@ -748,7 +748,7 @@ async fn ac19_a_named_pipe(cx: &mut TestAppContext) {
 async fn ac19_utf16(cx: &mut TestAppContext) {
     let dir = temp_dir();
     let path = write_file(&dir, "utf16.log", b"\xFF\xFEa\x00\n\x00");
-    assert_cannot_open(&path, "It is UTF-16, which skylog cannot read yet.", cx).await;
+    assert_cannot_open(&path, "It is UTF-16, which Skylog cannot read yet.", cx).await;
 }
 
 async fn check_closing(way: Close, cx: &mut TestAppContext) {
@@ -813,7 +813,7 @@ async fn ac21_a_failure_leaves_the_window_without_a_file(cx: &mut TestAppContext
     ui.close_alert(Close::Escape);
     ui.wait_until_alert_is_gone().await;
     assert_eq!(ui.state(), before, "after the error was closed");
-    assert_eq!(ui.title().as_deref(), Some("skylog"));
+    assert_eq!(ui.title().as_deref(), Some("Skylog"));
     assert!(ui.log().is_none());
 }
 

@@ -98,7 +98,7 @@ async fn ac4_open_file_and_show_generated_change_the_tab_in_front(cx: &mut TestA
 
     let main = ui.main.clone();
     ui.act(|window, cx| main.update(cx, |main, cx| main.show_generated(7, window, cx)));
-    let titles = ["a.log", "skylog: 7 generated lines", "c.log"];
+    let titles = ["a.log", "Skylog: 7 generated lines", "c.log"];
     ui.wait_for_tabs(&titles, 1).await;
     ui.assert_tabs(&titles, 1, "a generated log");
     assert_eq!(ui.left_status(), "7 lines");
