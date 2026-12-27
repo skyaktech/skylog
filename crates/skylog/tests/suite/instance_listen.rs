@@ -1,18 +1,23 @@
-//! An app that listens to requests of others, and one that does not. Spec
-//! M7-4, AC-10, AC-19 and AC-20.
+//! An app that listens to requests of others, one that does not, and one that
+//! quits. Spec M7-4, AC-10, AC-19 and AC-20.
 
-use std::{path::Path, thread};
+use std::{
+    path::{Path, PathBuf},
+    thread,
+    time::Duration,
+};
 
-use gpui_kit::TestAppContext;
+use gpui_kit::{AppContext as _, TestAppContext};
 use skylog::app;
 use skylog_core::instance::{Claim, Request, claim};
+use tempfile::TempDir;
 
 use crate::files::{GUARD, temp_dir};
-use crate::filter_ui::Ui;
+use crate::filter_ui::{Ui, file};
 use crate::follow_ui::{WATCH, look, rest, wait_until_shown};
 use crate::instance_ui::{no_files, request};
-use crate::outside_ui::{LATER, Outside as _};
-use crate::session_ui::{Kept, Sessions as _, first_app};
+use crate::outside_ui::{LATER, Outside as _, missing};
+use crate::session_ui::{Kept, Sessions as _, first_app, open, start};
 use crate::split_ui::{Pane, Split as _};
 use crate::tabs_ui::{Tabs as _, log_files, tabs};
 
@@ -115,4 +120,142 @@ async fn ac20_the_window_comes_to_rest(cx: &mut TestAppContext) {
         assert_eq!(look(&mut ui), looks, "frame {frame}");
     }
     ui.assert_rests("it listens").await;
+}
+
+// An app that quits
+
+/// Asserts that a claim is not sent: the files would open nowhere. The app
+/// still has the folder, until it has ended.
+#[track_caller]
+fn assert_takes_no_more(folder: &Path, files: &Request, cx: &TestAppContext) {
+    let short = Duration::from_millis(200);
+    let claimed = claim(folder, files, short);
+    assert!(!matches!(claimed, Claim::Sent), "the app took a request");
+    assert!(
+        matches!(claimed, Claim::Busy),
+        "the folder is free too soon"
+    );
+    cx.quit();
+    let claimed = claim(folder, files, GUARD);
+    assert!(matches!(claimed, Claim::First(_)), "the folder is not free");
+}
+
+#[gpui_kit::test]
+async fn an_app_that_quits_takes_no_more_requests(cx: &mut TestAppContext) {
+    let (_dir, paths, mut ui) = tabs(2, cx).await;
+    let folder = temp_dir();
+    listen(folder.path(), cx);
+    let files = request(&paths[..1]);
+    send(&mut ui, folder.path(), files.clone(), "before").await;
+    ui.press("cmd-q");
+    assert_takes_no_more(folder.path(), &files, cx);
+}
+
+#[gpui_kit::test]
+async fn an_app_without_a_window_takes_no_more_requests(cx: &mut TestAppContext) {
+    let (_dir, paths, ui) = tabs(2, cx).await;
+    let folder = temp_dir();
+    listen(folder.path(), cx);
+    ui.close();
+    assert_takes_no_more(folder.path(), &request(&paths[..1]), cx);
+}
+
+#[gpui_kit::test]
+async fn an_app_with_another_window_goes_on_taking_requests(cx: &mut TestAppContext) {
+    let (_dir, paths, first) = tabs(2, cx).await;
+    let mut second = open(file(&paths[0]), cx).await;
+    let folder = temp_dir();
+    listen(folder.path(), cx);
+    first.close();
+    send(&mut second, folder.path(), request(&paths[1..]), "a window").await;
+    second
+        .assert_gets_tabs(&["a.log", "b.log"], 1, "a window")
+        .await;
+}
+
+/// A session with a tab for the first of four logs, and an app that keeps it
+/// and listens.
+async fn one_of_four(cx: &mut TestAppContext) -> (TempDir, Vec<PathBuf>, Kept, Ui) {
+    let (dir, paths) = log_files(4);
+    let kept = Kept::new();
+    let mut ui = first_app(&kept.path, &paths[..1], cx).await;
+    listen(kept.dir.path(), cx);
+    ui.long_rest().await;
+    (dir, paths, kept, ui)
+}
+
+/// The app quits. Asserts that the session has tabs for `files` then, with
+/// `front` in front, and that the next start brings them back.
+async fn assert_come_with_the_next_start(
+    files: &[PathBuf],
+    front: usize,
+    kept: &Kept,
+    cx: &TestAppContext,
+) {
+    cx.quit();
+    cx.run_until_parked();
+    let session = kept.read();
+    let found = session.tabs.iter().map(|tab| Path::new(&tab.path));
+    assert_eq!(found.collect::<Vec<_>>(), files, "in the session");
+    let mut later = start(&kept.path, cx).await;
+    later
+        .wait_until_back(files, front, &[], "the next start")
+        .await;
+}
+
+#[gpui_kit::test]
+async fn files_taken_right_before_the_app_quits_come_with_the_next_start(cx: &mut TestAppContext) {
+    let (_dir, paths, kept, ui) = one_of_four(cx).await;
+    // No task of the app runs after they were sent.
+    for files in [&paths[1..3], &paths[3..], &paths[1..2], &[]] {
+        let claimed = claim(kept.dir.path(), &request(files), GUARD);
+        assert!(matches!(claimed, Claim::Sent), "not sent");
+    }
+    ui.cx.update(|cx| cx.quit());
+    assert_come_with_the_next_start(&paths, 1, &kept, cx).await;
+}
+
+#[gpui_kit::test]
+async fn files_that_wait_for_a_dialog_come_with_the_next_start(cx: &mut TestAppContext) {
+    let (_dir, paths, kept, mut ui) = one_of_four(cx).await;
+    ui.press("cmd-l");
+    ui.settle();
+    send(&mut ui, kept.dir.path(), request(&paths[1..3]), "a dialog").await;
+    ui.idle(LATER).await;
+    ui.assert_tabs(&["a.log"], 0, "a dialog is open");
+    ui.press("cmd-q");
+    assert_come_with_the_next_start(&paths[..3], 2, &kept, cx).await;
+}
+
+#[gpui_kit::test]
+async fn files_taken_as_the_window_closes_come_with_the_next_start(cx: &mut TestAppContext) {
+    let (_dir, paths, kept, mut ui) = one_of_four(cx).await;
+    let (before, after) = (request(&paths[1..2]), request(&paths[2..3]));
+    ui.cx
+        .update_window(ui.window, |_, window, cx| {
+            app::take(before, cx);
+            window.remove_window();
+            app::take(after, cx);
+        })
+        .expect("the window is open");
+    drop(ui);
+    assert_come_with_the_next_start(&paths[..3], 2, &kept, cx).await;
+}
+
+/// Neither twice, nor once its tab was closed, nor if the user was told of it.
+#[gpui_kit::test]
+async fn files_that_were_opened_or_told_of_are_not_added(cx: &mut TestAppContext) {
+    let (dir, paths, kept, mut ui) = one_of_four(cx).await;
+    let missing = missing(&dir, "missing.log");
+    let files = request(&[&paths[1], &missing, &paths[2], &paths[1], &paths[0]]);
+    send(&mut ui, kept.dir.path(), files, "five files").await;
+    ui.wait_for_alert().await;
+    ui.close_alert().await;
+    let titles = ["a.log", "b.log", "c.log"];
+    ui.assert_gets_tabs(&titles, 0, "five files").await;
+    ui.click_close(2);
+    ui.settle();
+    ui.go_to_tab(1);
+    ui.long_rest().await;
+    assert_come_with_the_next_start(&paths[..2], 1, &kept, cx).await;
 }

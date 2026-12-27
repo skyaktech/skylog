@@ -10,10 +10,11 @@ use std::{
 };
 
 use gpui_kit::{App, AppContext as _, Global, Subscription, Task, WeakEntity};
-use skylog_core::session::{Session, Stamp, from_json, stamp, to_json};
+use skylog_core::session::{Session, Stamp, TabSession, from_json, stamp, to_json};
 
 use crate::{
     args::{Options, Start},
+    instance,
     kept_file::{KeptFile, lock},
     main_view::MainView,
 };
@@ -54,8 +55,9 @@ pub fn keep_session(path: PathBuf, cx: &mut App) {
     });
 }
 
-/// Has the file get what it does not have yet, as the app quits. Done once the
-/// file has it, also if it was asked for before.
+/// Has the file get what it does not have yet, as the app quits: with the
+/// files that others asked for and that are in no tab, so that the next start
+/// opens them. Done once the file has it, also if it was asked for before.
 pub(crate) fn save_at_quit(cx: &mut App) -> Task<()> {
     if !cx.has_global::<Keeping>() {
         return Task::ready(());
@@ -65,12 +67,48 @@ pub(crate) fn save_at_quit(cx: &mut App) -> Task<()> {
     if let Some(main) = main.and_then(WeakEntity::upgrade) {
         main.update(cx, |main, cx| main.save_last(cx));
     }
+    let unopened = instance::last_unopened(cx);
+    if !unopened.is_empty() {
+        let keeping = cx.global::<Keeping>();
+        let session = match &keeping.unsaved {
+            Some(save) => Some(save.session.clone()),
+            None => read(lock(&keeping.file).path()),
+        };
+        save(with_tabs(session, &unopened), cx);
+    }
     let last = cx.global::<Keeping>().unsaved.clone();
     cx.background_spawn(async move {
         if let Some(last) = last {
             last.run();
         }
     })
+}
+
+/// `session` with a tab for each of `files`, the last one in front.
+fn with_tabs(session: Option<Session>, files: &[PathBuf]) -> Session {
+    let mut session = session.unwrap_or(Session {
+        window: None,
+        front: 0,
+        tabs: Vec::new(),
+    });
+    // The session has none whose path is not text.
+    for path in files.iter().filter_map(|file| file.to_str()) {
+        let there = session.tabs.iter().position(|tab| tab.path == path);
+        session.front = there.unwrap_or(session.tabs.len());
+        if there.is_none() {
+            session.tabs.push(TabSession {
+                path: path.to_string(),
+                stamp: NO_STAMP,
+                chips: Vec::new(),
+                in_place: false,
+                follow: false,
+                marks: Vec::new(),
+                top: 1,
+                lower_top: None,
+            });
+        }
+    }
+    session
 }
 
 /// Where the app keeps it, if it does.

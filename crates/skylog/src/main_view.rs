@@ -59,7 +59,7 @@ use crate::{
     filter_bar::{BarEvent, Chip, ChipStatus, FilterBar, Switched},
     find_bar::{FindBar, FindEvent},
     go_to_line::{self, Form},
-    highlighters,
+    highlighters, instance,
     log_view::{
         Highlight, Hits, LeftEnd, LogStyle, LogView, MarginPressed, Place, Pressed, Selecting,
         Strips,
@@ -920,6 +920,9 @@ impl MainView {
                 Asked::Tabs(paths)
             });
             return;
+        }
+        if is_request {
+            instance::opened(chosen.iter().map(|one| one.file.path.as_path()), cx);
         }
         let mut last = None;
         let mut failed: Vec<(TabFile, OpenError)> = Vec::new();
