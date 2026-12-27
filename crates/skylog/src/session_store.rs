@@ -3,6 +3,7 @@
 //! changes there are is up to `MainView`.
 
 use std::{
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -17,7 +18,7 @@ use crate::{
     main_view::MainView,
 };
 
-/// The stamp of a file that cannot be read. It holds for no file.
+/// The stamp of a file that could never be read. It holds for no file.
 const NO_STAMP: Stamp = Stamp {
     size: u64::MAX,
     start: 0,
@@ -41,8 +42,7 @@ impl Global for Keeping {}
 /// Reads the session from the file at `path`, and keeps it there from now on.
 /// A file that cannot be read is as none.
 pub fn keep_session(path: PathBuf, cx: &mut App) {
-    let read = fs::read_to_string(&path).ok();
-    let read = read.and_then(|text| from_json(&text).ok());
+    let read = read(&path);
     let quit = cx.on_app_quit(save_at_quit);
     cx.set_global(Keeping {
         file: Arc::new(Mutex::new(KeptFile::new(path))),
@@ -135,9 +135,26 @@ impl Save {
     /// Stamps the files and writes the session. Nobody is told if it fails:
     /// the app works as without a session.
     pub fn run(mut self) {
+        let mut before = None;
         for tab in &mut self.session.tabs {
-            tab.stamp = stamp(Path::new(&tab.path)).unwrap_or(NO_STAMP);
+            tab.stamp = stamp(Path::new(&tab.path)).unwrap_or_else(|_| {
+                let before = before.get_or_insert_with(|| stamps_in(&self.file));
+                before.remove(&tab.path).unwrap_or(NO_STAMP)
+            });
         }
         let _ = lock(&self.file).write(self.version, &to_json(&self.session));
     }
+}
+
+/// The stamps in the file, by the paths of the tabs. A log that cannot be read
+/// now may be back later as it was, and then its marks still hold.
+fn stamps_in(file: &Mutex<KeptFile>) -> HashMap<String, Stamp> {
+    let path = lock(file).path().to_owned();
+    let tabs = read(&path).map(|session| session.tabs).unwrap_or_default();
+    tabs.into_iter().map(|tab| (tab.path, tab.stamp)).collect()
+}
+
+/// The session in the file at `path`. A file that cannot be read is as none.
+fn read(path: &Path) -> Option<Session> {
+    from_json(&fs::read_to_string(path).ok()?).ok()
 }
