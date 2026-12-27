@@ -350,6 +350,45 @@ fn ac4_a_path_that_is_not_text() {
     other.assert_took_no_more(dir.path(), "a path that is not text");
 }
 
+/// `skylog <(command)` and `skylog /dev/stdin < file`. In the other process
+/// such a path is another file.
+#[test]
+fn a_path_of_a_file_that_only_this_process_has_open() {
+    for path in [
+        "/dev/fd/5",
+        "/dev/stdin",
+        "/dev/stdout",
+        "/dev/stderr",
+        "/dev/./fd/5",
+    ] {
+        let dir = temp_dir();
+        let request = request(&["/a.log", path]);
+        let Claim::First(listener) = claim(dir.path(), &request, A_MINUTE) else {
+            panic!("{path}: not First, though no other has the folder");
+        };
+        let other = Other::listen(listener);
+        let claimed = claim(dir.path(), &request, A_MINUTE);
+        assert_eq!(told(&claimed), "Busy", "{path}: another has the folder");
+        other.assert_took_no_more(dir.path(), path);
+    }
+}
+
+#[test]
+fn a_path_that_looks_like_one_of_this_process() {
+    let dir = temp_dir();
+    let other = Other::new(dir.path());
+    for path in [
+        "/dev/fd.log",
+        "/dev/stdin.log",
+        "/var/dev/fd/5",
+        "/dev/null",
+    ] {
+        let request = request(&[path]);
+        assert_sent(dir.path(), &request, path);
+        assert_eq!(other.next(path), request);
+    }
+}
+
 // AC-5
 
 /// Asserts that a claim gives `First`, and that others reach it.

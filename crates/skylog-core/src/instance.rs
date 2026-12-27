@@ -50,7 +50,7 @@ pub enum Claim {
     First(Listener),
     /// Another has it, and took the request.
     Sent,
-    /// Another has it, and did not take the request.
+    /// Another has it, and did not take the request, or cannot be sent it.
     Busy,
     /// The folder cannot be had. With a text for a person.
     Alone(String),
@@ -138,8 +138,19 @@ pub fn claim(folder: &Path, request: &Request, patience: Duration) -> Claim {
     }
 }
 
-/// `None` if a path is not text.
+/// Whether the path tells of a file that this process has open, as that of
+/// `skylog <(command)` does. In another process it is another file, or none.
+pub fn is_of_this_process(path: &Path) -> bool {
+    ["/dev/fd", "/dev/stdin", "/dev/stdout", "/dev/stderr"]
+        .iter()
+        .any(|own| path.starts_with(own))
+}
+
+/// `None` if a path is not text, or means nothing to another process.
 fn line_of(request: &Request) -> Option<Vec<u8>> {
+    if request.files.iter().any(|file| is_of_this_process(file)) {
+        return None;
+    }
     let files = request.files.iter().map(|file| file.to_str());
     let line = Line {
         version: VERSION,

@@ -2,8 +2,8 @@
 //! AC-9 and AC-11.
 
 use std::{
-    fs::{self, Permissions},
-    os::unix::fs::PermissionsExt as _,
+    fs::{self, File, Permissions},
+    os::{fd::AsRawFd as _, unix::fs::PermissionsExt as _},
     path::{Path, PathBuf},
 };
 
@@ -411,6 +411,19 @@ async fn ac8_a_generated_log_in_a_second_window(cx: &mut TestAppContext) {
         found.is_empty() || found == [text(&paths[0])],
         "the session has {found:?}"
     );
+}
+
+/// The next start would find another file there, or none.
+#[gpui_kit::test]
+async fn a_file_that_only_this_process_has_open_is_not_in_the_session(cx: &mut TestAppContext) {
+    let (_dir, paths) = log_files(2);
+    let kept = Kept::new();
+    let mut ui = first_app(&kept.path, &paths[..1], cx).await;
+    let file = File::open(&paths[1]).expect("open the second log");
+    let path = PathBuf::from(format!("/dev/fd/{}", file.as_raw_fd()));
+    ui.open_tabs(&[path]).await;
+    let expected = placed(&mut ui, &session(0, vec![tab(&paths[0])]));
+    ui.assert_saved(&kept, &expected, "two tabs").await;
 }
 
 // AC-9
