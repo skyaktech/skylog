@@ -310,6 +310,9 @@ struct Origin {
     /// `Origin::seen` of the pane when a search last looked at it or moved
     /// it.
     seen: (u64, ColumnPosition),
+    /// Whether the pane had no lines, and so no place: once it has some, the
+    /// next change of the text takes the place that it has then.
+    was_empty: bool,
 }
 
 impl Searching {
@@ -1956,11 +1959,22 @@ impl Tab {
         };
         let view = view.read(cx);
         let seen = Origin::seen(view);
-        let at = match &self.origin {
-            Some(origin) if origin.pane == pane && origin.seen == seen => origin.at,
-            _ => in_whole_log(view).start,
-        };
-        self.origin = Some(Origin { pane, at, seen });
+        let is_empty = view.source().line_count() == 0;
+        let origin = self.origin.take().filter(|origin| {
+            origin.pane == pane && origin.seen == seen && (is_empty || !origin.was_empty)
+        });
+        let origin = origin.unwrap_or_else(|| Origin {
+            pane,
+            at: if is_empty {
+                TextPosition { line: 0, column: 0 }
+            } else {
+                in_whole_log(view).start
+            },
+            seen,
+            was_empty: is_empty,
+        });
+        let at = origin.at;
+        self.origin = Some(origin);
         if self.find_bar.read(cx).pattern().is_some() {
             self.search(pane, at..at, Direction::Forward, window, cx);
         } else {
@@ -2100,6 +2114,7 @@ impl Tab {
         view.update(cx, |view, cx| view.go_to_hit(line, hit.columns.clone(), cx));
         if let Some(origin) = &mut origin {
             origin.seen = Origin::seen(view.read(cx));
+            origin.was_empty = false;
         }
         self.origin = origin;
         self.pressed(pane, line, cx);

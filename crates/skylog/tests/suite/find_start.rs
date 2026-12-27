@@ -6,7 +6,7 @@ use skylog::find_bar::{MATCH_CASE, NEXT, PREVIOUS};
 
 use crate::chip_ui::table;
 use crate::files::numbered;
-use crate::filter_ui::Ui;
+use crate::filter_ui::{Chip, Ui};
 use crate::find_ui::Find as _;
 use crate::scan_ui::Mode;
 use crate::split_ui::{Pane, Split as _, split_file};
@@ -85,6 +85,33 @@ async fn ac11_after_the_bar_was_closed_from_the_hit(cx: &mut TestAppContext) {
     ui.type_find("r");
     // From the first origin it would be 1:8..9.
     ui.wait_hit(Pane::Upper, 4, 2..3, "r").await;
+}
+
+/// A pane at line 501 that a chip empties, a text typed there, and then the
+/// lines back on screen.
+async fn typed_while_empty(ui: &mut Ui) {
+    ui.switch();
+    ui.scroll_to(500, 0.0);
+    ui.add(&Chip::include("zebra"));
+    ui.wait_for_shown(&[]).await;
+    ui.type_find("a");
+    ui.wait_notice("Not found", "in the empty pane").await;
+    ui.click_chip(0);
+    ui.wait_for_line_count(1_000).await;
+    assert_eq!(ui.position(), (500, 0.0), "the lines are back");
+}
+
+#[gpui_kit::test]
+async fn ac11_after_the_pane_was_empty_from_the_top_line(cx: &mut TestAppContext) {
+    let (_dir, mut ui) = split_file("lines.log", &numbered("alpha", 1_000), 1_000, cx).await;
+    typed_while_empty(&mut ui).await;
+    ui.type_text("l");
+    ui.wait_hit(Pane::Upper, 501, 0..2, "the lines are back")
+        .await;
+    ui.wait_notice("", "the lines are back").await;
+    // The origin stays from now on.
+    ui.type_text("p");
+    ui.wait_hit(Pane::Upper, 501, 0..3, "one more key").await;
 }
 
 // AC-12
