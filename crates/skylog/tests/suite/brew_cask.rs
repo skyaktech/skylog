@@ -139,7 +139,7 @@ fn m8_5_ac3_the_zip_comes_from_the_given_address() {
 fn m8_5_ac4_what_mac_it_takes_and_the_app() {
     let expected = [
         "depends_on arch: :arm64",
-        "depends_on macos: \">= :sonoma\"",
+        "depends_on macos: :sonoma",
         "app \"Skylog.app\"",
     ];
     assert_lines(&cask(), &expected);
@@ -150,22 +150,38 @@ fn m8_5_ac4_what_mac_it_takes_and_the_app() {
 #[test]
 fn m8_5_ac5_the_command_is_a_script_that_starts_the_app() {
     let cask = cask();
-    let expected = r##"exec '#{appdir}/Skylog.app/Contents/MacOS/skylog' "$@""##;
-    assert_lines(&cask, &[expected]);
-    assert!(
-        !starting(&cask, "binary").is_empty(),
-        "no binary in: {cask}"
-    );
-    assert!(cask.contains("target: \"skylog\""), "no target in: {cask}");
+    let start = "command_wrapper \"skylog\", content:";
+    let wrappers = starting(&cask, "command_wrapper");
+    assert_eq!(wrappers.len(), 1, "{cask}");
+    let content = wrappers[0].strip_prefix(start);
+    let content = content.unwrap_or_else(|| panic!("no '{start}' in: {cask}"));
+    // The word that ends the content. In single quotes, Ruby would not fill in
+    // `appdir`.
+    let end = content.trim().trim_start_matches("<<~");
+    assert!(!end.starts_with('\''), "{cask}");
+    let end = end.trim_matches('"');
+
+    let lines = cask.lines().map(str::trim);
+    let after: Vec<&str> = lines
+        .skip_while(|line| !line.starts_with(start))
+        .skip(1)
+        .take(3)
+        .collect();
+    let expected = [
+        "#!/bin/sh",
+        r##"exec '#{appdir}/Skylog.app/Contents/MacOS/skylog' "$@""##,
+        end,
+    ];
+    assert_eq!(after, expected, "{cask}");
 }
 
 #[test]
-fn m8_5_ac5_no_binary_is_a_file_of_the_app() {
+fn m8_5_ac5_homebrew_writes_the_script_by_itself() {
     let cask = cask();
-    let binaries = starting(&cask, "binary");
-    assert!(!binaries.is_empty(), "no binary in: {cask}");
-    for binary in binaries {
-        assert!(!binary.contains("Skylog.app/"), "{binary}");
+    assert!(!cask.trim().is_empty(), "nothing on stdout");
+    for start in ["binary", "preflight", "postflight"] {
+        let found = starting(&cask, start);
+        assert!(found.is_empty(), "{found:?} in: {cask}");
     }
 }
 
