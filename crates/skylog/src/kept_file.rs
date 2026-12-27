@@ -44,7 +44,7 @@ pub(crate) enum When {
 impl KeptFile {
     /// Removes what apps that were ended while they wrote the file left there.
     pub fn new(path: PathBuf) -> Self {
-        remove_new(&path, |process| !is_running(process));
+        remove_new(&end_of_links(&path), |process| !is_running(process));
         Self {
             path,
             saved: Mutex::new(0),
@@ -57,16 +57,18 @@ impl KeptFile {
     }
 
     /// Writes a new file next to it, and renames that over it: after a crash
-    /// there is the old one or the new one. None waits for another that is
-    /// being written.
+    /// there is the old one or the new one. A link at the path stays, and the
+    /// file it leads to is replaced. None waits for another that is being
+    /// written.
     pub fn write(&self, version: u64, text: &str, when: When) -> io::Result<()> {
         if version <= *self.saved() {
             return Ok(());
         }
-        if let Some(folder) = self.path.parent() {
+        let path = end_of_links(&self.path);
+        if let Some(folder) = path.parent() {
             fs::create_dir_all(folder)?;
         }
-        let new = self.next_new();
+        let new = self.next_new(&path);
         let written = File::create(&new)
             .and_then(|mut file| {
                 file.write_all(text.as_bytes())?;
@@ -75,33 +77,33 @@ impl KeptFile {
                     When::Quitting => Ok(()),
                 }
             })
-            .and_then(|()| self.rename(version, &new));
+            .and_then(|()| self.rename(version, &new, &path));
         if written.is_err() {
             let _ = fs::remove_file(&new);
         } else if when == When::Quitting {
             // Of saves that the app does not live to end.
-            remove_new(&self.path, |process| process == process::id());
+            remove_new(&path, |process| process == process::id());
         }
         written
     }
 
     /// Puts the new file in place of the old one, unless that is as new.
-    fn rename(&self, version: u64, new: &Path) -> io::Result<()> {
+    fn rename(&self, version: u64, new: &Path, path: &Path) -> io::Result<()> {
         let mut saved = self.saved();
         if version <= *saved {
             let _ = fs::remove_file(new);
             return Ok(());
         }
-        fs::rename(new, &self.path)?;
+        fs::rename(new, path)?;
         *saved = version;
         Ok(())
     }
 
     /// Another skylog may write its own at the same time, and this one an
     /// earlier version.
-    fn next_new(&self) -> PathBuf {
+    fn next_new(&self, path: &Path) -> PathBuf {
         let n = self.begun.fetch_add(1, Ordering::Relaxed);
-        let mut name = self.path.clone().into_os_string();
+        let mut name = path.as_os_str().to_owned();
         name.push(format!(".{}.{n}.new", process::id()));
         name.into()
     }
@@ -117,6 +119,21 @@ pub(crate) fn run_last<T: Send + 'static>(save: impl FnOnce() -> T + Send + 'sta
     let (send, outcome) = mpsc::channel();
     thread::spawn(move || send.send(save()));
     outcome.recv_timeout(LAST_PATIENCE).ok()
+}
+
+/// Where the file at `path` is, or would be made: at the end of the links, if
+/// there is one at the path.
+fn end_of_links(path: &Path) -> PathBuf {
+    let mut path = path.to_owned();
+    // The system does not follow more of them either.
+    for _ in 0..32 {
+        let Ok(link) = fs::read_link(&path) else {
+            break;
+        };
+        // From the folder of the link, unless it is a path from the root.
+        path = path.with_file_name("").join(link);
+    }
+    path
 }
 
 /// Removes the new files for `path` that were made by the processes `of`.

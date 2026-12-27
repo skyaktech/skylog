@@ -3,7 +3,7 @@
 
 use std::{
     fs::{self, File, Permissions},
-    os::unix::fs::PermissionsExt as _,
+    os::unix::fs::{PermissionsExt as _, symlink},
     path::{Path, PathBuf},
 };
 
@@ -261,6 +261,46 @@ async fn what_an_earlier_app_left_behind_is_removed(cx: &mut TestAppContext) {
     assert_eq!(names_in(dir.path()), [FILE]);
 }
 
+/// As those who keep their settings in a folder of their own have it.
+#[gpui_kit::test]
+async fn a_link_at_the_path_stays_and_the_file_it_leads_to_is_written(cx: &mut TestAppContext) {
+    let dir = temp_dir();
+    let [kept, real] = ["kept", "real"].map(|name| dir.path().join(name));
+    for folder in [&kept, &real] {
+        fs::create_dir(folder).unwrap();
+    }
+    init_unwatched(cx);
+    let full = real.join("full.json");
+    for (n, (target, leads_to, there)) in [
+        (full.clone(), full.clone(), true),
+        ("../real/rel.json".into(), real.join("rel.json"), true),
+        ("../real/none.json".into(), real.join("none.json"), false),
+        // A link to a link, which is that of the first round.
+        ("0.json".into(), full, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let when = format!("a link to {target:?}");
+        if there {
+            fs::write(&leads_to, to_json(&[whole("error", Red)])).unwrap();
+        }
+        let path = kept.join(format!("{n}.json"));
+        symlink(&target, &path).unwrap();
+        keep(&path, cx);
+        let mut ui = empty_window(cx).await;
+        let rules = [rule("disk", Blue)];
+        ui.set_rules(&rules);
+        assert_eq!(saved(&mut ui, &path), rules, "{when}");
+        assert_eq!(fs::read_link(&path).ok(), Some(target), "{when}: the link");
+        assert_eq!(saved(&mut ui, &leads_to), rules, "{when}: the file");
+        assert_no_alert(&mut [&mut ui], &when).await;
+    }
+    let names = ["0.json", "1.json", "2.json", "3.json"];
+    assert_eq!(names_in(&kept), names, "beside the links");
+    let names = ["full.json", "none.json", "rel.json"];
+    assert_eq!(names_in(&real), names, "beside the files");
+}
 // AC-19
 
 /// What is at the path, and what the reason has to tell, if a test can know.
