@@ -1,7 +1,7 @@
 ---
 id: M8-1
 title: Files that macOS hands to skylog get tabs
-status: approved     # draft | approved | implemented
+status: implemented     # draft | approved | implemented
 ui: false            # true = user-facing change, QA step runs
 risk: low            # low | medium | high (informs who merges, and how carefully)
 source: PLAN.md, milestone M8
