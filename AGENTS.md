@@ -64,6 +64,12 @@ printf 'key end\nscreenshot /tmp/end.png\nquit\n' |
 - `THIRD-PARTY-LICENSES.txt` is written by `scripts/licenses.sh`, never by hand. Run it when the test of AC-14 in `bundle_licenses.rs` fails, which it does after a dependency has changed. Its settings are `scripts/about.toml`, its template `scripts/about.hbs`.
 - macOS remembers a bundle it has opened. Take one out with `lsregister -u`, so that it is not mixed up with the app in `/Applications`.
 
+## Releases
+
+- [CONTRIBUTING.md](CONTRIBUTING.md) says how a release is made, and what a Mac needs for it.
+- No agent runs `scripts/draft-release.sh`, or `scripts/make-download.sh` with `SIGN_AS`: they sign in the name of the user, and send the app to Apple and GitHub.
+- `scripts/try-download.sh` runs only on the Mac of CI. Only a run of `.github/workflows/try-download.yml` shows that it works.
+
 ## Rules
 
 - klogg and glogg are GPL. Never copy their code.

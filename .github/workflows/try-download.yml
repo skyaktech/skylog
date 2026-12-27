@@ -1,0 +1,62 @@
+name: Try download
+
+# Opens the download of a release on a Mac that has never had Skylog.
+# scripts/draft-release.sh starts this for its draft. A pull request that
+# changes how this works tries the newest one. One from a fork does not: it may
+# not see drafts.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The tag of the release or draft, such as v1.2.3
+        required: true
+  pull_request:
+    paths:
+      - .github/workflows/try-download.yml
+      - scripts/clean-mac.sh
+      - scripts/try-download.sh
+
+permissions:
+  contents: read
+
+jobs:
+  get:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write # GitHub shows drafts only to those who can change them. This job runs no code of the repository.
+    steps:
+      - run: |
+          tag=${TAG:-$(gh release list --limit 1 --json tagName --jq '.[0].tagName // empty')}
+          echo "Trying ${tag:?There is no release or draft yet.}"
+          gh release download "$tag" --pattern 'Skylog-*.zip' --dir download
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: download
+          path: download
+          if-no-files-found: error
+          retention-days: 1 # The shortest. Who can read the repository can get this file, but not the draft.
+
+  open: # Each job gets a new Mac, so this one has never had Skylog.
+    needs: get
+    runs-on: xcode-27
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: download
+          path: download
+      - run: scripts/try-download.sh download/Skylog-*.zip screenshots
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: screenshots
+          path: screenshots
