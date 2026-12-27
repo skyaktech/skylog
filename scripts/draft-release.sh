@@ -38,9 +38,12 @@ else
 fi
 gh auth status >/dev/null || fail "this needs a login at GitHub. Install gh, and run: gh auth login"
 tags="$(git ls-remote origin "refs/tags/$tag")" || fail "git ls-remote failed, so it is not known what GitHub has."
-if [ -n "$tags" ] || gh release view "$tag" >/dev/null 2>&1; then
+if [ -n "$tags" ] || answer="$(gh release view "$tag" 2>&1)"; then
   fail "$tag is on GitHub already. If it is a draft, delete it first. If not, take the next version."
 fi
+# Any other error, such as no network, does not tell that there is none.
+[[ "$answer" == *"release not found"* ]] ||
+  fail "gh release view failed, so it is not known what GitHub has: $answer"
 xcrun notarytool history --keychain-profile "$profile" >/dev/null ||
   fail "Apple does not answer with the keychain profile \"$profile\". CONTRIBUTING.md says how to make it."
 

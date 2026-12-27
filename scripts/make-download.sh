@@ -67,6 +67,11 @@ if [ -n "${SIGN_AS:-}" ]; then
   xcrun notarytool submit "$work/$name" --keychain-profile "$profile" \
     --wait --timeout 30m --output-format plist >"$answer" || true
   status="$(plutil -extract status raw "$answer" 2>/dev/null)" || status=
+  if [ -z "$status" ]; then
+    cat "$answer" >&2
+    echo "make-download.sh: no answer from Apple. notarytool says why above. Check the network and the keychain profile \"$profile\", and start again." >&2
+    exit 1
+  fi
   if [ "$status" != Accepted ]; then
     cat "$answer" >&2
     if id="$(plutil -extract id raw "$answer" 2>/dev/null)"; then
@@ -77,7 +82,10 @@ if [ -n "${SIGN_AS:-}" ]; then
     exit 1
   fi
   # Puts Apple's answer into the app, which then opens without a network, too.
-  xcrun stapler staple "$app" >&2
+  xcrun stapler staple "$app" >&2 || {
+    echo "make-download.sh: Apple accepted the app, but its answer could not be put into it. Start again." >&2
+    exit 1
+  }
   pack
 else
   echo "This download is not signed with a certificate: macOS blocks it on other Macs." >&2
