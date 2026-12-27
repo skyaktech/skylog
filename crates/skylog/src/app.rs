@@ -275,7 +275,7 @@ fn set_menus((in_place, scan, follows): MenuState, cx: &mut App) {
         ScanItem::Stop | ScanItem::Grey => "Stop Filtering",
     };
     cx.set_menus([
-        Menu::new("skylog").items([MenuItem::action("Quit skylog", Quit)]),
+        Menu::new("Skylog").items([MenuItem::action("Quit Skylog", Quit)]),
         Menu::new("File").items([
             MenuItem::action("Open…", Open),
             MenuItem::action("Open in This Tab…", OpenInThisTab),
