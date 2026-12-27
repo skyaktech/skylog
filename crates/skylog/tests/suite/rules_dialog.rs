@@ -4,12 +4,14 @@
 use std::fs;
 
 use gpui_kit::{
-    TestAppContext,
+    TestAppContext, px, size,
     test::{TestQueryExt as _, TestWindowExt as _},
 };
 use skylog::{
     app,
-    highlighters::{ADD, COLORS, DONE, DOWN, MATCH_CASE, ON, REGEX, REMOVE, RULE, UP, WHOLE_LINE},
+    highlighters::{
+        ADD, COLORS, DONE, DOWN, MATCH_CASE, MESSAGE, ON, REGEX, REMOVE, RULE, UP, WHOLE_LINE,
+    },
 };
 use skylog_core::rules::{MAX_RULES, Rule, RuleColor, from_json};
 
@@ -407,6 +409,66 @@ async fn ac28_an_invalid_regex(cx: &mut TestAppContext) {
     ui.click_in_rule(1, UP);
     let first = [Some(UNCLOSED.to_string()), None];
     assert_eq!(messages(&mut ui), first, "moved up");
+}
+
+/// Rules with the text `(`, which is no regex, but none of them is one.
+fn unclosed_texts(count: usize) -> Vec<Rule> {
+    (0..count)
+        .map(|n| rule("(", RuleColor::ALL[n % 8]))
+        .collect()
+}
+
+/// Asserts that all of the message of rule `n` can be seen: the rows are cut
+/// off right above the buttons.
+#[track_caller]
+fn assert_message_in_sight(ui: &mut Ui, n: usize, when: &str) {
+    ui.settle();
+    let (message, add) = ui.read(|window, _| {
+        (
+            window.within((RULE, n)).find(MESSAGE).bounds(),
+            window.find(ADD).bounds(),
+        )
+    });
+    assert!(
+        message.bottom() <= add.top(),
+        "{when}: the message is at {message:?}, the buttons at {add:?}"
+    );
+}
+
+#[gpui_kit::test]
+async fn ac28_the_message_of_an_added_rule_is_in_sight(cx: &mut TestAppContext) {
+    // One more does not fit without the message either.
+    for count in [5, 6, 7, 12] {
+        let (_dir, mut ui) = dialog_with(&unclosed_texts(count), cx).await;
+        ui.click(ADD);
+        ui.settle();
+        ui.click_in_rule(count, REGEX);
+        ui.type_pattern(count, "(");
+        assert_message_in_sight(&mut ui, count, &format!("{count} rules and one more"));
+        ui.close();
+    }
+}
+
+#[gpui_kit::test]
+async fn ac28_the_message_of_a_rule_at_the_lower_edge_is_in_sight(cx: &mut TestAppContext) {
+    let rules = unclosed_texts(12);
+    let (_dir, mut ui) = dialog_with(&rules, cx).await;
+    // The edge is at another place in a row each time.
+    for height in (560..=760).step_by(20) {
+        ui.cx
+            .simulate_window_resize(ui.window, size(px(1100.), px(height as f32)));
+        ui.settle();
+        // The last one that can be seen whole.
+        let last = ui.read(|window, _| {
+            let add = window.find(ADD).bounds().top();
+            (0..rules.len())
+                .rfind(|&n| window.find((RULE, n)).bounds().bottom() <= add)
+                .expect("a row in sight")
+        });
+        ui.click_in_rule(last, REGEX);
+        assert_message_in_sight(&mut ui, last, &format!("rule {last}, {height} px high"));
+        ui.click_in_rule(last, REGEX);
+    }
 }
 
 #[gpui_kit::test]
