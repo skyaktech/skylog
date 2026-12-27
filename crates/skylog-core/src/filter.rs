@@ -122,13 +122,17 @@ impl Pattern {
     pub(crate) fn find_in(&self, text: &[u8], span: Range<usize>) -> Vec<Range<usize>> {
         let mut found = Vec::new();
         let _ = self.find_each(text, span, |range| {
-            found.push(range);
+            if !range.is_empty() {
+                found.push(range);
+            }
             ControlFlow::Continue(())
         });
         found
     }
 
-    /// Calls `visit` with each match that `find_in` gives, until it breaks.
+    /// Calls `visit` with each match that `find_in` gives, and with the empty
+    /// ones that it leaves out, until it breaks. So `visit` is called between
+    /// any two looks at the text, each of which may take long.
     pub(crate) fn find_each(
         &self,
         text: &[u8],
@@ -150,12 +154,10 @@ impl Pattern {
             Matcher::Regex { regex, .. } if span == (0..text.len()) => regex
                 .find_iter(text)
                 .map(|found| found.range())
-                .filter(|range| !range.is_empty())
                 .try_for_each(visit),
             Matcher::Regex { bounded, .. } => bounded
                 .find_iter(Input::new(text).span(span))
                 .map(|found| found.range())
-                .filter(|range| !range.is_empty())
                 .try_for_each(visit),
         }
     }
