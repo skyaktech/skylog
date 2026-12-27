@@ -15,6 +15,7 @@ Fast viewer for huge log files. Rust + gpui. Successor in spirit to glogg/klogg 
 | v0.1 platform | macOS only |
 | App | `Skylog.app`, `tech.skyak.skylog`, for macOS 14.0 and newer on Apple Silicon. The command stays `skylog` |
 | Releases | A zip, such as `Skylog-1.2.3.zip`, not a `.dmg`: it needs no more tools, and Homebrew takes it. Built on the maintainer's Mac, signed with the Developer ID and checked by Apple: the certificate and the password for Apple stay there. CI only tries the download, on a Mac that has never had Skylog |
+| Homebrew | A cask in the tap of Skyak Tech, `skyaktech/homebrew-tap`, not in Homebrew's own list. The maintainer puts a published version there: no CI can write to the tap |
 | File types | Default for `.log`, offered for any text and for any other file, so that `app.log.1` has it under `Open With` |
 | Running twice | One app per session, by a socket in the folder of the session. A second start hands its files to the first |
 | Word wrap | Scroll model supports it from the start, feature ships later |
@@ -284,7 +285,7 @@ Riskiest first. Each ends in something runnable. From M1 on, built with skymill,
 | M5 | Follow, rotation, truncation. Following a file that grows is done in core with M5-1, loading one again that is cut, rewritten or replaced with M5-2, the app with M5-3, and with it M5 | Survives append, truncate and replace tests |
 | M6 | Highlighters, marks, minimap. Done: marks with M6-1, highlighters with M6-2, the minimap with M6-3 | Rules saved and reloaded |
 | M7 | Tabs, session restore, CLI args, drag and drop. Done: tabs with M7-1, and with them the menus tell of the tab in front of the window in front (finding 23 of #23), and session restore with M7-2. Several files on the command line, and files dropped on the window, with M7-3. A second `skylog` hands its files to the one that runs with M7-4, and with it M7 | Restart restores files, filters, marks, position |
-| M8 | `.app` in a zip, `.log` association, README, licenses. Done: files that macOS hands to skylog, as at a double click in Finder, get tabs with M8-1. The bundle, which macOS needs for that, with its icon, its file types and the licenses, with M8-2. The signed download, its draft release and the workflow that tries it on a clean Mac with M8-3. The README for users, and `Skylog` as the name wherever the app shows it, with M8-4. Left: Homebrew, with M8-5 | Clean Mac installs and runs it |
+| M8 | `.app` in a zip, `.log` association, README, licenses. Done: files that macOS hands to skylog, as at a double click in Finder, get tabs with M8-1. The bundle, which macOS needs for that, with its icon, its file types and the licenses, with M8-2. The signed download, its draft release and the workflow that tries it on a clean Mac with M8-3. The README for users, and `Skylog` as the name wherever the app shows it, with M8-4. Homebrew, from the tap of Skyak Tech, with M8-5, and with it the specs of M8. Left for the user: make the repository public, `scripts/draft-release.sh 0.1.0`, publish the draft once CI has passed, `scripts/update-tap.sh 0.1.0` | Clean Mac installs and runs it |
 
 ## After v0.1 (proposed order)
 

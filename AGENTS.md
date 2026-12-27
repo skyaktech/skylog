@@ -73,7 +73,8 @@ printf 'key end\nscreenshot /tmp/end.png\nquit\n' |
 
 - [CONTRIBUTING.md](CONTRIBUTING.md) says how a release is made, and what a Mac needs for it.
 - No agent runs `scripts/draft-release.sh`, or `scripts/make-download.sh` with `SIGN_AS`: they sign in the name of the user, and send the app to Apple and GitHub.
-- `scripts/try-download.sh` runs only on the Mac of CI. Only a run of `.github/workflows/try-download.yml` shows that it works.
+- No agent runs `scripts/update-tap.sh`, which pushes to the tap in the name of the user, or `brew install` of Skylog.
+- `scripts/try-download.sh` and `scripts/try-homebrew.sh` run only on the Mac of CI. Only a run of `try-download.yml` and `try-homebrew.yml` in `.github/workflows` shows that they work.
 
 ## Rules
 
