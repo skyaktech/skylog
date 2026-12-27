@@ -396,3 +396,62 @@ async fn ac28_with_a_selected_word_in_wide_lines(cx: &mut TestAppContext) {
     let copied = ui.copy().await;
     assert_eq!(copied, "keep", "the word of {:?}", wide_line(300));
 }
+
+/// While the lower pane is away the upper one is higher, and cannot be as far
+/// down.
+#[gpui_kit::test]
+async fn ac28_two_switches_at_the_end_put_the_upper_pane_back(cx: &mut TestAppContext) {
+    let (_dir, mut ui) = kept(1_000, cx).await;
+    let end = ui.end_in(Pane::Upper);
+    for position in [end, (end.0 - 2, 5.0)] {
+        ui.scroll_in(Pane::Upper, position.0, position.1);
+        for round in 0..2 {
+            ui.switch();
+            ui.wait_for_line_count(334).await;
+            ui.idle(3).await;
+            ui.switch();
+            ui.wait_for_line_count(1_000).await;
+            ui.idle(3).await;
+            let when = format!("round {round}");
+            assert_eq!(ui.position_in(Pane::Upper), position, "{when}");
+        }
+    }
+}
+
+// AC-7
+
+#[gpui_kit::test]
+async fn ac7_a_chip_off_and_on_puts_the_upper_pane_back_to_the_end(cx: &mut TestAppContext) {
+    let (_dir, mut ui) = kept(1_000, cx).await;
+    let end = ui.end_in(Pane::Upper);
+    for position in [end, (end.0 - 2, 5.0)] {
+        ui.scroll_in(Pane::Upper, position.0, position.1);
+        for round in 0..2 {
+            ui.click_chip(0);
+            ui.wait_for("the lower pane went", false, |ui| ui.has_lower())
+                .await;
+            ui.idle(3).await;
+            ui.click_chip(0);
+            ui.wait_for_lower_count(334).await;
+            ui.idle(3).await;
+            let when = format!("round {round}");
+            assert_eq!(ui.position_in(Pane::Upper), position, "{when}");
+        }
+    }
+}
+
+/// What was scrolled while the lower pane was away stays.
+#[gpui_kit::test]
+async fn ac7_an_upper_pane_that_moved_meanwhile_stays_there(cx: &mut TestAppContext) {
+    let (_dir, mut ui) = kept(1_000, cx).await;
+    let end = ui.end_in(Pane::Upper);
+    ui.scroll_in(Pane::Upper, end.0, end.1);
+    ui.click_chip(0);
+    ui.wait_for("the lower pane went", false, |ui| ui.has_lower())
+        .await;
+    ui.scroll_in(Pane::Upper, 900, 3.0);
+    ui.click_chip(0);
+    ui.wait_for_lower_count(334).await;
+    ui.idle(3).await;
+    assert_eq!(ui.position_in(Pane::Upper), (900, 3.0));
+}
