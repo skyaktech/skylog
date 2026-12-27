@@ -60,6 +60,8 @@ pub(super) fn look(task: &Task, number: u64, piece: &Piece) -> Looked {
         (Source::File { .. }, None) => unreachable!("pieces are planned for their source"),
     };
     match found {
+        // The look at a line may have ended early, see `first_hit`.
+        _ if task.is_skipped(number) => Looked::Skipped,
         Ok(Some((line, columns))) => Looked::Hit(line, columns),
         Ok(None) => Looked::Nothing {
             over: look.over,
@@ -269,7 +271,8 @@ impl Look<'_> {
             Direction::Forward => 0,
             Direction::Backward => u64::MAX,
         };
-        let (near, over) = first_hit(&self.pattern, text, direction, column);
+        let is_skipped = || self.task.is_skipped(self.number);
+        let (near, over) = first_hit(&self.pattern, text, direction, column, is_skipped);
         if near.is_none() && from.line == line {
             self.over = over;
         }
@@ -279,12 +282,15 @@ impl Look<'_> {
 
 /// The first hit of a line from `column` on, in this direction, and the
 /// first from the end of the line where the search comes in. The second is
-/// only sure to be there if there is no first.
+/// only sure to be there if there is no first. Ends early, and may give any of
+/// the hits, once the piece `is_skipped`, which it then is for good: `look`
+/// gives none of them.
 fn first_hit(
     pattern: &Pattern,
     text: &[u8],
     direction: Direction,
     column: u64,
+    is_skipped: impl Fn() -> bool,
 ) -> (Option<Range<u64>>, Option<Range<u64>>) {
     let (mut near, mut over) = (None, None);
     let mut take = |hit: Range<u64>| match direction {
@@ -309,6 +315,13 @@ fn first_hit(
     // A hit that the next match may still have a column in common with.
     let mut open: Option<Range<u64>> = None;
     let flow = pattern.find_each(text, 0..text.len(), |found| {
+        // Each match may take a look at all the rest of a long line.
+        if is_skipped() {
+            return ControlFlow::Break(());
+        }
+        if found.is_empty() {
+            return ControlFlow::Continue(());
+        }
         let Some(columns) = walk.columns(found) else {
             return ControlFlow::Continue(());
         };

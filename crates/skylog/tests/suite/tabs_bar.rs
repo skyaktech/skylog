@@ -8,9 +8,10 @@ use skylog::{
     app::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH},
     args::Options,
     filter_bar::BAR,
-    main_view::{TAB, TAB_BAR},
+    main_view::{TAB, TAB_BAR, TAB_CLOSE},
 };
 
+use crate::chip_ui::click;
 use crate::files::{numbered, temp_dir, write_file};
 use crate::filter_ui::{Chip, Ui, generated};
 use crate::follow_ui::{init_unwatched, rest, window, window_on};
@@ -260,6 +261,69 @@ async fn ac26_a_window_with_thirty_tabs_gets_smaller(cx: &mut TestAppContext) {
     ui.open_tabs(&paths[1..]).await;
     make_smallest(&mut ui);
     assert_front_inside(&mut ui, MANY - 1, "smaller").await;
+}
+
+/// Where the button of tab `n` is.
+fn close_button(ui: &mut Ui, n: usize) -> Bounds<Pixels> {
+    ui.read(|window, _| window.within((TAB, n)).find(TAB_CLOSE).bounds())
+}
+
+/// A window with tabs of which one, whose number is given, is cut off at the
+/// right edge, right before its button. The first one is in front.
+async fn cut_off(cx: &mut TestAppContext) -> (tempfile::TempDir, Ui, usize) {
+    const CUT: usize = 8;
+    let dir = temp_dir();
+    let paths = many_files(dir.path(), 14);
+    init_unwatched(cx);
+    let mut ui = window_on(Mode::Split, &paths[0], &[], cx).await;
+    ui.open_tabs(&paths[1..]).await;
+    ui.press("cmd-1");
+    ui.idle(100).await;
+    let width = close_button(&mut ui, CUT).left();
+    ui.cx
+        .simulate_window_resize(ui.window, size(width, px(760.)));
+    ui.idle(100).await;
+    assert_eq!(close_button(&mut ui, CUT).left(), width, "the tabs moved");
+    (dir, ui, CUT)
+}
+
+#[gpui_kit::test]
+async fn clicks_of_one_series_on_a_tab_that_is_cut_off_do_not_close_it(cx: &mut TestAppContext) {
+    let (_dir, mut ui, n) = cut_off(cx).await;
+    let titles = ui.tab_titles();
+    let bar = ui.read(|window, _| window.find(TAB_BAR).bounds());
+    let at = point(bar.right() - px(12.), bar.center().y);
+    click(&mut ui, at, 1);
+    assert_eq!(ui.front_tab(), n, "the first click");
+    // It came into view whole, with its button under the pointer.
+    let button = close_button(&mut ui, n);
+    assert!(
+        button.contains(&at),
+        "the button is at {button:?}, not {at:?}"
+    );
+    for count in 2..=4 {
+        click(&mut ui, at, count);
+        assert_eq!(ui.tab_titles(), titles, "click {count}");
+        assert_eq!(ui.front_tab(), n, "click {count}");
+    }
+    // A click that is not of the series closes it.
+    click(&mut ui, at, 1);
+    assert_eq!(ui.tab_count(), titles.len() - 1, "a click later on");
+}
+
+#[gpui_kit::test]
+async fn quick_clicks_on_the_button_of_a_tab_close_one_tab_each(cx: &mut TestAppContext) {
+    let (_dir, mut ui, _) = cut_off(cx).await;
+    let titles = ui.tab_titles();
+    // A click on a title before that.
+    ui.click_tab(3);
+    assert_eq!(ui.front_tab(), 3);
+    let at = close_button(&mut ui, 1).center();
+    for count in 1..=3 {
+        click(&mut ui, at, count);
+        let left: Vec<_> = [&titles[..1], &titles[1 + count..]].concat();
+        assert_eq!(ui.tab_titles(), left, "click {count}");
+    }
 }
 
 // AC-27

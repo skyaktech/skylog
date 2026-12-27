@@ -46,7 +46,7 @@ The panes, when split:
 - **AC-7**: The upper pane is the same `LogView` whatever happens to the chips and the mode. While split, nothing that happens to the chips changes its position, its sideways position or its selection: not a chip added, switched, changed or removed, not lines found by a scan, and not the lower pane that comes or goes.
 - **AC-8**: The left text of the status bar is as AC-13 of spec M3-2 says, in both modes: `3 of 6 lines` with a chip on.
 - **AC-9**: `No matching lines`, under the conditions of AC-14 of spec M3-2, is shown inside the lower pane, and the upper pane shows its lines.
-- **AC-10**: At first both panes have the same height, to 1 pixel. A drag of the border between them moves it as far as the pointer moves, to 1 pixel, but each pane stays at least 100 pixels high. No row of a pane is drawn outside it.
+- **AC-10**: At first both panes have the same height, to 1 pixel. A drag of the border between them moves it as far as the pointer moves, to 1 pixel, but each pane stays at least 100 pixels high. Where both have less than 200 pixels together, each has half of that. No row of a pane is drawn outside it.
 - **AC-11**: The border stays where it was dragged to while the window is open: when the lower pane went and came back, and for another file, the upper pane has the height it had, to 1 pixel.
 
 The keys:

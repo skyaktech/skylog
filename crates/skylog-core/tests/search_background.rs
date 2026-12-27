@@ -343,6 +343,116 @@ fn ac21_cancel_once_some_lines_were_searched() {
     }
 }
 
+/// Three lines. The one in the middle has 4 MB in which `LONG` has many
+/// matches, each looked for up to the end of the line: a search that visits
+/// all of them takes minutes, more than the guard.
+struct Long {
+    line: String,
+    /// Whether the long line was read.
+    read: AtomicBool,
+}
+
+const LONG_LINE: u64 = 1;
+const LONG: [&str; 2] = [
+    r"user=\d+( .*timeout)?",
+    // Every match is empty.
+    r"( .*timeout)?",
+];
+
+impl Long {
+    fn new() -> Self {
+        Self {
+            line: "... user=70205 took 4496ms ".repeat(150_000),
+            read: AtomicBool::new(false),
+        }
+    }
+}
+
+impl LineSource for Long {
+    fn line_count(&self) -> u64 {
+        3
+    }
+
+    fn line(&self, index: u64) -> Option<String> {
+        if index != LONG_LINE {
+            return (index < 3).then(|| format!("line {index}"));
+        }
+        self.read.store(true, Ordering::SeqCst);
+        Some(self.line.clone())
+    }
+}
+
+/// From where a search looks at each match of the long line: back from behind
+/// it, and forward from far right in it.
+const AROUND_LONG: [(TextPosition, Direction); 2] = [
+    (
+        TextPosition {
+            line: LONG_LINE + 1,
+            column: 0,
+        },
+        Backward,
+    ),
+    (
+        TextPosition {
+            line: LONG_LINE,
+            column: u64::MAX,
+        },
+        Forward,
+    ),
+];
+
+#[test]
+fn ac21_cancel_within_a_very_long_line() {
+    for pattern in LONG {
+        let pattern = regex(pattern).pattern();
+        for (from, direction) in AROUND_LONG {
+            let source = Arc::new(Long::new());
+            let search = Log::Lines(source.clone()).start(&pattern, from, direction, None);
+            poll_until("the long line to be read", || {
+                source.read.load(Ordering::SeqCst)
+            });
+            search.cancel();
+            assert_eq!(
+                wait(search),
+                Err(ScanError::Cancelled),
+                "{pattern:?}, {direction:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn ac23_dropping_a_search_within_a_very_long_line_lets_go_of_the_source() {
+    for (from, direction) in AROUND_LONG {
+        let source = Arc::new(Long::new());
+        let search =
+            Log::Lines(source.clone()).start(&regex(LONG[0]).pattern(), from, direction, None);
+        poll_until("the long line to be read", || {
+            source.read.load(Ordering::SeqCst)
+        });
+        drop(search);
+        poll_until("the source to be let go", || {
+            Arc::strong_count(&source) == 1
+        });
+    }
+}
+
+#[test]
+fn ac21_cancel_within_a_very_long_line_of_a_file() {
+    let dir = temp_dir();
+    let long = Long::new().line;
+    let bytes = joined(&["first", &long, "last"]);
+    let log = Log::File(open(&write_file(&dir, "long.log", &bytes), None));
+    for (from, direction) in AROUND_LONG {
+        let search = log.start(&regex(LONG[0]).pattern(), from, direction, None);
+        // Nothing tells when it has got into the line. If it has not, the
+        // test shows less, but does not fail.
+        thread::sleep(Duration::from_millis(200));
+        search.cancel();
+        assert_eq!(wait(search), Err(ScanError::Cancelled), "{direction:?}");
+    }
+}
+
 // AC-22
 
 #[test]

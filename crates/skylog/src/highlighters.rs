@@ -3,7 +3,8 @@
 
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, AppContext as _, Context, Entity, Global, Hsla, IntoElement,
-    KeyBinding, NoAction, Render, ScrollHandle, Subscription, TestSupportExt as _, Window,
+    KeyBinding, NoAction, Render, ScrollHandle, SharedString, Subscription, TestSupportExt as _,
+    Window,
     component::{
         ActiveTheme as _, Disableable as _, IconName, Selectable as _, Sizable as _,
         WindowExt as _,
@@ -186,8 +187,15 @@ impl Form {
         let Some(rule) = rules.get_mut(n) else { return };
         let before = rule.clone();
         change(rule);
-        if *rule != before {
-            rule_store::set_rules(rules, cx);
+        if *rule == before {
+            return;
+        }
+        let on = rule.on;
+        rule_store::set_rules(rules, cx);
+        // The row may have got higher by the message.
+        let error = cx.global::<Rules>().error(n);
+        if message(on, error).is_some() {
+            self.scroll.scroll_to_item(n);
         }
     }
 
@@ -324,10 +332,7 @@ impl Form {
                         .when(selected, |dot| dot.border_2().border_color(foreground)),
                 )
         });
-        // An empty text is no error: it is yet to be typed.
-        let message = error
-            .filter(|error| rule.on && **error != PatternError::Empty)
-            .map(|error| invalid(error.clone()));
+        let message = message(rule.on, error);
         v_flex()
             .id((RULE, n))
             .test_support()
@@ -370,6 +375,14 @@ impl Form {
             })
             .into_any_element()
     }
+}
+
+/// What the row of a rule tells of `error`, if the rule is `on`. An empty text
+/// is no error: it is yet to be typed.
+fn message(on: bool, error: Option<&PatternError>) -> Option<SharedString> {
+    error
+        .filter(|error| on && **error != PatternError::Empty)
+        .map(|error| invalid(error.clone()))
 }
 
 /// The first of the colors that the fewest rules have.

@@ -3,11 +3,15 @@
 //!
 //! Line numbers are those on screen, counted from 1.
 
-use gpui_kit::{Modifiers, TestAppContext};
+use gpui_kit::{
+    Bounds, Modifiers, Pixels, TestAppContext, point, px,
+    test::{TestEventExt as _, TestWindowExt as _},
+};
+use skylog::filter_bar::{CHIP, SWITCH};
 
 use crate::chip_ui::{
-    Look, assert_lines_as_before, assert_selections_as_before, looks, press_in, rest, series,
-    set_on, table, thousand,
+    Look, assert_lines_as_before, assert_selections_as_before, click, looks, press_in, rest,
+    series, set_on, table, thousand,
 };
 use crate::filter_ui::{Chip, Shown, Ui};
 use crate::scan_ui::{CONTINUE, Mode, STOP, Scans as _, endless, is_stopped};
@@ -445,4 +449,84 @@ async fn for_each_chip(mode: Mode, cx: &mut TestAppContext) {
             assert_eq!(ui.toggles(), (true, true), "after Escape");
         }
     }
+}
+
+// One click on each of several chips
+
+/// Three chips that show how many lines they found, at rest, and where each
+/// is.
+async fn three_chips(ui: &mut Ui) -> Vec<Bounds<Pixels>> {
+    for text in ["keep", "drop", "1"] {
+        ui.add(&Chip::include(text));
+    }
+    ui.press("escape");
+    rest(ui).await;
+    (0..3).map(|n| ui.chip_bounds(n)).collect()
+}
+
+fn move_to(ui: &mut Ui, x: Pixels, y: Pixels) {
+    ui.act(|window, cx| window.pointer_move(point(x, y), None, cx));
+    ui.settle();
+}
+
+#[gpui_kit::test]
+async fn chips_stay_where_they_are_while_one_after_the_other_is_switched_off(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, mut ui) = thousand(Mode::InPlace, cx).await;
+    let before = three_chips(&mut ui).await;
+    let switches: Vec<_> = (0..3usize)
+        .map(|n| ui.read(|window, _| window.within((CHIP, n)).find(SWITCH).bounds().center()))
+        .collect();
+    let now = |ui: &mut Ui| (0..3).map(|n| ui.chip_bounds(n)).collect::<Vec<_>>();
+    for (n, at) in switches.into_iter().enumerate() {
+        if n > 0 {
+            // Over the gap before the chip.
+            let gap = (before[n - 1].right() + before[n].left()) / 2.;
+            move_to(&mut ui, gap, at.y);
+            assert_eq!(now(&mut ui), before, "the pointer before chip {n}");
+        }
+        move_to(&mut ui, at.x, at.y);
+        assert_eq!(now(&mut ui), before, "the pointer on chip {n}");
+        click(&mut ui, at, 1);
+        ui.settle();
+        assert_eq!(ui.chip_count(), 3, "a click on chip {n} removed one");
+        assert!(!ui.chip(n).on, "a click did not switch chip {n} off");
+    }
+    assert_eq!(now(&mut ui), before, "all are off");
+
+    // They have no numbers any more: they get narrow once the pointer is
+    // gone.
+    move_to(&mut ui, px(500.), px(500.));
+    for (n, (now, before)) in now(&mut ui).into_iter().zip(before).enumerate() {
+        assert!(
+            now.size.width < before.size.width,
+            "chip {n} is still {now:?}, {before:?} with its number"
+        );
+    }
+}
+
+#[gpui_kit::test]
+async fn a_chip_switched_off_with_the_keyboard_gets_narrow_at_once(cx: &mut TestAppContext) {
+    let (_dir, mut ui) = thousand(Mode::InPlace, cx).await;
+    let before = three_chips(&mut ui).await;
+    move_to(&mut ui, px(500.), px(500.));
+    ui.press("cmd-alt-f");
+    for _ in 0..20 {
+        ui.press("tab");
+        let focused =
+            ui.read(|window, _| window.within((CHIP, 0usize)).find(SWITCH).focused() == Some(true));
+        if focused {
+            break;
+        }
+    }
+    ui.press("space");
+    ui.settle();
+    assert!(!ui.chip(0).on, "Space did not switch the chip off");
+    let now = ui.chip_bounds(0);
+    assert!(
+        now.size.width < before[0].size.width,
+        "the chip is still {now:?}, {:?} with its number",
+        before[0]
+    );
 }

@@ -20,10 +20,10 @@ use std::{
 };
 
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, DispatchPhase, DragMoveEvent, Entity, ExternalPaths,
-    FocusHandle, Focusable, Hsla, IntoElement, MouseButton, MouseUpEvent, PathPromptOptions,
-    Pixels, Render, ScrollHandle, SharedString, Subscription, Task, TestSupportExt as _,
-    WeakEntity, Window, WindowId, base, canvas,
+    AnyElement, App, AppContext as _, ClickEvent, Context, DispatchPhase, DragMoveEvent, Entity,
+    ExternalPaths, FocusHandle, Focusable, Hsla, IntoElement, MouseButton, MouseDownEvent,
+    MouseUpEvent, PathPromptOptions, Pixels, Render, ScrollHandle, SharedString, Subscription,
+    Task, TestSupportExt as _, WeakEntity, Window, WindowId, base, canvas,
     component::{
         ActiveTheme as _, IconName, Sizable as _, Theme, WindowExt as _,
         button::{Button, ButtonVariants as _},
@@ -34,7 +34,7 @@ use gpui_kit::{
         status_bar::StatusBar,
         v_flex,
     },
-    div, font, hsla,
+    container_query, div, font, hsla,
     prelude::*,
     px,
 };
@@ -110,6 +110,8 @@ const MATCH_OPACITY: f32 = 0.35;
 /// How far above the line between the panes the border is caught. The upper
 /// pane ends above that, so that its scrollbar is not covered.
 const BORDER_REACH: Pixels = px(4.);
+/// How high each pane is at least, if there is room for both.
+const MIN_PANE_HEIGHT: Pixels = px(100.);
 
 /// The most bytes of selected text that Cmd-F puts in the find field.
 const FIND_LIMIT: usize = 1_000;
@@ -143,6 +145,10 @@ pub struct MainView {
     /// What the bar of tabs was last scrolled for: the tab in front, the
     /// titles, which make the widths of the tabs, and the width of the window.
     scrolled_for: (u64, Vec<SharedString>, Pixels),
+    /// Whether a press on the title of a tab is among those of the last
+    /// series of clicks. That may scroll the button of the tab under the
+    /// pointer, so the rest of the series closes no tab.
+    title_pressed: bool,
     /// Whether the file dialog is shown.
     choosing: bool,
     /// The files asked for that wait until those before them have their tabs.
@@ -308,6 +314,9 @@ struct Origin {
     /// `Origin::seen` of the pane when a search last looked at it or moved
     /// it.
     seen: (u64, ColumnPosition),
+    /// Whether the pane had no lines, and so no place: once it has some, the
+    /// next change of the text takes the place that it has then.
+    was_empty: bool,
 }
 
 impl Searching {
@@ -688,6 +697,7 @@ impl MainView {
             next_tab: 1,
             tabs_scroll: ScrollHandle::new(),
             scrolled_for: Default::default(),
+            title_pressed: false,
             choosing: false,
             asked: VecDeque::new(),
             opening: false,
@@ -1331,7 +1341,11 @@ fn render_tab(
         .xsmall()
         .icon(IconName::Close)
         .accessibility_label(format!("Close {}", tab.title))
-        .on_click(cx.listener(move |this, _, window, cx| this.close_tab(id, window, cx)));
+        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+            if event.click_count() == 1 || !this.title_pressed {
+                this.close_tab(id, window, cx);
+            }
+        }));
     let theme = cx.theme();
     let (background, foreground) = if tab.in_front {
         (theme.tab_active, theme.tab_active_foreground)
@@ -1361,7 +1375,10 @@ fn render_tab(
                 .pl_3()
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |this, _, window, cx| show(this, window, cx)),
+                    cx.listener(move |this, _, window, cx| {
+                        this.title_pressed = true;
+                        show(this, window, cx);
+                    }),
                 )
                 .child(Label::new(tab.title.clone()).truncate()),
         )
@@ -1954,11 +1971,22 @@ impl Tab {
         };
         let view = view.read(cx);
         let seen = Origin::seen(view);
-        let at = match &self.origin {
-            Some(origin) if origin.pane == pane && origin.seen == seen => origin.at,
-            _ => in_whole_log(view).start,
-        };
-        self.origin = Some(Origin { pane, at, seen });
+        let is_empty = view.source().line_count() == 0;
+        let origin = self.origin.take().filter(|origin| {
+            origin.pane == pane && origin.seen == seen && (is_empty || !origin.was_empty)
+        });
+        let origin = origin.unwrap_or_else(|| Origin {
+            pane,
+            at: if is_empty {
+                TextPosition { line: 0, column: 0 }
+            } else {
+                in_whole_log(view).start
+            },
+            seen,
+            was_empty: is_empty,
+        });
+        let at = origin.at;
+        self.origin = Some(origin);
         if self.find_bar.read(cx).pattern().is_some() {
             self.search(pane, at..at, Direction::Forward, window, cx);
         } else {
@@ -2098,6 +2126,7 @@ impl Tab {
         view.update(cx, |view, cx| view.go_to_hit(line, hit.columns.clone(), cx));
         if let Some(origin) = &mut origin {
             origin.seen = Origin::seen(view.read(cx));
+            origin.was_empty = false;
         }
         self.origin = origin;
         self.pressed(pane, line, cx);
@@ -3870,24 +3899,25 @@ impl Render for MainView {
                 let no_match = log.shows_no_match();
                 match log.shown_lower() {
                     None => pane(LOG_PANE, &log.view, no_match, false).into_any_element(),
-                    Some(lower) => div()
-                        .flex_1()
-                        .min_h_0()
-                        .child(
+                    Some(lower) => {
+                        let (upper, lower) = (log.view.clone(), lower.view.clone());
+                        let state = tab.panes.clone();
+                        let panes = container_query(move |room, _, _| {
+                            let least = MIN_PANE_HEIGHT.min(room.height / 2.);
+                            let panel = || resizable_panel().size_range(least..Pixels::MAX);
                             v_resizable(PANES)
-                                .with_state(&tab.panes)
-                                .child(
-                                    resizable_panel().child(pane(LOG_PANE, &log.view, false, true)),
-                                )
+                                .with_state(&state)
+                                .child(panel().child(pane(LOG_PANE, &upper, false, true)))
                                 // The line of the border lies between the panes.
-                                .child(resizable_panel().pt(px(1.)).child(pane(
+                                .child(panel().pt(px(1.)).child(pane(
                                     MATCHES_PANE,
-                                    &lower.view,
+                                    &lower,
                                     no_match,
                                     true,
-                                ))),
-                        )
-                        .into_any_element(),
+                                )))
+                        });
+                        div().flex_1().min_h_0().child(panes).into_any_element()
+                    }
                 }
             }
             None => v_flex()
@@ -3922,10 +3952,13 @@ impl Render for MainView {
                     }
                 }),
             )
-            // Before a click takes the keys from a pane.
-            .capture_any_mouse_down(
-                cx.listener(|this, _, window, cx| this.front_mut().note_focus(window, cx)),
-            )
+            .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                if event.click_count == 1 {
+                    this.title_pressed = false;
+                }
+                // Before a click takes the keys from a pane.
+                this.front_mut().note_focus(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &Open, window, cx| this.choose_files(window, cx)))
             .on_action(cx.listener(|this, _: &OpenInThisTab, window, cx| {
                 this.choose_for_tab(window, cx);
