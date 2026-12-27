@@ -1,0 +1,73 @@
+//! The commands of README.md that give the command `skylog`. Spec M8-4, AC-8.
+
+use std::{
+    env,
+    ffi::OsString,
+    fs,
+    path::Path,
+    process::{Command, Stdio},
+};
+
+use skylog::args::USAGE;
+
+use crate::{
+    bundle_app::Made,
+    files::temp_dir,
+    readme_parts::{commands, readme, script, section},
+    release_stand_ins::StandIns,
+};
+
+const BIN: &str = "/usr/local/bin";
+const APPLICATIONS: &str = "/Applications";
+
+#[test]
+fn m8_4_ac8_the_commands_of_the_download_give_skylog() {
+    let script = script(&section(&readme(), "Download it"));
+    assert!(script.contains(BIN), "nothing for {BIN}: {script}");
+
+    let made = Made::with(Path::new(env!("CARGO_BIN_EXE_skylog")));
+    let applications = made.path.parent().unwrap();
+    let home = temp_dir();
+    let bin = home.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    let script = script
+        .replace(BIN, bin.to_str().unwrap())
+        .replace(APPLICATIONS, applications.to_str().unwrap());
+
+    // It takes the place of `sudo`, and only runs what it is given.
+    let stand_ins = StandIns::new();
+    stand_ins.add("sudo", "exec \"$@\"");
+    let mut path = OsString::from(stand_ins.bin());
+    path.push(":");
+    path.push(env::var_os("PATH").expect("a PATH"));
+
+    let output = Command::new("/bin/sh")
+        .args(["-e", "-c", &script])
+        .env("PATH", path)
+        .env("HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::null())
+        .output()
+        .expect("start a shell");
+    assert_eq!(output.status.code(), Some(0), "{script}\n{output:?}");
+
+    let skylog = bin.join("skylog");
+    let output = Command::new(&skylog)
+        .arg("--help")
+        .output()
+        .unwrap_or_else(|error| panic!("{skylog:?} does not start: {error}"));
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim_end(), USAGE);
+}
+
+#[test]
+fn m8_4_ac8_sudo_is_only_for_the_folder_of_the_command() {
+    let commands = commands(&readme());
+    let mut count = 0;
+    for command in &commands {
+        let writes = command.contains(BIN);
+        assert_eq!(command.starts_with("sudo "), writes, "{command}");
+        count += usize::from(writes);
+    }
+    assert!(count > 0, "nothing for {BIN} in {commands:#?}");
+}

@@ -148,7 +148,7 @@ async fn ac18_all_are_gone(cx: &mut TestAppContext) {
     assert_eq!(title, "Cannot open 3 files");
     let files: Vec<_> = paths.iter().map(|path| (path, MISSING)).collect();
     assert_lines(&text, &files);
-    ui.assert_tabs(&["skylog"], 0, "all three");
+    ui.assert_tabs(&["Skylog"], 0, "all three");
     ui.assert_saves(&kept, vec![], paths_of, "all three").await;
 
     let path = crate::files::write_file(&dir, "new.log", b"one\ntwo\n");

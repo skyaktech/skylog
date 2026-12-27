@@ -308,6 +308,6 @@ async fn ac25_closing_the_window_closes_all_tabs(cx: &mut TestAppContext) {
         let len = fs::metadata(path).expect("stat the test file").len();
         assert!(len > 0);
     }
-    stays.assert_tabs(&["skylog"], 0, "the other window");
+    stays.assert_tabs(&["Skylog"], 0, "the other window");
     assert!(!stays.has_lower());
 }

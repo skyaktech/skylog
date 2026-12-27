@@ -54,7 +54,7 @@ async fn ac5_a_list_of_one_file_and_of_none(cx: &mut TestAppContext) {
 
     let mut ui = crate::session_ui::open(files::<&Path>(&[]), cx).await;
     ui.assert_no_dialog("no file").await;
-    ui.assert_tabs(&["skylog"], 0, "no file");
+    ui.assert_tabs(&["Skylog"], 0, "no file");
     assert!(ui.log().is_none(), "a log without a file");
     ui.choose_with(OPEN_KEY, &[&paths[0]]);
     ui.assert_gets_tabs(&["a.log"], 0, "a file after that")
@@ -144,7 +144,7 @@ async fn ac7_ac10_no_file_can_be_opened(cx: &mut TestAppContext) {
         &text,
         &gone.each_ref().map(|path| (path.as_path(), MISSING)),
     );
-    ui.assert_tabs(&["skylog"], 0, "all three");
+    ui.assert_tabs(&["Skylog"], 0, "all three");
     assert!(ui.log().is_none(), "a log is shown");
     assert!(!ui.has(TAB_BAR), "a bar of tabs");
 

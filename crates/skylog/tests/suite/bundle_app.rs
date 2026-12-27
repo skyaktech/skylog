@@ -93,7 +93,7 @@ impl Made {
     }
 
     #[track_caller]
-    fn with(binary: &Path) -> Self {
+    pub fn with(binary: &Path) -> Self {
         let dir = temp_dir();
         let output = run(script(binary).arg(dir.path()));
         assert_made(&output, dir.path());

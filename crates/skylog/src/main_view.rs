@@ -94,7 +94,7 @@ pub const DROP_ZONE: &str = "drop-zone";
 /// The two panes, one above the other.
 const PANES: &str = "panes";
 
-const TITLE: &str = "skylog";
+const TITLE: &str = "Skylog";
 const TAB_BAR_HEIGHT: Pixels = px(30.);
 /// A tab is as wide as its title needs, within these. The widest fits in the
 /// smallest window.
@@ -3863,7 +3863,7 @@ fn current_hit_color(cx: &App) -> Hsla {
 fn reason(error: &OpenError) -> String {
     match error {
         OpenError::NotAFile => "It is not a regular file.".into(),
-        OpenError::Utf16 => "It is UTF-16, which skylog cannot read yet.".into(),
+        OpenError::Utf16 => "It is UTF-16, which Skylog cannot read yet.".into(),
         OpenError::Io(error) => match error.kind() {
             io::ErrorKind::NotFound => "The file does not exist.".into(),
             io::ErrorKind::PermissionDenied => "You do not have permission to read it.".into(),

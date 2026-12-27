@@ -73,7 +73,7 @@ async fn ac1_a_window_with_a_file_has_one_tab_and_no_bar(cx: &mut TestAppContext
 async fn ac1_a_window_without_a_file_has_one_tab_and_no_bar(cx: &mut TestAppContext) {
     init_unwatched(cx);
     let mut ui = window(Mode::Split, Options::default(), cx).await;
-    ui.assert_tabs(&["skylog"], 0, "without a file");
+    ui.assert_tabs(&["Skylog"], 0, "without a file");
     assert!(ui.shows("No file open"));
 }
 
@@ -82,7 +82,7 @@ async fn ac1_a_window_with_a_generated_log_has_one_tab_and_no_bar(cx: &mut TestA
     init_unwatched(cx);
     let mut ui = window(Mode::Split, generated(1_000), cx).await;
     ui.wait_for_status("1,000 lines").await;
-    ui.assert_tabs(&["skylog: 1000 generated lines"], 0, "a generated log");
+    ui.assert_tabs(&["Skylog: 1000 generated lines"], 0, "a generated log");
     assert_eq!(layout(&mut ui), plain());
 }
 
@@ -141,7 +141,7 @@ async fn ac3_the_title_after_the_first_file_and_after_closing(cx: &mut TestAppCo
     let (_dir, paths) = log_files(3);
     init_unwatched(cx);
     let mut ui = window(Mode::Split, Options::default(), cx).await;
-    assert_eq!(ui.title(), "skylog");
+    assert_eq!(ui.title(), "Skylog");
     ui.choose_with(OPEN_KEY, &[&paths[0]]);
     ui.wait_for_tabs(&["a.log"], 0).await;
     assert_eq!(ui.title(), "a.log", "the first file");

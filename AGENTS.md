@@ -8,6 +8,11 @@
 - `crates/skylog`: the app. `src/main.rs` only parses arguments.
 - `LogView` (`crates/skylog/src/log_view.rs`) uses plain gpui, no gpui-kit components.
 
+## README
+
+- README.md is for users, and has `cargo` only in `Build it`. What a developer needs goes to CONTRIBUTING.md or to this file.
+- A spec that changes what a user sees updates README.md, with `skylog` as the command and `Skylog` as the name.
+
 ## Checks
 
 | Stage | Command |
