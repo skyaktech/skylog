@@ -103,4 +103,8 @@ mod tabs_front;
 mod tabs_open;
 mod tabs_switch;
 mod tabs_ui;
+mod urls_queue;
+mod urls_start;
+mod urls_take;
+mod urls_ui;
 mod window_size;

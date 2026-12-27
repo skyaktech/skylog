@@ -26,7 +26,9 @@ use crate::{
     open_files, rule_store, session_store,
 };
 
-pub use crate::instance::{instance_folder, take, take_requests};
+pub use crate::instance::{
+    UrlQueue, instance_folder, take, take_requests, take_urls, take_urls_from,
+};
 pub use crate::rule_store::{highlighters_path, keep_highlighters, rules, set_rules};
 pub use crate::session_store::{keep_session, session_path};
 
@@ -97,34 +99,41 @@ pub fn run(mut options: Options) {
             Claim::Alone(_) => None,
         },
     };
-    gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
-        .run(move |cx| {
-            init(cx);
-            watch_files(FollowOptions::default(), cx);
-            // A generated log is for measuring and trying: without the rules of
-            // the user, and nothing that is done there gets into their file.
-            let generated = matches!(options.start, Start::Generated { .. });
-            let home = home.as_deref().map(Path::new);
-            if !generated && let Some(home) = home {
-                keep_highlighters(highlighters_path(home), cx);
+    let application = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
+    // Before it runs: at a start for a file, macOS gives the URLs before the
+    // app has finished launching.
+    let urls = UrlQueue::default();
+    application.on_open_urls({
+        let urls = urls.clone();
+        move |given| urls.put(given)
+    });
+    application.run(move |cx| {
+        init(cx);
+        watch_files(FollowOptions::default(), cx);
+        // A generated log is for measuring and trying: without the rules of
+        // the user, and nothing that is done there gets into their file.
+        let generated = matches!(options.start, Start::Generated { .. });
+        let home = home.as_deref().map(Path::new);
+        if !generated && let Some(home) = home {
+            keep_highlighters(highlighters_path(home), cx);
+        }
+        if let Some(path) = session_path(&options, home) {
+            keep_session(path, cx);
+        }
+        if let Some(listener) = listener {
+            take_requests(listener, cx);
+        }
+        take_urls_from(urls, cx);
+        let window = open(options, cx);
+        cx.spawn(async move |cx| {
+            if let Err(error) = window.await {
+                eprintln!("skylog: cannot open a window: {error:#}");
+                cx.update(|cx| instance::quit(cx));
             }
-            if let Some(path) = session_path(&options, home) {
-                keep_session(path, cx);
-            }
-            if let Some(listener) = listener {
-                take_requests(listener, cx);
-            }
-            let window = open(options, cx);
-            cx.spawn(async move |cx| {
-                if let Err(error) = window.await {
-                    eprintln!("skylog: cannot open a window: {error:#}");
-                    cx.update(|cx| instance::quit(cx));
-                }
-            })
-            .detach();
-            cx.activate(true);
-        });
+        })
+        .detach();
+        cx.activate(true);
+    });
 }
 
 /// What a start asks of the skylog that runs, which may be in another folder.
