@@ -156,7 +156,7 @@ pub struct MainView {
     keeping: Option<Keeping>,
     /// Follows the light or dark appearance of the window, whether it is in
     /// front, the theme and the rules.
-    _subscriptions: [Subscription; 4],
+    _subscriptions: [Subscription; 5],
 }
 
 /// How the session of the window is kept.
@@ -658,6 +658,11 @@ impl MainView {
                     app::window_came_to_front(window.window_handle().window_id(), cx);
                     this.front().sync_menus(cx);
                 }
+            }),
+            // What had the keys is gone, as the button of a chip that was
+            // removed with them. A window where nothing has them hears no key.
+            cx.on_focus_lost(window, |this, window, cx| {
+                this.front_mut().take_lost_keys(window, cx);
             }),
             cx.observe_global_in::<Theme>(window, |this, _, cx| {
                 for tab in &mut this.tabs {
@@ -1803,6 +1808,21 @@ impl Tab {
         if mem::take(&mut self.keys_due) || off_screen {
             self.focus_last_pane(window, cx);
         }
+    }
+
+    /// Gives the keys to the pane that had them last, or to the window without
+    /// a log, as nothing has them. A dialog sees to its own.
+    fn take_lost_keys(&mut self, window: &mut Window, cx: &mut Context<MainView>) {
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        if self.log.is_some() {
+            self.focus_last_pane(window, cx);
+        } else {
+            self.focus_handle.focus(window, cx);
+        }
+        // gpui draws no frame for keys that are given after they were lost.
+        window.defer(cx, |window, _| window.refresh());
     }
 
     /// Remembers which pane has the keys, before something else takes them.
