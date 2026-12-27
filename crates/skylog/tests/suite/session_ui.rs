@@ -12,6 +12,7 @@ use std::{
     fs,
     os::unix::fs::MetadataExt as _,
     path::{Path, PathBuf},
+    process::Command,
     time::Duration,
 };
 
@@ -98,6 +99,13 @@ pub struct Written {
     inode: u64,
     changed: (i64, i64),
     text: Vec<u8>,
+}
+
+/// The number of a process that has ended.
+pub fn ended_process() -> u32 {
+    let mut child = Command::new("true").spawn().expect("start a process");
+    child.wait().expect("wait for the process");
+    child.id()
 }
 
 // Sessions
@@ -400,6 +408,13 @@ pub fn end(ui: Ui) {
     ui.close();
     cx.executor().advance_clock(LONG);
     cx.run_until_parked();
+}
+
+/// Quits the app as one whose time to quit is up at once: gpui waits a moment
+/// for what the app still does in the background, and a busy disk takes longer.
+pub fn end_at_once(cx: &TestAppContext) {
+    cx.executor().set_block_on_ticks(0..=0);
+    cx.quit();
 }
 
 /// Asserts that the window has one tab, which is empty, for a while.

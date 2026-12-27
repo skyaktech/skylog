@@ -17,6 +17,7 @@ use crate::follow_ui::{WATCH, init_unwatched, window};
 use crate::match_ui::split_table;
 use crate::rules_ui::{Rules as _, alerts, case, close_alert, off, regex, rule, whole};
 use crate::scan_ui::Mode;
+use crate::session_ui::{end_at_once, ended_process};
 use crate::split_ui::Pane;
 
 use RuleColor::{Blue, Green, Red, Teal};
@@ -235,6 +236,29 @@ async fn ac18_a_second_start(cx: &mut TestAppContext, later: &mut TestAppContext
     ui.settle();
     let mut again = start(&path, later).await;
     assert_eq!(again.rules(), rules);
+}
+
+#[gpui_kit::test]
+async fn the_last_change_is_in_the_file_before_the_app_ends(cx: &mut TestAppContext) {
+    let dir = temp_dir();
+    let path = dir.path().join(FILE);
+    let _ui = start(&path, cx).await;
+    let rules = [rule("disk", Blue)];
+    // Runs no task of the app.
+    cx.update(|cx| app::set_rules(rules.to_vec(), cx));
+    end_at_once(cx);
+    let text = fs::read_to_string(&path).expect("read the rules");
+    assert_eq!(from_json(&text).expect("the rules"), rules);
+    assert_eq!(names_in(dir.path()), [FILE]);
+}
+
+#[gpui_kit::test]
+async fn what_an_earlier_app_left_behind_is_removed(cx: &mut TestAppContext) {
+    let dir = temp_dir();
+    let path = write_file(&dir, FILE, to_json(&[]).as_bytes());
+    write_file(&dir, &format!("{FILE}.{}.new", ended_process()), b"{");
+    let _ui = start(&path, cx).await;
+    assert_eq!(names_in(dir.path()), [FILE]);
 }
 
 // AC-19

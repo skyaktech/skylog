@@ -6,7 +6,7 @@ use std::{
     fs, io, mem,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::{Arc, Mutex},
+    sync::Arc,
 };
 
 use gpui_kit::{App, AppContext as _, Global, Subscription, Task, Window};
@@ -17,7 +17,7 @@ use skylog_core::{
 
 use crate::{
     highlighters,
-    kept_file::{KeptFile, lock},
+    kept_file::{KeptFile, When, run_last},
     log_view::{Highlight, RuleColors},
     main_view::alert,
 };
@@ -97,7 +97,7 @@ impl Rules {
 
 /// Where the rules are kept.
 struct Keeping {
-    file: Arc<Mutex<KeptFile>>,
+    file: Arc<KeptFile>,
     /// How often the rules changed.
     version: u64,
     /// While the file has yet to get the rules.
@@ -153,16 +153,15 @@ pub fn keep_highlighters(path: PathBuf, cx: &mut App) {
     let quit = cx.on_app_quit(|cx| {
         // What is not in the file yet, or only on its way there.
         let last = next_save(cx).filter(|_| cx.global::<Keeping>().saving.is_some());
-        cx.background_spawn(async move {
-            if let Some(last) = last
-                && let Err(error) = last.run()
-            {
-                eprintln!("skylog: cannot save the highlighters: {error}");
-            }
-        })
+        if let Some(last) = last
+            && let Some(Err(error)) = run_last(move || last.run(When::Quitting))
+        {
+            eprintln!("skylog: cannot save the highlighters: {error}");
+        }
+        Task::ready(())
     });
     cx.set_global(Keeping {
-        file: Arc::new(Mutex::new(KeptFile::new(path))),
+        file: Arc::new(KeptFile::new(path)),
         version: 0,
         saving: None,
         failed: false,
@@ -199,7 +198,9 @@ fn save(cx: &mut App) {
     let task = cx.spawn(async move |cx| {
         while let Some(next) = cx.update(|cx| next_save(cx)) {
             let version = next.version;
-            let result = cx.background_spawn(async move { next.run() }).await;
+            let result = cx
+                .background_spawn(async move { next.run(When::Running) })
+                .await;
             if cx.update(|cx| saved(version, result, cx)) {
                 return;
             }
@@ -220,7 +221,7 @@ fn saved(version: u64, result: io::Result<()>, cx: &mut App) -> bool {
     if let Err(error) = result
         && !failed_before
     {
-        let path = lock(&keeping.file).path().display().to_string();
+        let path = keeping.file.path().display().to_string();
         tell_cannot_save(format!("{path}: {error}"), cx);
     }
     is_last
@@ -243,7 +244,7 @@ fn tell_cannot_save(text: String, cx: &mut App) {
 
 /// The rules as they are now, on their way to the file.
 struct Save {
-    file: Arc<Mutex<KeptFile>>,
+    file: Arc<KeptFile>,
     version: u64,
     text: String,
 }
@@ -259,7 +260,7 @@ fn next_save(cx: &App) -> Option<Save> {
 }
 
 impl Save {
-    fn run(self) -> io::Result<()> {
-        lock(&self.file).write(self.version, &self.text)
+    fn run(self, when: When) -> io::Result<()> {
+        self.file.write(self.version, &self.text, when)
     }
 }

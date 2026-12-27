@@ -7,9 +7,7 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
-use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Entity, Global, Subscription, Task, WeakEntity, Window,
-};
+use gpui_kit::{AnyWindowHandle, App, Entity, Global, Subscription, Task, WeakEntity, Window};
 use skylog_core::instance::{Listener, Listening, Request};
 
 use crate::{args::Options, main_view::MainView, news::News, session_store};
@@ -83,13 +81,10 @@ pub fn take_requests(listener: Listener, cx: &mut App) {
         }
     });
     let quit = cx.on_app_quit(|cx| {
-        let saved = session_store::save_at_quit(cx);
-        // The next skylog that has the folder reads the session.
-        let listening = cx.global_mut::<Taking>().listening.take();
-        cx.background_spawn(async move {
-            saved.await;
-            drop(listening);
-        })
+        session_store::save_at_quit(cx);
+        // Only now, as the next skylog that has the folder reads the session.
+        cx.global_mut::<Taking>().listening = None;
+        Task::ready(())
     });
     cx.set_global(Taking {
         listening: Some(listening),
