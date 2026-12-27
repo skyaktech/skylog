@@ -34,7 +34,7 @@ use gpui_kit::{
         status_bar::StatusBar,
         v_flex,
     },
-    div, font, hsla,
+    container_query, div, font, hsla,
     prelude::*,
     px,
 };
@@ -110,6 +110,8 @@ const MATCH_OPACITY: f32 = 0.35;
 /// How far above the line between the panes the border is caught. The upper
 /// pane ends above that, so that its scrollbar is not covered.
 const BORDER_REACH: Pixels = px(4.);
+/// How high each pane is at least, if there is room for both.
+const MIN_PANE_HEIGHT: Pixels = px(100.);
 
 /// The most bytes of selected text that Cmd-F puts in the find field.
 const FIND_LIMIT: usize = 1_000;
@@ -3870,24 +3872,25 @@ impl Render for MainView {
                 let no_match = log.shows_no_match();
                 match log.shown_lower() {
                     None => pane(LOG_PANE, &log.view, no_match, false).into_any_element(),
-                    Some(lower) => div()
-                        .flex_1()
-                        .min_h_0()
-                        .child(
+                    Some(lower) => {
+                        let (upper, lower) = (log.view.clone(), lower.view.clone());
+                        let state = tab.panes.clone();
+                        let panes = container_query(move |room, _, _| {
+                            let least = MIN_PANE_HEIGHT.min(room.height / 2.);
+                            let panel = || resizable_panel().size_range(least..Pixels::MAX);
                             v_resizable(PANES)
-                                .with_state(&tab.panes)
-                                .child(
-                                    resizable_panel().child(pane(LOG_PANE, &log.view, false, true)),
-                                )
+                                .with_state(&state)
+                                .child(panel().child(pane(LOG_PANE, &upper, false, true)))
                                 // The line of the border lies between the panes.
-                                .child(resizable_panel().pt(px(1.)).child(pane(
+                                .child(panel().pt(px(1.)).child(pane(
                                     MATCHES_PANE,
-                                    &lower.view,
+                                    &lower,
                                     no_match,
                                     true,
-                                ))),
-                        )
-                        .into_any_element(),
+                                )))
+                        });
+                        div().flex_1().min_h_0().child(panes).into_any_element()
+                    }
                 }
             }
             None => v_flex()

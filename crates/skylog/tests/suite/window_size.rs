@@ -1,12 +1,18 @@
 //! The smallest size of the window. Spec 23-2, AC-18.
 
-use gpui_kit::{ScrollDelta, TestAppContext, point, px, size, test::TestWindowExt as _};
+use gpui_kit::{Pixels, ScrollDelta, TestAppContext, point, px, size, test::TestWindowExt as _};
 use skylog::{
     app::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH},
     filter_bar::{BAR, CHIP, SWITCH},
+    find_bar,
+    main_view::STATUS_LEFT,
 };
 
+use crate::files::{numbered, write_file};
 use crate::filter_ui::{Chip, Ui, bar_and_log};
+use crate::find_ui::Find as _;
+use crate::split_ui::{Pane, Split as _, kept};
+use crate::tabs_ui::Tabs as _;
 
 const CHIPS: usize = 50;
 
@@ -53,4 +59,105 @@ async fn ac18_fifty_chips_in_the_smallest_window(cx: &mut TestAppContext) {
 
     ui.click_chip(CHIPS - 1);
     assert!(!ui.chip(CHIPS - 1).on, "the last chip could not be clicked");
+}
+
+// Both panes of a split window. Spec M3-3, AC-10
+
+fn make_smallest(ui: &mut Ui) {
+    let smallest = size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT));
+    ui.cx.simulate_window_resize(ui.window, smallest);
+}
+
+/// Asserts that the panes are equally high and that nothing lies over them:
+/// the lower one ends above the find bar, or else above the status bar.
+#[track_caller]
+fn assert_between_the_bars(ui: &mut Ui, when: &str) {
+    let below: Pixels = ui.read(|window, _| {
+        let find = window.try_find(find_bar::BAR).map(|bar| bar.bounds().top());
+        find.unwrap_or_else(|| window.find(STATUS_LEFT).bounds().top())
+    });
+    let [upper, lower] = Pane::BOTH.map(|pane| ui.bounds_of(pane));
+    assert!(
+        lower.bottom() <= below,
+        "{when}: the lower pane is at {lower:?}, what is below it at {below:?}"
+    );
+    assert!(
+        upper.bottom() <= lower.top() && upper.size.height > px(0.),
+        "{when}: the panes are at {upper:?} and {lower:?}"
+    );
+    let apart = f32::from(upper.size.height - lower.size.height).abs();
+    assert!(
+        apart <= 1.0,
+        "{when}: the panes are at {upper:?} and {lower:?}"
+    );
+}
+
+/// Asserts that End in the lower pane brings its last line, numbered
+/// `number`, into sight.
+#[track_caller]
+fn assert_end_in_sight(ui: &mut Ui, number: u64) {
+    let first = ui.numbers_in(Pane::Lower)[0];
+    ui.click_number_in(Pane::Lower, first);
+    ui.press("end");
+    ui.settle();
+    assert!(ui.focused(Pane::Lower), "the lower pane has no keys");
+    let row = ui.on_number_in(Pane::Lower, number);
+    let bounds = ui.bounds_of(Pane::Lower);
+    assert!(
+        bounds.contains(&row),
+        "line {number} is at {row:?}, the pane at {bounds:?}"
+    );
+}
+
+#[gpui_kit::test]
+async fn ac10_the_panes_below_many_chips_in_the_smallest_window(cx: &mut TestAppContext) {
+    let (_dir, mut ui) = kept(1_000, cx).await;
+    for index in 0..11 {
+        ui.add(&Chip::include(&format!("chip number {index}")));
+    }
+    ui.press("escape");
+    ui.wait_until_scanned().await;
+    let before = Pane::BOTH.map(|pane| ui.bounds_of(pane));
+    make_smallest(&mut ui);
+    // Already in the first frame.
+    assert_between_the_bars(&mut ui, "in the first frame");
+    ui.settle();
+    assert_between_the_bars(&mut ui, "at rest");
+    assert_end_in_sight(&mut ui, 1_000);
+
+    // There is no room to move the border.
+    let height = ui.upper_height();
+    for to in [130., 300.] {
+        ui.drag_border_to(to);
+        ui.settle();
+        let now = ui.upper_height();
+        assert!((now - height).abs() <= 1.0, "{now} px high, from {height}");
+    }
+
+    ui.cx
+        .simulate_window_resize(ui.window, size(px(1100.), px(760.)));
+    ui.settle();
+    for (pane, before) in Pane::BOTH.into_iter().zip(before) {
+        let now = ui.bounds_of(pane);
+        let apart = f32::from(now.size.height - before.size.height).abs();
+        assert!(apart <= 1.0, "{pane:?} is at {now:?}, before at {before:?}");
+    }
+}
+
+#[gpui_kit::test]
+async fn ac10_the_panes_between_tabs_and_the_find_bar_in_the_smallest_window(
+    cx: &mut TestAppContext,
+) {
+    let (dir, mut ui) = kept(1_000, cx).await;
+    let other = write_file(&dir, "other.log", &numbered("other", 10));
+    ui.open_tabs(&[other]).await;
+    ui.go_to_tab(0);
+    make_smallest(&mut ui);
+    ui.settle();
+    ui.press("cmd-f");
+    assert!(ui.bar_open(), "no find bar");
+    assert_between_the_bars(&mut ui, "in the first frame");
+    ui.settle();
+    assert_between_the_bars(&mut ui, "at rest");
+    assert_end_in_sight(&mut ui, 1_000);
 }
