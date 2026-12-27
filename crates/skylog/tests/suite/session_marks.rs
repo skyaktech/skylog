@@ -1,7 +1,11 @@
 //! The marks that come back, and those that are not kept. Spec M7-2, AC-10 and
-//! AC-14.
+//! AC-14. Then marks of a file that was away while the session was saved.
 
-use std::{fs::OpenOptions, io::Write as _};
+use std::{
+    fs::{self, OpenOptions, Permissions},
+    io::Write as _,
+    os::unix::fs::PermissionsExt as _,
+};
 
 use gpui_kit::TestAppContext;
 use skylog_core::session::{Session, TabSession};
@@ -128,4 +132,85 @@ async fn ac14_a_mark_on_a_line_that_is_not_there(cx: &mut TestAppContext) {
         ui.assert_marked(&[1_000], &when("the second tab"));
         end(ui);
     }
+}
+
+/// How the file is away for a moment.
+#[derive(Clone, Copy, Debug)]
+enum Away {
+    Renamed,
+    Unreadable,
+}
+
+/// The file of a tab is away while the session is saved, for what was done in
+/// another tab. Then it is back, and nothing changes until the app quits.
+async fn assert_kept_when_away(away: Away, cx: &mut TestAppContext) {
+    let when = format!("{away:?}");
+    let dir = temp_dir();
+    let paths = [tenths(&dir, "a.log"), tenths(&dir, "b.log")];
+    let kept = Kept::new();
+    let mut cx = cx.new_app();
+    let mut ui = first_app(&kept.path, &paths, &mut cx).await;
+    ui.go_to_tab(0);
+    ui.mark_at(Pane::Upper, 500);
+    let before = [vec![(500, 500)], vec![]];
+    let marks = |session: Session| [marks_of(0)(session.clone()), marks_of(1)(session)];
+    ui.assert_saves(&kept, before, marks, &when).await;
+    let (top, _) = ui.tops();
+    assert!(top > 1, "{when}: line 500 is on screen from line {top} on");
+
+    let beside = dir.path().join("away.log");
+    let mode = |mode| fs::set_permissions(&paths[0], Permissions::from_mode(mode)).unwrap();
+    match away {
+        Away::Renamed => fs::rename(&paths[0], &beside).unwrap(),
+        Away::Unreadable => mode(0o000),
+    }
+    ui.go_to_tab(1);
+    ui.press_margin(Pane::Upper, 2);
+    let after = [vec![(500, 500)], vec![(2, 2)]];
+    ui.assert_saves(&kept, after, marks, &when).await;
+    match away {
+        Away::Renamed => fs::rename(&beside, &paths[0]).unwrap(),
+        Away::Unreadable => mode(0o644),
+    }
+    end(ui);
+
+    let mut ui = start(&kept.path, &cx).await;
+    ui.wait_until_back(&paths, 1, &[], &when).await;
+    ui.show(0, &paths[0], &[]).await;
+    ui.assert_marked(&[500], &when);
+    ui.assert_top(Pane::Upper, top, &when);
+    end(ui);
+}
+
+#[gpui_kit::test]
+async fn marks_stay_when_the_file_was_away_during_a_save(cx: &mut TestAppContext) {
+    for away in [Away::Renamed, Away::Unreadable] {
+        assert_kept_when_away(away, cx).await;
+    }
+}
+
+/// As [`assert_kept_when_away`], but another file is there when the app
+/// starts again.
+#[gpui_kit::test]
+async fn marks_go_when_another_file_came_after_it_was_away(cx: &mut TestAppContext) {
+    let dir = temp_dir();
+    let paths = [tenths(&dir, "a.log"), tenths(&dir, "b.log")];
+    let kept = Kept::new();
+    let mut ui = first_app(&kept.path, &paths, cx).await;
+    ui.go_to_tab(0);
+    ui.press_margin(Pane::Upper, 5);
+    ui.assert_saves(&kept, vec![(5, 5)], marks_of(0), "a mark")
+        .await;
+    fs::remove_file(&paths[0]).unwrap();
+    ui.go_to_tab(1);
+    ui.press_margin(Pane::Upper, 2);
+    ui.assert_saves(&kept, vec![(2, 2)], marks_of(1), "the file is away")
+        .await;
+    write_file(&dir, "a.log", &numbered("another", 2_000));
+    end(ui);
+
+    let mut ui = start(&kept.path, cx).await;
+    ui.wait_until_back(&paths, 1, &[], "a start").await;
+    ui.show(0, &paths[0], &[]).await;
+    ui.assert_marked(&[], "another file");
 }

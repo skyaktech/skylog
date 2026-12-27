@@ -6706,6 +6706,7 @@ dependencies = [
  "gpui",
  "gpui-kit",
  "gpui_platform",
+ "rustix",
  "skylog-core",
  "tempfile",
 ]

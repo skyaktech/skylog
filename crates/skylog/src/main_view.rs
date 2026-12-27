@@ -156,7 +156,7 @@ pub struct MainView {
     keeping: Option<Keeping>,
     /// Follows the light or dark appearance of the window, whether it is in
     /// front, the theme and the rules.
-    _subscriptions: [Subscription; 4],
+    _subscriptions: [Subscription; 5],
 }
 
 /// How the session of the window is kept.
@@ -390,6 +390,9 @@ struct Log {
     previous: Applied,
     combining: Option<Combining>,
     fixed: Option<Fixed>,
+    /// Where the upper pane was when the lower one went. It has more height
+    /// since then, and may not get as far down.
+    upper_was: Option<Place>,
     /// What the chips that are on color in the panes, and the version and
     /// color of each.
     highlights: (Vec<(u64, Hsla)>, Vec<Highlight>),
@@ -655,6 +658,11 @@ impl MainView {
                     app::window_came_to_front(window.window_handle().window_id(), cx);
                     this.front().sync_menus(cx);
                 }
+            }),
+            // What had the keys is gone, as the button of a chip that was
+            // removed with them. A window where nothing has them hears no key.
+            cx.on_focus_lost(window, |this, window, cx| {
+                this.front_mut().take_lost_keys(window, cx);
             }),
             cx.observe_global_in::<Theme>(window, |this, _, cx| {
                 for tab in &mut this.tabs {
@@ -1132,8 +1140,9 @@ impl MainView {
                 };
                 let Some(save) = save else { return };
                 let version = save.version();
-                cx.background_spawn(async move { save.run() }).await;
-                cx.update(|cx| session_store::saved(version, cx));
+                if cx.background_spawn(async move { save.run() }).await {
+                    cx.update(|cx| session_store::saved(version, cx));
+                }
             }
         }));
     }
@@ -1571,8 +1580,9 @@ impl Tab {
                     view.update(cx, |view, cx| view.keep_at_end(follow, cx));
                 }
             }
+            // Nothing of before moves a pane.
+            log.upper_was = None;
             if !follow {
-                // Nothing of before moves a pane.
                 log.fixed = None;
                 if let Some(lower) = &mut log.lower {
                     lower.fixed = None;
@@ -1632,6 +1642,10 @@ impl Tab {
     /// of the upper pane.
     fn bring_lower(&mut self, window: &mut Window, cx: &mut Context<MainView>) {
         let Some(log) = &mut self.log else { return };
+        // The upper pane has the height it had then again.
+        if let Some(place) = log.upper_was.take() {
+            log.view.update(cx, |view, cx| view.put_back(place, cx));
+        }
         let upper = log.view.read(cx);
         // It waits at its first line for its own top line.
         let anchor = match log.returning_top(Pane::Matches, cx) {
@@ -1703,12 +1717,19 @@ impl Tab {
 
     /// Takes the lower pane off screen, and gives its keys to the upper pane.
     fn hide_lower(&mut self, window: &mut Window, cx: &mut Context<MainView>) {
+        let follow = self.follow;
         let Some(log) = &mut self.log else { return };
         log.returning.lower = None;
-        let upper_moves = log.view.read(cx).moves();
+        let upper = log.view.read(cx);
+        let upper_moves = upper.moves();
+        // Not while it has yet to get to its place, or is kept at the end.
+        let is_placed = log.returning_top(Pane::Log, cx).is_none()
+            && log.fixed.as_ref().is_none_or(|fixed| fixed.placed);
+        let place = (is_placed && !follow).then(|| upper.place());
         let Some(lower) = log.lower.as_mut().filter(|lower| lower.shown) else {
             return;
         };
+        log.upper_was = place;
         let view = lower.view.read(cx);
         let fixed = lower
             .fixed
@@ -1787,6 +1808,21 @@ impl Tab {
         if mem::take(&mut self.keys_due) || off_screen {
             self.focus_last_pane(window, cx);
         }
+    }
+
+    /// Gives the keys to the pane that had them last, or to the window without
+    /// a log, as nothing has them. A dialog sees to its own.
+    fn take_lost_keys(&mut self, window: &mut Window, cx: &mut Context<MainView>) {
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        if self.log.is_some() {
+            self.focus_last_pane(window, cx);
+        } else {
+            self.focus_handle.focus(window, cx);
+        }
+        // gpui draws no frame for keys that are given after they were lost.
+        window.defer(cx, |window, _| window.refresh());
     }
 
     /// Remembers which pane has the keys, before something else takes them.
@@ -2356,6 +2392,7 @@ impl Tab {
             previous: Applied::default(),
             combining: None,
             fixed: None,
+            upper_was: None,
             highlights: Default::default(),
             hits: None,
             marks: Rc::default(),
@@ -2807,6 +2844,7 @@ impl Log {
         self.previous = Applied::default();
         self.combining = None;
         self.fixed = None;
+        self.upper_was = None;
         self.returning = ReturningLines::default();
         let source = self.base.source();
         self.view.update(cx, |view, cx| view.start_over(source, cx));

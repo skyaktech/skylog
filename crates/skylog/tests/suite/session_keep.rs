@@ -2,7 +2,8 @@
 //! AC-9 and AC-11.
 
 use std::{
-    fs,
+    fs::{self, Permissions},
+    os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
 };
 
@@ -521,5 +522,26 @@ async fn ac11_a_file_that_cannot_be_written(cx: &mut TestAppContext) {
     ui.assert_tabs(&["a.log", "b.log"], 0, "the tabs");
     assert_eq!(ui.chip(0).count, "11", "the chip");
     assert_eq!(names_in(&kept.path), ["inside"], "the folder");
+    assert_eq!(kept.names(), ["session.json"], "what is beside it");
+}
+
+#[gpui_kit::test]
+async fn what_could_not_be_written_is_written_when_the_app_quits(cx: &mut TestAppContext) {
+    let (_dir, paths) = log_files(1);
+    let kept = Kept::new();
+    let mode = |mode| fs::set_permissions(kept.dir.path(), Permissions::from_mode(mode)).unwrap();
+    let mut ui = first_app(&kept.path, &paths, cx).await;
+    ui.long_rest().await;
+    let before = kept.written();
+
+    mode(0o555);
+    ui.press_margin(Pane::Upper, 5);
+    ui.assert_untouched(&kept, &before, "the folder is read-only")
+        .await;
+    mode(0o755);
+    end(ui);
+    cx.quit();
+    cx.run_until_parked();
+    assert_eq!(kept.read().tabs[0].marks, [(5, 5)], "the marks");
     assert_eq!(kept.names(), ["session.json"], "what is beside it");
 }

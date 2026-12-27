@@ -3,11 +3,19 @@
 //!
 //! Line numbers are those on screen, counted from 1.
 
-use gpui_kit::TestAppContext;
+use gpui_kit::{ElementId, TestAppContext, point, px, test::TestWindowExt as _};
+use skylog::{
+    filter_bar::{CHIP, REMOVE},
+    log_view::TickKind,
+    main_view::{TAB, TAB_CLOSE},
+};
 use skylog_core::selection::TextPosition;
 
 use crate::filter_ui::{Chip, Ui, menu_item};
+use crate::marks_ui::Marks as _;
+use crate::minimap_ui::Minimap as _;
 use crate::split_ui::{Pane, Split as _, joined, kept, wide_kept, wide_line};
+use crate::tabs_ui::{Tabs as _, tabs};
 
 /// The numbers of the lines that the chip `keep` shows, of `lines` lines.
 fn kept_numbers(lines: u64) -> Vec<u64> {
@@ -258,4 +266,116 @@ async fn ac15_from_the_lower_pane_that_went_the_upper_pane(cx: &mut TestAppConte
     ui.press("escape");
     ui.settle();
     assert!(ui.focused(Pane::Upper), "Escape after the lower pane went");
+}
+
+/// The spec has a press of the left button in a pane give it the keys, and a
+/// scrollbar is part of its pane.
+#[gpui_kit::test]
+async fn ac12_a_press_on_a_scrollbar_gives_its_pane_the_keys(cx: &mut TestAppContext) {
+    let (_dir, mut ui) = wide_kept(1_000, cx).await;
+    ui.mark_at(Pane::Upper, 601);
+    for pane in Pane::BOTH {
+        let tick = ui.tick(pane, TickKind::Mark).bounds.center();
+        let thumb = ui.thumb(pane).center();
+        let track = ui.track(pane);
+        let bottom = {
+            let view = ui.pane(pane);
+            ui.read(|_, cx| view.read(cx).frame().and_then(|frame| frame.bottom_thumb))
+        };
+        for (at, what) in [
+            (tick, "a tick"),
+            (thumb, "the thumb"),
+            (
+                point(track.center().x, track.bottom() - px(2.0)),
+                "the track",
+            ),
+            (bottom.expect("wide lines").center(), "the bottom thumb"),
+        ] {
+            press_in(&mut ui, pane.other());
+            ui.press_at(at);
+            assert!(ui.focused(pane), "{what} of the {pane:?} pane");
+
+            ui.focus_field();
+            ui.press_at(at);
+            assert!(
+                ui.focused(pane),
+                "{what} of the {pane:?} pane, from the field"
+            );
+        }
+        ui.scroll_in(pane, 0, 0.0);
+        let before = ui.position_in(pane);
+        let other = ui.position_in(pane.other());
+        ui.press("pagedown");
+        assert_ne!(ui.position_in(pane), before, "Page Down, {pane:?}");
+        assert_eq!(ui.position_in(pane.other()), other, "Page Down, the other");
+    }
+}
+
+// What had the keys is gone
+
+/// Presses `key` from the filter field on, until the button `id` inside
+/// `scope` has the keys, and then Space.
+#[track_caller]
+fn press_button(ui: &mut Ui, key: &str, scope: impl Into<ElementId>, id: &'static str, when: &str) {
+    let scope = scope.into();
+    ui.focus_field();
+    for _ in 0..30 {
+        ui.press(key);
+        let has_keys = ui.read(|window, _| {
+            let button = window.within(scope.clone()).find(id);
+            button.focused() == Some(true)
+        });
+        if has_keys {
+            ui.press("space");
+            ui.settle();
+            return;
+        }
+    }
+    panic!("{when}: {key} did not get to the button");
+}
+
+/// Asserts that `pane` has the keys, and that those of the window work too.
+async fn assert_keys_work(ui: &mut Ui, pane: Pane, when: &str) {
+    ui.settle();
+    assert!(ui.focused(pane), "{when}: the {pane:?} pane has no keys");
+    let before = ui.position_in(pane);
+    ui.press("pagedown");
+    assert_ne!(ui.position_in(pane), before, "{when}: Page Down");
+    ui.press("cmd-alt-f");
+    assert!(ui.field_focused(), "{when}: Cmd-Option-F");
+    ui.press("escape");
+    ui.settle();
+    assert!(ui.focused(pane), "{when}: Escape");
+}
+
+#[gpui_kit::test]
+async fn a_chip_that_is_removed_with_the_keys_gives_them_to_the_pane(cx: &mut TestAppContext) {
+    let (_dir, mut ui) = kept(1_000, cx).await;
+    ui.add(&Chip::include("1"));
+    ui.press("escape");
+    ui.wait_for_lower_at_least(335).await;
+    for (pane, left) in [(Pane::Lower, 1), (Pane::Upper, 0)] {
+        press_in(&mut ui, pane);
+        let when = format!("{left} chips left");
+        press_button(&mut ui, "tab", (CHIP, left), REMOVE, &when);
+        assert_eq!(ui.chip_count(), left, "{when}");
+        assert_eq!(ui.has_lower(), left > 0, "{when}");
+        if left > 0 {
+            ui.wait_for_lower_count(334).await;
+        }
+        assert_keys_work(&mut ui, pane, &when).await;
+    }
+}
+
+#[gpui_kit::test]
+async fn a_tab_that_is_closed_with_the_keys_gives_them_to_the_pane(cx: &mut TestAppContext) {
+    let (_dir, _, mut ui) = tabs(3, cx).await;
+    ui.go_to_tab(0);
+    ui.wait_for_log_focus().await;
+    for (n, left) in [(2usize, vec!["a.log", "b.log"]), (1, vec!["a.log"])] {
+        let when = format!("tab {n} is closed");
+        press_button(&mut ui, "shift-tab", (TAB, n), TAB_CLOSE, &when);
+        ui.assert_tabs(&left, 0, &when);
+        assert_keys_work(&mut ui, Pane::Upper, &when).await;
+    }
 }

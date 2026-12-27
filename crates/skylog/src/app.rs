@@ -23,7 +23,7 @@ use crate::{
     bench, highlighters, instance,
     log_view::{self, LogView},
     main_view::MainView,
-    rule_store, session_store,
+    open_files, rule_store, session_store,
 };
 
 pub use crate::instance::{instance_folder, take, take_requests};
@@ -146,8 +146,10 @@ struct Watching(FollowOptions);
 impl Global for Watching {}
 
 /// Files that are opened from now on are watched, with these options.
-/// Without it a file is taken as it is when it is opened.
+/// Without it a file is taken as it is when it is opened. Raises the limit of
+/// open files of this process, as each of them takes several.
 pub fn watch_files(options: FollowOptions, cx: &mut App) {
+    open_files::allow_many();
     cx.set_global(Watching(options));
 }
 

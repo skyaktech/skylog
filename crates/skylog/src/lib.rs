@@ -12,6 +12,7 @@ mod kept_file;
 pub mod log_view;
 pub mod main_view;
 mod news;
+mod open_files;
 mod rule_store;
 mod session_store;
 pub mod status;
