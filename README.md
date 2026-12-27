@@ -14,6 +14,13 @@ cargo run --release
 cargo run --release -- --lines 5000
 ```
 
+To make the app, `Skylog.app`, for this Mac:
+
+```sh
+scripts/make-app.sh
+open target/app/Skylog.app
+```
+
 The window has the [tabs of last time](#session), and the files of the command line, [each in a tab](#tabs), with the last one in front. Without either, it offers to open one. `--lines` shows a generated log instead, `--help` tells the rest.
 
 | Keys | Do |

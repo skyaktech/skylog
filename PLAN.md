@@ -13,6 +13,8 @@ Fast viewer for huge log files. Rust + gpui. Successor in spirit to glogg/klogg 
 | License | MIT. klogg is GPL-3: never copy its code |
 | v0.1 | Open, scroll, filter, find, copy, themes, follow, highlighters, marks, tabs, session restore |
 | v0.1 platform | macOS only |
+| App | `Skylog.app`, `tech.skyak.skylog`, for macOS 14.0 and newer on Apple Silicon. The command stays `skylog` |
+| File types | Default for `.log`, offered for any text and for any other file, so that `app.log.1` has it under `Open With` |
 | Running twice | One app per session, by a socket in the folder of the session. A second start hands its files to the first |
 | Word wrap | Scroll model supports it from the start, feature ships later |
 | Later | ANSI colors, search all open files, JSON/columns view, Windows + Linux |
@@ -281,7 +283,7 @@ Riskiest first. Each ends in something runnable. From M1 on, built with skymill,
 | M5 | Follow, rotation, truncation. Following a file that grows is done in core with M5-1, loading one again that is cut, rewritten or replaced with M5-2, the app with M5-3, and with it M5 | Survives append, truncate and replace tests |
 | M6 | Highlighters, marks, minimap. Done: marks with M6-1, highlighters with M6-2, the minimap with M6-3 | Rules saved and reloaded |
 | M7 | Tabs, session restore, CLI args, drag and drop. Done: tabs with M7-1, and with them the menus tell of the tab in front of the window in front (finding 23 of #23), and session restore with M7-2. Several files on the command line, and files dropped on the window, with M7-3. A second `skylog` hands its files to the one that runs with M7-4, and with it M7 | Restart restores files, filters, marks, position |
-| M8 | `.app`/`.dmg`, `.log` association, README, licenses. Done: files that macOS hands to skylog, as at a double click in Finder, get tabs with M8-1. The bundle, which macOS needs for that, is left for M8-2 | Clean Mac installs and runs it |
+| M8 | `.app`/`.dmg`, `.log` association, README, licenses. Done: files that macOS hands to skylog, as at a double click in Finder, get tabs with M8-1. The bundle, which macOS needs for that, with its icon, its file types and the licenses, with M8-2. Signing and the download are left for M8-3 | Clean Mac installs and runs it |
 
 ## After v0.1 (proposed order)
 

@@ -57,6 +57,13 @@ printf 'key end\nscreenshot /tmp/end.png\nquit\n' |
 - The window is hidden then, and a hidden window draws only when a command comes. What the app draws by itself, as lines that come to a followed file, looks late or missing. `GPUI_KIT_DRIVER_FOREGROUND=1` shows the window, and it then draws as for a user.
 - A release build ignores the driver. Add `--config 'profile.release.debug-assertions=true'` to the build.
 
+## The app
+
+- `scripts/make-app.sh [FOLDER]` makes `Skylog.app`, in `target/app` without a folder, and signs it ad hoc. It builds a release, or takes the binary that `SKYLOG_BINARY` names.
+- The icon is `assets/Skylog.icon`, which `actool` compiles. `assets/Info.plist` has the rest of what macOS is told, with the file types. The script fills in the version from `Cargo.toml`.
+- `THIRD-PARTY-LICENSES.txt` is written by `scripts/licenses.sh`, never by hand. Run it when the test of AC-14 in `bundle_licenses.rs` fails, which it does after a dependency has changed. Its settings are `scripts/about.toml`, its template `scripts/about.hbs`.
+- macOS remembers a bundle it has opened. Take one out with `lsregister -u`, so that it is not mixed up with the app in `/Applications`.
+
 ## Rules
 
 - klogg and glogg are GPL. Never copy their code.
