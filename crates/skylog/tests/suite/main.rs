@@ -61,6 +61,7 @@ mod minimap_pass;
 mod minimap_press;
 mod minimap_ui;
 mod outside_drop;
+mod outside_many;
 mod outside_order;
 mod outside_session;
 mod outside_start;

@@ -15,6 +15,7 @@ driver = ["gpui-kit/driver"]
 
 [dependencies]
 gpui-kit.workspace = true
+rustix.workspace = true
 skylog-core.workspace = true
 
 [dev-dependencies]
