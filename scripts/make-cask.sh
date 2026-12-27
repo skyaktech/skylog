@@ -37,17 +37,13 @@ cask "skylog" do
   homepage "https://github.com/skyaktech/skylog"
 
   depends_on arch: :arm64
-  depends_on macos: ">= :sonoma"
+  depends_on macos: :sonoma
 
   app "Skylog.app"
-  binary "skylog.sh", target: "skylog"
-
-  preflight do
-    File.write "#{staged_path}/skylog.sh", <<~EOS
-      #!/bin/sh
-      exec '#{appdir}/Skylog.app/Contents/MacOS/skylog' "\$@"
-    EOS
-  end
+  command_wrapper "skylog", content: <<~EOS
+    #!/bin/sh
+    exec '#{appdir}/Skylog.app/Contents/MacOS/skylog' "\$@"
+  EOS
 
   uninstall quit: "tech.skyak.skylog"
 
