@@ -3,7 +3,7 @@ use std::process::ExitCode;
 use skylog::{app, args};
 
 fn main() -> ExitCode {
-    match args::parse(std::env::args().skip(1)) {
+    match args::parse(std::env::args_os().skip(1)) {
         Ok(args::Command::Run(options)) => {
             app::run(options);
             ExitCode::SUCCESS

@@ -1,4 +1,6 @@
 use std::{
+    ffi::OsString,
+    os::unix::ffi::OsStringExt as _,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -131,6 +133,38 @@ fn ac2_mistakes_of_today_are_explained_as_today() {
 fn ac3_the_usage_names_every_argument() {
     for name in ["FILE", "--lines", "--bench", "--help"] {
         assert!(USAGE.contains(name), "the usage does not name {name}");
+    }
+}
+
+/// As a file system that is not of a Mac may have it.
+#[test]
+fn a_file_whose_name_is_not_text() {
+    let not_text = || OsString::from_vec(b"\xff.log".to_vec());
+    let parse_all = |args: &[OsString]| parse(args.iter().cloned());
+    let file = || Start::File(not_text().into());
+    assert_eq!(parse_all(&[not_text()]), run(file(), None));
+    assert_eq!(parse_all(&["--".into(), not_text()]), run(file(), None));
+    let three = Start::Files(vec!["a.log".into(), not_text().into(), "b.log".into()]);
+    let args = ["a.log".into(), not_text(), "b.log".into()];
+    assert_eq!(parse_all(&args), run(three, None));
+}
+
+#[test]
+fn an_option_that_is_not_text_is_a_mistake() {
+    let not_text = |start: &[u8]| OsString::from_vec([start, b"\xff"].concat());
+    for (args, message) in [
+        (vec![not_text(b"--x")], "unknown argument '--x\u{fffd}'"),
+        (vec![not_text(b"-")], "unknown argument '-\u{fffd}'"),
+        (
+            vec!["--lines".into(), not_text(b"5")],
+            "--lines needs a whole number, not '5\u{fffd}'",
+        ),
+    ] {
+        assert_eq!(
+            parse(args.clone()),
+            Err(message.to_string()),
+            "for {args:?}"
+        );
     }
 }
 
