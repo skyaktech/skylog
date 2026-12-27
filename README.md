@@ -46,7 +46,7 @@ You need a Mac with Apple silicon and macOS 14 or newer. Get Skylog with [Homebr
 brew install skyaktech/tap/skylog
 ```
 
-macOS asks once whether to open Skylog, so click Open. If you installed Skylog in another way before, first quit it and move it from Applications to the Trash. `brew upgrade` gets new versions. If Skylog runs, an update restarts it, with its tabs.
+macOS may ask once whether to open Skylog: click Open. If you installed Skylog in another way before, first quit it and move it from Applications to the Trash. `brew upgrade` gets new versions. If Skylog runs, an update restarts it, with its tabs.
 
 **Without Homebrew:**
 

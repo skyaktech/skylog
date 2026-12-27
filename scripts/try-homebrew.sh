@@ -67,10 +67,17 @@ echo "ok   - Homebrew installs the app and the command"
 echo "hello from a log" >"$HOME/hello.log"
 skylog "$HOME/hello.log" & # It runs until Skylog quits.
 sleep 10
-screencapture -x "$screenshots/1-question.png"
-answer_question
+screencapture -x "$screenshots/1-started.png"
+# The command starts the program itself, and macOS then has no question, as CI
+# has shown. If it has one after all, a person clicks Open.
+if question >/dev/null 2>&1; then
+  answer_question
+  echo "ok   - macOS asks the usual question"
+else
+  echo "ok   - macOS has no question for the command"
+fi
 wait_for_log 2-log.png
-echo "ok   - macOS asks only once, and the command shows a log"
+echo "ok   - the command shows a log"
 
 if [ -n "$zip" ]; then
   old="$(pgrep -f "$program")"

@@ -87,7 +87,7 @@ If a script stops, it says why and what to do. If `draft-release.sh` stops becau
 
 ### Before publishing a draft
 
-- The run of CI for this tag has passed. Its screenshots, kept with the run, show the usual question of macOS, whether to open an app from the Internet, and a window with `hello.log`: for the download, and for Homebrew, there also after an update.
+- The run of CI for this tag has passed. Its screenshots, kept with the run, show a window with `hello.log`: for the download after the usual question of macOS, whether to open an app from the Internet, and for Homebrew, there also after an update.
 - Download the zip from the draft with a browser, open it, and move Skylog to Applications. macOS asks only once, and `Get Info` in Finder tells the right version.
 - Open a log of your own with it, scroll, filter and find.
 - The notes say what is new. GitHub writes the list of pull requests, which may need a hand.
