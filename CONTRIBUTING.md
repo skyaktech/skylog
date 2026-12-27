@@ -1,6 +1,76 @@
 # Contributing
 
-How to build and check a change is in [AGENTS.md](AGENTS.md).
+Bug reports and small fixes are welcome. For anything bigger, open an issue first, so that you don't do work that can't be merged.
+
+## Report a bug
+
+[Open an issue](https://github.com/skyaktech/skylog/issues). Say what you did, what you saw and what you expected, with the version of Skylog, which `Get Info` in Finder tells, and that of macOS. Add the log that shows it if you can share it, or a few lines like those in it. Look through it first for names, addresses and keys that are not for everyone.
+
+## Build and check
+
+The [README](README.md#build-it) says what you need and how to make the app. The right Rust version is picked up from `rust-toolchain.toml`. While you work, start Skylog without a bundle:
+
+```sh
+cargo run --release -- server.log
+cargo run --release
+cargo run --release -- --lines 5000
+```
+
+Every change has to pass these:
+
+```sh
+cargo build --workspace --locked
+cargo fmt --all --check
+cargo clippy --workspace --locked -- -D warnings
+cargo test --workspace --locked
+```
+
+`.skymill/gates.sh` runs all four, one after the other, and stops at the first that fails. CI does not run them, so run it on your Mac before you open a pull request. The tests open no window.
+
+[AGENTS.md](AGENTS.md) has the rest: how tests are written, the benches with their limits, and how to look at the running app without a hand on it.
+
+## How a change is made
+
+1. Make a branch, with one change in it.
+2. Write the test first. A fix gets a test that fails without it.
+3. Make the change, and run `.skymill/gates.sh`.
+4. If a user sees the change, bring [README.md](README.md) up to date. It has the command as `skylog` and the app as `Skylog`.
+5. Open a pull request that says what changed and why. Changes reach `main` only through pull requests.
+
+Bigger changes start from a spec in the folder `specs`, which says what is wanted and how it is tested. Maintainers build them with [skymill](https://github.com/skyaktech/skymill). You don't need it for a pull request.
+
+By contributing, you agree that your work is under the [MIT license](LICENSE).
+
+## Rules
+
+- **Never copy code from klogg or glogg.** They are GPL, and Skylog is MIT.
+- **Never change a log.** Skylog only reads the files it opens.
+- **`skylog-core` has no UI code** and never depends on gpui.
+- **Stay within the limits** for speed in [AGENTS.md](AGENTS.md#speed). Run the bench of what you change.
+- **gpui, gpui_platform and gpui-kit are pinned** to exact versions. They are upgraded together, in a change of its own.
+- **A new dependency needs a good reason.** After any change to them, run `scripts/licenses.sh`, which writes [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt).
+
+## Where things are
+
+| Folder or file | What is in it |
+|---|---|
+| `crates/skylog-core` | Reading, following, filtering and searching files, marks, rules and the session: all that needs no window |
+| `crates/skylog` | The app: the window, tabs, the log view, the bars and the dialogs |
+| `crates/*/tests`, `crates/*/benches` | The tests and the benches |
+| `assets` | The icon, `Skylog.icon`, which opens in Icon Composer, and `Info.plist` |
+| `docs` | The pictures of the README |
+| `scripts` | Making the app, the licenses and a release |
+| `specs` | What was built, change by change |
+| [PLAN.md](PLAN.md) | The decisions, the milestones, and what was measured |
+| [AGENTS.md](AGENTS.md) | The commands and rules in full, for people and for coding agents |
+
+If you change the icon, make `docs/icon.png` again. The `ictool` it takes is the one within Icon Composer, which comes with Xcode:
+
+```sh
+"$(xcode-select -p)/../Applications/Icon Composer.app/Contents/Executables/ictool" \
+  assets/Skylog.icon --export-image --output-file docs/icon.png \
+  --platform macOS --rendition Default --width 256 --height 256 --scale 1
+```
 
 ## Make a release
 

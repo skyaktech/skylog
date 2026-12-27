@@ -1,27 +1,71 @@
-# skylog
+<img src="docs/icon.png" width="128" height="128" alt="">
 
-Fast viewer for huge log files, built with Rust and [gpui](https://gpui.rs).
+# Skylog
 
-Early work: it opens a log file of any size and shows its first lines while the rest is indexed. See [PLAN.md](PLAN.md).
+Skylog is a fast viewer for huge log files on the Mac.
 
-## Run
+- **Opens files of any size**, and you can use them while they are still being read
+- **Filters** with chips that include or exclude lines, and shows the lines that pass in a pane of their own
+- **Finds** text and regular expressions, and shows every hit on screen
+- **Follows** a file that grows, like `tail -f`
+- **Marks** lines, colors them with highlighters, and shows beside the text where in the log the marks and the lines that pass are
+- **Has tabs**, which come back at the next start, with their filters and marks
+- **Never changes a file** that you open with it
 
-Needs macOS with Xcode, and Rust. The right Rust version is picked up from `rust-toolchain.toml`.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshot-dark.png">
+  <img src="docs/screenshot-light.png" alt="A log in Skylog: the whole log above, and below it the lines that pass two filters">
+</picture>
+
+## How fast it is
+
+Measured on 27 December 2026 with an M4 Max and macOS 27.0.1:
+
+| What | Skylog | Limit |
+|---|---|---|
+| Open a log of 8 GB with 64 million lines, until its first 100 lines are read | 4.8 ms | 100 ms |
+| The same, until all of its lines are found | 0.094 s | 0.5 s |
+| Filter it for a word that 24 million lines have | 0.47 s | 1 s |
+| Filter it with a regular expression | 0.28 s | 1 s |
+| Find the next match from any place in it | 0.032 ms | 8 ms |
+| Search all of it for what no line has | 0.11 s | 1 s |
+| Draw one frame while scrolling, in a window of 2560 by 1440 | 1.1 ms | 8.3 ms |
+| Take in 100 lines that were added to a file of a million lines | 0.026 ms | 5 ms |
+
+The limits are Skylog's own. Each number is the median of many runs of a benchmark, without a window on screen. The frame is one of a generated log that scrolls by a page, with the time of the processor and that of the graphics added.
+
+The files were in the cache of macOS, that is, in memory. The first time a file is read, the speed of the disk decides.
+
+## Download it
+
+You need a Mac with Apple silicon and macOS 14 or newer.
+
+1. Download the `Skylog-` zip of the newest version from [Releases](https://github.com/skyaktech/skylog/releases). Open it, and move Skylog to Applications.
+2. Open Skylog. macOS asks once whether you are sure, so click Open. Apple has checked every release for malware.
+3. For the `skylog` command, run this in Terminal. `sudo` asks for your password.
+
+   ```sh
+   sudo mkdir -p /usr/local/bin
+   sudo ln -sf /Applications/Skylog.app/Contents/MacOS/skylog /usr/local/bin/skylog
+   ```
+
+## Open your logs
+
+**From Finder:** select a log, and choose `Open With` and then Skylog in the File menu. To open every `.log` with Skylog from then on, select one, choose `Get Info` in the File menu, pick Skylog under `Open with`, and click `Change All`. A double click then does it.
+
+**From the Dock:** drop logs on the icon of Skylog.
+
+**From a terminal**, with the [command](#download-it):
 
 ```sh
-cargo run --release -- server.log
-cargo run --release
-cargo run --release -- --lines 5000
+skylog a.log b.log
 ```
 
-To make the app, `Skylog.app`, for this Mac:
+The terminal is busy until you quit Skylog. With ` &` at the end of the line it is free at once. If Skylog runs already, it takes the files, and the command ends.
 
-```sh
-scripts/make-app.sh
-open target/app/Skylog.app
-```
+The window has the [tabs of last time](#session), and the files you open, [each in a tab](#tabs), with the last one in front. Without either, it offers to open one. `skylog --lines 5000` shows a generated log instead, to try things out, and `skylog --help` tells the rest.
 
-The window has the [tabs of last time](#session), and the files of the command line, [each in a tab](#tabs), with the last one in front. Without either, it offers to open one. `--lines` shows a generated log instead, `--help` tells the rest.
+## Use it
 
 | Keys | Do |
 |---|---|
@@ -81,30 +125,30 @@ Files that are dropped on the window, anywhere in it, are opened as with `Open�
 The command line takes any number of files, and opens each in a tab, in this order. After `--` every argument is a file, also one that starts with `-`:
 
 ```sh
-cargo run --release -- server.log worker.log
-cargo run --release -- -- -odd-name.log
+skylog server.log worker.log
+skylog -- -odd-name.log
 ```
 
 A tab that is not in front goes on: its file is indexed and watched, its chips look on, and `Follow` holds.
 
 ## Session
 
-skylog starts with what the window had last time: its size and its place, the tabs with their files, in their order, and the one that was in front. Each tab has its chips again, which look at the whole file anew, `Filter in Place`, `Follow`, the marks and the top line of each pane. A pane goes there once that line is read, unless it was scrolled before. Files on the command line that the session does not have get tabs after those, and the last one given comes to the front.
+Skylog starts with what the window had last time: its size and its place, the tabs with their files, in their order, and the one that was in front. Each tab has its chips again, which look at the whole file anew, `Filter in Place`, `Follow`, the marks and the top line of each pane. A pane goes there once that line is read, unless it was scrolled before. Files on the command line that the session does not have get tabs after those, and the last one given comes to the front.
 
 Not kept are selections, the sideways place, the find bar, what is typed in the filter field and the border between the panes. Marks of more than 10,000 separate ranges are not kept either, nor are generated logs.
 
 - A file that is gone, or cannot be opened, is left out, and a dialog names it. It does not come back by itself later.
-- A file that only got more lines is as it was. One that was cut, written anew or replaced comes back with its chips, but without marks and from its first line. skylog tells by the size and the first 1,024 bytes.
+- A file that only got more lines is as it was. One that was cut, written anew or replaced comes back with its chips, but without marks and from its first line. Skylog tells by the size and the first 1,024 bytes.
 
-The session is in `~/Library/Application Support/skylog/session.json`, and is saved a moment after each change. It has the paths of the files and the texts of the chips, but no text of a log. One skylog runs for it, see below. A file that skylog cannot read counts as none. `--no-session` starts without the tabs of last time, and keeps none:
+The session is in `~/Library/Application Support/skylog/session.json`, and is saved a moment after each change. It has the paths of the files and the texts of the chips, but no text of a log. One Skylog runs for it, see below. A file that Skylog cannot read counts as none. `--no-session` starts without the tabs of last time, and keeps none:
 
 ```sh
-cargo run --release -- --no-session server.log
+skylog --no-session server.log
 ```
 
-One skylog runs for a session. A second start hands its files to it and ends at once: they get tabs in the window that is open, as with `Open…`, and that window comes to the front. While a dialog is open there, they wait until it is closed. A second start without files only brings the window to the front.
+One Skylog runs for a session. A second start hands its files to it and ends at once: they get tabs in the window that is open, as with `Open…`, and that window comes to the front. While a dialog is open there, they wait until it is closed. A second start without files only brings the window to the front.
 
-`--no-session` stands outside of this: it always opens a window of its own, and no other start hands files to it. If the skylog that runs does not answer within 3 seconds, the second one opens its files itself, as with `--no-session`, and leaves the session alone.
+`--no-session` stands outside of this: it always opens a window of its own, and no other start hands files to it. If the Skylog that runs does not answer within 3 seconds, the second one opens its files itself, as with `--no-session`, and leaves the session alone.
 
 ## Filter
 
@@ -150,7 +194,7 @@ A rule has a text and one of eight colors, and colors what it matches. `Regex` a
 
 Where two rules match the same text, or the same line with `Whole line`, the one higher up in the list wins. The arrows move a rule. Matches show on the color of a whole line, and the colors of chips and of the find bar win over those of rules.
 
-The rules are saved after each change, in `~/Library/Application Support/skylog/highlighters.json`, and read when skylog starts:
+The rules are saved after each change, in `~/Library/Application Support/skylog/highlighters.json`, and read when Skylog starts:
 
 ```json
 {
@@ -162,22 +206,61 @@ The rules are saved after each change, in `~/Library/Application Support/skylog/
 }
 ```
 
-`regex`, `match_case` and `whole_line` are `false` if they are left out, and `on` is `true`. The colors are `red`, `orange`, `yellow`, `green`, `teal`, `blue`, `purple` and `pink`. A file that skylog cannot read stays as it is until the rules are changed in the dialog.
+`regex`, `match_case` and `whole_line` are `false` if they are left out, and `on` is `true`. The colors are `red`, `orange`, `yellow`, `green`, `teal`, `blue`, `purple` and `pink`. A file that Skylog cannot read stays as it is until the rules are changed in the dialog.
 
 ## Follow
 
-skylog watches the file it shows. Lines that a program appends appear by themselves, and the chips take them in. They move nothing: the log stays where it is, with its selection.
+Skylog watches the file it shows. Lines that a program appends appear by themselves, and the chips take them in. They move nothing: the log stays where it is, with its selection.
 
 `Follow` in the Go menu, or Cmd-Shift-F, keeps every pane at its end, like `tail -f`. The status bar shows `Following` meanwhile. It goes off when a pane is taken away from its end: by scrolling up, by Go to Line, by a hit of the find bar, or by a click in one pane that moves the other. Scrolling sideways, selecting at the end and typing in a field leave it on, and so does opening another file in the tab.
 
 When the file is cut, written anew or replaced, as when logs are rotated, the new content is shown from its first line, or at its end with `Follow`. The chips, the find bar and the mode stay. While no file is at the path, the status bar shows `File is gone`, and the lines stay on screen. It also tells when what came there cannot be shown: a folder, a file in UTF-16, or one without permission to read.
 
-The window follows the light and dark mode of macOS, also when it changes while skylog runs. It cannot get smaller than 480 by 320 pixels.
+The window follows the light and dark mode of macOS, also when it changes while Skylog runs. It cannot get smaller than 480 by 320 pixels.
 
-## Develop
+## Limits
 
-Commands and rules are in [AGENTS.md](AGENTS.md).
+- Skylog reads UTF-8, and shows what is not valid as replacement characters. For a file in UTF-16 it says that it cannot read it yet.
+- Regular expressions have no lookaround.
+- A filter looks at the first 4 MiB of a line.
+- There can be 32 highlighter rules, in eight colors.
+- Watching a file cannot be switched off, and how often it is checked cannot be set.
+- A followed file that is rewritten in place is loaded again only if it gets shorter, or if its first 1,024 bytes or the last 1,024 of what was read change.
+
+## Build it
+
+You need:
+
+- A Mac with Apple silicon
+- [Xcode 26](https://apps.apple.com/app/xcode/id497799835) or newer, from the App Store, which needs a newer macOS than Skylog itself. The Command Line Tools alone aren't enough.
+- Rust, with [rustup](https://rustup.rs), which gets the right version of it by itself
+
+Open Xcode once and accept its license. If you had the Command Line Tools before Xcode, also run `sudo xcode-select -s /Applications/Xcode.app`.
+
+Then, in Terminal:
+
+```sh
+git clone https://github.com/skyaktech/skylog.git
+cd skylog
+scripts/make-app.sh
+```
+
+This gets the libraries with `cargo` and makes `target/app/Skylog.app`. The first time takes some minutes.
+
+To put the app into Applications, stay in the same folder:
+
+```sh
+cp -R target/app/Skylog.app /Applications/
+```
+
+The `skylog` command is made as for the [download](#download-it).
+
+To update later, quit Skylog and move it from Applications to the Trash. Then run `git pull`, `scripts/make-app.sh` and the `cp` line again.
+
+## Contributing
+
+[CONTRIBUTING.md](CONTRIBUTING.md) explains how to report a bug, build and check a change, and open a pull request.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). Skylog includes the work of others, see [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt).

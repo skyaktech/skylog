@@ -354,7 +354,7 @@ pub fn open(options: Options, cx: &mut App) -> Task<Result<(AnyWindowHandle, Ent
         window_min_size: Some(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT))),
         titlebar: Some(TitlebarOptions {
             // `MainView` names what it shows.
-            title: Some(SharedString::from("skylog")),
+            title: Some(SharedString::from("Skylog")),
             ..Default::default()
         }),
         ..Default::default()
