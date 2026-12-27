@@ -1,7 +1,7 @@
 ---
 id: M8-3
 title: A signed download, a draft release, and a clean Mac that opens it
-status: approved     # draft | approved | implemented
+status: implemented     # draft | approved | implemented
 ui: false            # true = user-facing change, QA step runs
 risk: medium         # low | medium | high (informs who merges, and how carefully)
 source: PLAN.md, milestone M8
