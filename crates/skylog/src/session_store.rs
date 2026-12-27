@@ -120,7 +120,8 @@ pub(crate) fn save(session: Session, cx: &mut App) -> Save {
     save
 }
 
-/// The save of this version has run.
+/// The file has the save of this version. One that failed is tried again when
+/// the app quits.
 pub(crate) fn saved(version: u64, cx: &mut App) {
     cx.global_mut::<Keeping>()
         .unsaved
@@ -132,9 +133,10 @@ impl Save {
         self.version
     }
 
-    /// Stamps the files and writes the session. Nobody is told if it fails:
-    /// the app works as without a session.
-    pub fn run(mut self) {
+    /// Stamps the files and writes the session. Tells whether the file has it
+    /// now. The user is not told if it fails: the app works as without a
+    /// session.
+    pub fn run(mut self) -> bool {
         let mut before = None;
         for tab in &mut self.session.tabs {
             tab.stamp = stamp(Path::new(&tab.path)).unwrap_or_else(|_| {
@@ -142,7 +144,9 @@ impl Save {
                 before.remove(&tab.path).unwrap_or(NO_STAMP)
             });
         }
-        let _ = lock(&self.file).write(self.version, &to_json(&self.session));
+        lock(&self.file)
+            .write(self.version, &to_json(&self.session))
+            .is_ok()
     }
 }
 

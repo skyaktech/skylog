@@ -1132,8 +1132,9 @@ impl MainView {
                 };
                 let Some(save) = save else { return };
                 let version = save.version();
-                cx.background_spawn(async move { save.run() }).await;
-                cx.update(|cx| session_store::saved(version, cx));
+                if cx.background_spawn(async move { save.run() }).await {
+                    cx.update(|cx| session_store::saved(version, cx));
+                }
             }
         }));
     }
