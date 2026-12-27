@@ -1,7 +1,7 @@
 ---
 id: M8-2
 title: Skylog.app, with its icon, its file types and the licenses
-status: approved     # draft | approved | implemented
+status: implemented     # draft | approved | implemented
 ui: false            # true = user-facing change, QA step runs
 risk: low            # low | medium | high (informs who merges, and how carefully)
 source: PLAN.md, milestone M8
