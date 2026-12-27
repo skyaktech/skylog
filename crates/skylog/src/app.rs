@@ -119,7 +119,7 @@ pub fn run(mut options: Options) {
             cx.spawn(async move |cx| {
                 if let Err(error) = window.await {
                     eprintln!("skylog: cannot open a window: {error:#}");
-                    cx.update(|cx| cx.quit());
+                    cx.update(|cx| instance::quit(cx));
                 }
             })
             .detach();
@@ -208,7 +208,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-]", NextMark, Some(log_view::KEY_CONTEXT)),
         KeyBinding::new("cmd-[", PreviousMark, Some(log_view::KEY_CONTEXT)),
     ]);
-    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_action(|_: &Quit, cx| instance::quit(cx));
     let shown = (false, ScanItem::Grey, false);
     cx.set_global(Menus {
         window: None,
@@ -217,7 +217,7 @@ pub fn init(cx: &mut App) {
     set_menus(shown, cx);
     cx.on_window_closed(|cx, _| {
         if cx.windows().is_empty() {
-            cx.quit();
+            instance::quit(cx);
         }
     })
     .detach();

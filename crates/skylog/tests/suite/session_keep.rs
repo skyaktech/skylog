@@ -2,8 +2,8 @@
 //! AC-9 and AC-11.
 
 use std::{
-    fs::{self, Permissions},
-    os::unix::fs::PermissionsExt as _,
+    fs::{self, File, Permissions},
+    os::{fd::AsRawFd as _, unix::fs::PermissionsExt as _},
     path::{Path, PathBuf},
 };
 
@@ -20,8 +20,8 @@ use crate::follow_ui::{
 use crate::marks_ui::{Marks as _, TOGGLE_KEY};
 use crate::scan_ui::Mode;
 use crate::session_ui::{
-    Kept, Sessions as _, assert_stays_empty, chip, end, first_app, init_kept, keep, names_in, off,
-    open, session, start, tab,
+    Kept, Sessions as _, assert_stays_empty, chip, end, end_at_once, ended_process, first_app,
+    init_kept, keep, names_in, off, open, session, start, tab,
 };
 use crate::split_ui::{Pane, Split as _};
 use crate::tabs_ui::{CLOSE_KEY, Tabs as _, log_files};
@@ -413,6 +413,19 @@ async fn ac8_a_generated_log_in_a_second_window(cx: &mut TestAppContext) {
     );
 }
 
+/// The next start would find another file there, or none.
+#[gpui_kit::test]
+async fn a_file_that_only_this_process_has_open_is_not_in_the_session(cx: &mut TestAppContext) {
+    let (_dir, paths) = log_files(2);
+    let kept = Kept::new();
+    let mut ui = first_app(&kept.path, &paths[..1], cx).await;
+    let file = File::open(&paths[1]).expect("open the second log");
+    let path = PathBuf::from(format!("/dev/fd/{}", file.as_raw_fd()));
+    ui.open_tabs(&[path]).await;
+    let expected = placed(&mut ui, &session(0, vec![tab(&paths[0])]));
+    ui.assert_saved(&kept, &expected, "two tabs").await;
+}
+
 // AC-9
 
 #[gpui_kit::test]
@@ -544,4 +557,42 @@ async fn what_could_not_be_written_is_written_when_the_app_quits(cx: &mut TestAp
     cx.run_until_parked();
     assert_eq!(kept.read().tabs[0].marks, [(5, 5)], "the marks");
     assert_eq!(kept.names(), ["session.json"], "what is beside it");
+}
+
+#[gpui_kit::test]
+async fn the_last_change_is_in_the_file_before_the_app_ends(cx: &mut TestAppContext) {
+    let (_dir, paths) = log_files(1);
+    let kept = Kept::new();
+    let mut ui = first_app(&kept.path, &paths, cx).await;
+    ui.long_rest().await;
+    ui.press_margin(Pane::Upper, 5);
+    end_at_once(cx);
+    assert_eq!(kept.read().tabs[0].marks, [(5, 5)], "the marks");
+    assert_eq!(kept.names(), ["session.json"], "what is beside it");
+}
+
+/// An app that was killed as it wrote the file leaves the new one behind.
+#[gpui_kit::test]
+async fn what_an_earlier_app_left_behind_is_removed(cx: &mut TestAppContext) {
+    let kept = Kept::new();
+    let ended = ended_process();
+    let stay = [
+        // The process with the number 1 always runs.
+        "session.json.1.new".to_string(),
+        "session.json.new".to_string(),
+        "session.json.mine.new".to_string(),
+        format!("other.json.{ended}.new"),
+        format!("session.json.{ended}.new.log"),
+    ];
+    let left = [
+        format!("session.json.{ended}.new"),
+        format!("session.json.{ended}.7.new"),
+    ];
+    for name in stay.iter().chain(&left) {
+        fs::write(kept.dir.path().join(name), "{").unwrap();
+    }
+    init_kept(&kept.path, cx);
+    let mut expected = stay.to_vec();
+    expected.sort();
+    assert_eq!(kept.names(), expected);
 }

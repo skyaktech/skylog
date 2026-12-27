@@ -1,7 +1,9 @@
 //! The real binary. Only runs that end before a window opens.
 
 use std::{
+    ffi::OsStr,
     fs,
+    os::unix::ffi::OsStrExt as _,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     sync::mpsc::{self, Receiver},
@@ -40,6 +42,30 @@ fn a_mistake_fails_and_says_why() {
     let message = String::from_utf8_lossy(&output.stderr);
     assert!(message.starts_with("skylog: --lines needs a whole number, not 'many'"));
     assert!(message.contains(USAGE));
+}
+
+/// As a file system that is not of a Mac may have it.
+#[test]
+fn an_argument_that_is_not_text_is_no_panic() {
+    let not_text = OsStr::from_bytes(b"\xff.log");
+    let run = |args: &[&OsStr]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_skylog"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
+        String::from_utf8(output.stderr).expect("the message is text")
+    };
+    let message = run(&[not_text, "--lines".as_ref(), "many".as_ref()]);
+    assert!(
+        message.starts_with("skylog: --lines needs a whole number, not 'many'"),
+        "{message}"
+    );
+    let message = run(&[OsStr::from_bytes(b"--\xff")]);
+    assert!(
+        message.starts_with("skylog: unknown argument '--\u{fffd}'"),
+        "{message}"
+    );
 }
 
 // Spec M7-3, AC-3 and AC-4.

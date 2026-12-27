@@ -1,6 +1,6 @@
 //! Command line arguments.
 
-use std::{path::PathBuf, time::Duration};
+use std::{ffi::OsString, path::PathBuf, time::Duration};
 
 pub const USAGE: &str = "\
 Usage: skylog [--no-session] [--] [FILE...]
@@ -55,24 +55,27 @@ pub enum Start {
     },
 }
 
-/// Parses the arguments that follow the program name.
-pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> {
+/// Parses the arguments that follow the program name. A file may have a name
+/// that is not text.
+pub fn parse(args: impl IntoIterator<Item = impl Into<OsString>>) -> Result<Command, String> {
     let mut files: Vec<PathBuf> = Vec::new();
     let mut lines = None;
     let mut bench = None;
     let mut session = true;
-    let mut args = args.into_iter();
+    let mut args = args.into_iter().map(Into::into);
     while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--help" | "-h" => return Ok(Command::Help),
-            "--lines" => lines = Some(number(&arg, args.next())?),
-            "--bench" => match number(&arg, args.next())? {
+        match arg.to_str() {
+            Some("--help" | "-h") => return Ok(Command::Help),
+            Some(name @ "--lines") => lines = Some(number(name, args.next())?),
+            Some(name @ "--bench") => match number(name, args.next())? {
                 0 => return Err("--bench needs at least 1 second".into()),
                 seconds => bench = Some(Duration::from_secs(seconds)),
             },
-            "--no-session" => session = false,
-            "--" => files.extend(args.by_ref().map(PathBuf::from)),
-            _ if arg.starts_with('-') => return Err(format!("unknown argument '{arg}'")),
+            Some("--no-session") => session = false,
+            Some("--") => files.extend(args.by_ref().map(PathBuf::from)),
+            _ if arg.as_encoded_bytes().starts_with(b"-") => {
+                return Err(format!("unknown argument '{}'", arg.display()));
+            }
             _ => files.push(PathBuf::from(arg)),
         }
     }
@@ -96,9 +99,8 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
     }))
 }
 
-fn number(name: &str, value: Option<String>) -> Result<u64, String> {
+fn number(name: &str, value: Option<OsString>) -> Result<u64, String> {
     let value = value.ok_or_else(|| format!("{name} needs a number"))?;
-    value
-        .parse()
-        .map_err(|_| format!("{name} needs a whole number, not '{value}'"))
+    let number = value.to_str().and_then(|value| value.parse().ok());
+    number.ok_or_else(|| format!("{name} needs a whole number, not '{}'", value.display()))
 }

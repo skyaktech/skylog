@@ -41,6 +41,7 @@ use gpui_kit::{
 use skylog_core::{
     file::{FileLog, FollowOptions, Following, Indexing, OpenError, Progress},
     filter::{Filtered, Matches, Pattern, Role, Scan, ScanError, combine, combine_after},
+    instance::is_of_this_process,
     marks::Marks,
     scroll::{ColumnPosition, ScrollPosition, Viewport},
     search::{Direction, Hit, Search},
@@ -58,7 +59,7 @@ use crate::{
     filter_bar::{BarEvent, Chip, ChipStatus, FilterBar, Switched},
     find_bar::{FindBar, FindEvent},
     go_to_line::{self, Form},
-    highlighters,
+    highlighters, instance,
     log_view::{
         Highlight, Hits, LeftEnd, LogStyle, LogView, MarginPressed, Place, Pressed, Selecting,
         Strips,
@@ -920,6 +921,9 @@ impl MainView {
             });
             return;
         }
+        if is_request {
+            instance::opened(chosen.iter().map(|one| one.file.path.as_path()), cx);
+        }
         let mut last = None;
         let mut failed: Vec<(TabFile, OpenError)> = Vec::new();
         for Chosen { file, opened } in chosen {
@@ -1465,12 +1469,15 @@ impl Tab {
     }
 
     /// What the session has of it. `None` without a file, or if the path of
-    /// that is no text.
+    /// that is no text, or means nothing to the next start.
     fn session(&self, cx: &App) -> Option<TabSession> {
         let (Some(file), Some(log)) = (&self.file, &self.log) else {
             return None;
         };
         let path = path::absolute(&file.path).ok()?;
+        if is_of_this_process(&path) {
+            return None;
+        }
         let chips = self.bar.read(cx).chips().iter().map(|chip| ChipSession {
             text: chip.text.clone(),
             exclude: chip.role == Role::Exclude,

@@ -7,9 +7,7 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
-use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Entity, Global, Subscription, Task, WeakEntity, Window,
-};
+use gpui_kit::{AnyWindowHandle, App, Entity, Global, Subscription, Task, WeakEntity, Window};
 use skylog_core::instance::{Listener, Listening, Request};
 
 use crate::{args::Options, main_view::MainView, news::News, session_store};
@@ -21,6 +19,8 @@ struct Requests {
     windows: Vec<(AnyWindowHandle, WeakEntity<MainView>)>,
     /// Files that came while there was no window.
     waiting: Vec<PathBuf>,
+    /// All files that came and are in no tab yet, in their order.
+    unopened: Vec<PathBuf>,
 }
 
 impl Global for Requests {}
@@ -29,6 +29,7 @@ impl Global for Requests {}
 struct Taking {
     /// Until the app quits.
     listening: Option<Listening>,
+    inbox: Arc<Inbox>,
     _take: Task<()>,
     _quit: Subscription,
 }
@@ -68,28 +69,66 @@ pub fn take_requests(listener: Listener, cx: &mut App) {
         let inbox = inbox.clone();
         move |request| inbox.put(request)
     });
-    let task = cx.spawn(async move |cx| {
-        loop {
-            inbox.news.come().await;
-            for request in inbox.take_all() {
-                cx.update(|cx| take(request, cx));
+    let task = cx.spawn({
+        let inbox = inbox.clone();
+        async move |cx| {
+            loop {
+                inbox.news.come().await;
+                for request in inbox.take_all() {
+                    cx.update(|cx| take(request, cx));
+                }
             }
         }
     });
     let quit = cx.on_app_quit(|cx| {
-        let listening = cx.global_mut::<Taking>().listening.take();
-        // The next skylog that has the folder reads the session.
-        let saved = session_store::save_at_quit(cx);
-        cx.background_spawn(async move {
-            saved.await;
-            drop(listening);
-        })
+        session_store::save_at_quit(cx);
+        // Only now, as the next skylog that has the folder reads the session.
+        cx.global_mut::<Taking>().listening = None;
+        Task::ready(())
     });
     cx.set_global(Taking {
         listening: Some(listening),
+        inbox,
         _take: task,
         _quit: quit,
     });
+}
+
+/// Quits the app. It goes on for a moment, and opens nothing any more.
+pub(crate) fn quit(cx: &App) {
+    stop_taking(cx);
+    cx.quit();
+}
+
+/// The listener takes no more requests. A skylog that starts now waits until
+/// this one has ended, and opens its files itself.
+fn stop_taking(cx: &App) {
+    let taking = cx.try_global::<Taking>();
+    if let Some(listening) = taking.and_then(|taking| taking.listening.as_ref()) {
+        listening.stop();
+    }
+}
+
+/// The files that others asked for and that are in no tab, as the app ends.
+/// It takes no more from now on.
+pub(crate) fn last_unopened(cx: &mut App) -> Vec<PathBuf> {
+    // Not before, if it was the system that quit the app.
+    stop_taking(cx);
+    let taking = cx.try_global::<Taking>();
+    let untaken = taking.map_or_else(Vec::new, |taking| taking.inbox.take_all());
+    let mut files = mem::take(&mut cx.default_global::<Requests>().unopened);
+    files.extend(untaken.into_iter().flat_map(|request| request.files));
+    files
+}
+
+/// Files of a request have their tabs, or the user is told why not.
+pub(crate) fn opened<'a>(files: impl Iterator<Item = &'a Path>, cx: &mut App) {
+    let unopened = &mut cx.default_global::<Requests>().unopened;
+    for file in files {
+        if let Some(n) = unopened.iter().position(|other| other == file) {
+            unopened.remove(n);
+        }
+    }
 }
 
 /// What a request does: the oldest window that is open comes to the front, and
@@ -98,6 +137,7 @@ pub fn take_requests(listener: Listener, cx: &mut App) {
 pub fn take(request: Request, cx: &mut App) {
     let open = cx.windows();
     let requests = cx.default_global::<Requests>();
+    requests.unopened.extend(request.files.iter().cloned());
     requests.windows.retain(|(window, _)| open.contains(window));
     let oldest = requests.windows.first();
     let Some((window, main)) = oldest.and_then(|(window, main)| Some((*window, main.upgrade()?)))

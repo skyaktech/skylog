@@ -6,15 +6,16 @@ use std::{
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::Arc,
 };
 
-use gpui_kit::{App, AppContext as _, Global, Subscription, Task, WeakEntity};
-use skylog_core::session::{Session, Stamp, from_json, stamp, to_json};
+use gpui_kit::{App, Global, Subscription, Task, WeakEntity};
+use skylog_core::session::{Session, Stamp, TabSession, from_json, stamp, to_json};
 
 use crate::{
     args::{Options, Start},
-    kept_file::{KeptFile, lock},
+    instance,
+    kept_file::{KeptFile, When, run_last},
     main_view::MainView,
 };
 
@@ -25,7 +26,7 @@ const NO_STAMP: Stamp = Stamp {
 };
 
 struct Keeping {
-    file: Arc<Mutex<KeptFile>>,
+    file: Arc<KeptFile>,
     /// What the file had, until the first window takes it.
     read: Option<Option<Session>>,
     /// The window whose session it is.
@@ -43,9 +44,12 @@ impl Global for Keeping {}
 /// A file that cannot be read is as none.
 pub fn keep_session(path: PathBuf, cx: &mut App) {
     let read = read(&path);
-    let quit = cx.on_app_quit(save_at_quit);
+    let quit = cx.on_app_quit(|cx| {
+        save_at_quit(cx);
+        Task::ready(())
+    });
     cx.set_global(Keeping {
-        file: Arc::new(Mutex::new(KeptFile::new(path))),
+        file: Arc::new(KeptFile::new(path)),
         read: Some(read),
         main: None,
         version: 0,
@@ -54,23 +58,60 @@ pub fn keep_session(path: PathBuf, cx: &mut App) {
     });
 }
 
-/// Has the file get what it does not have yet, as the app quits. Done once the
-/// file has it, also if it was asked for before.
-pub(crate) fn save_at_quit(cx: &mut App) -> Task<()> {
+/// Has the file get what it does not have yet, as the app quits: with the
+/// files that others asked for and that are in no tab, so that the next start
+/// opens them.
+pub(crate) fn save_at_quit(cx: &mut App) {
     if !cx.has_global::<Keeping>() {
-        return Task::ready(());
+        return;
     }
     // What changed since the last look, too.
     let main = cx.global::<Keeping>().main.as_ref();
     if let Some(main) = main.and_then(WeakEntity::upgrade) {
         main.update(cx, |main, cx| main.save_last(cx));
     }
-    let last = cx.global::<Keeping>().unsaved.clone();
-    cx.background_spawn(async move {
-        if let Some(last) = last {
-            last.run();
+    let unopened = instance::last_unopened(cx);
+    if !unopened.is_empty() {
+        let keeping = cx.global::<Keeping>();
+        let session = match &keeping.unsaved {
+            Some(save) => Some(save.session.clone()),
+            None => read(keeping.file.path()),
+        };
+        save(with_tabs(session, &unopened), cx);
+    }
+    if let Some(last) = cx.global::<Keeping>().unsaved.clone() {
+        let version = last.version;
+        if run_last(move || last.write(When::Quitting)) == Some(true) {
+            saved(version, cx);
         }
-    })
+    }
+}
+
+/// `session` with a tab for each of `files`, the last one in front.
+fn with_tabs(session: Option<Session>, files: &[PathBuf]) -> Session {
+    let mut session = session.unwrap_or(Session {
+        window: None,
+        front: 0,
+        tabs: Vec::new(),
+    });
+    // The session has none whose path is not text.
+    for path in files.iter().filter_map(|file| file.to_str()) {
+        let there = session.tabs.iter().position(|tab| tab.path == path);
+        session.front = there.unwrap_or(session.tabs.len());
+        if there.is_none() {
+            session.tabs.push(TabSession {
+                path: path.to_string(),
+                stamp: NO_STAMP,
+                chips: Vec::new(),
+                in_place: false,
+                follow: false,
+                marks: Vec::new(),
+                top: 1,
+                lower_top: None,
+            });
+        }
+    }
+    session
 }
 
 /// Where the app keeps it, if it does.
@@ -100,7 +141,7 @@ pub(crate) fn set_main(main: WeakEntity<MainView>, cx: &mut App) {
 /// A session on its way to the file.
 #[derive(Clone)]
 pub(crate) struct Save {
-    file: Arc<Mutex<KeptFile>>,
+    file: Arc<KeptFile>,
     version: u64,
     /// Without the stamps of the files.
     session: Session,
@@ -136,7 +177,11 @@ impl Save {
     /// Stamps the files and writes the session. Tells whether the file has it
     /// now. The user is not told if it fails: the app works as without a
     /// session.
-    pub fn run(mut self) -> bool {
+    pub fn run(self) -> bool {
+        self.write(When::Running)
+    }
+
+    fn write(mut self, when: When) -> bool {
         let mut before = None;
         for tab in &mut self.session.tabs {
             tab.stamp = stamp(Path::new(&tab.path)).unwrap_or_else(|_| {
@@ -144,17 +189,18 @@ impl Save {
                 before.remove(&tab.path).unwrap_or(NO_STAMP)
             });
         }
-        lock(&self.file)
-            .write(self.version, &to_json(&self.session))
+        self.file
+            .write(self.version, &to_json(&self.session), when)
             .is_ok()
     }
 }
 
 /// The stamps in the file, by the paths of the tabs. A log that cannot be read
 /// now may be back later as it was, and then its marks still hold.
-fn stamps_in(file: &Mutex<KeptFile>) -> HashMap<String, Stamp> {
-    let path = lock(file).path().to_owned();
-    let tabs = read(&path).map(|session| session.tabs).unwrap_or_default();
+fn stamps_in(file: &KeptFile) -> HashMap<String, Stamp> {
+    let tabs = read(file.path())
+        .map(|session| session.tabs)
+        .unwrap_or_default();
     tabs.into_iter().map(|tab| (tab.path, tab.stamp)).collect()
 }
 

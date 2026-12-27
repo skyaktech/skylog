@@ -350,6 +350,45 @@ fn ac4_a_path_that_is_not_text() {
     other.assert_took_no_more(dir.path(), "a path that is not text");
 }
 
+/// `skylog <(command)` and `skylog /dev/stdin < file`. In the other process
+/// such a path is another file.
+#[test]
+fn a_path_of_a_file_that_only_this_process_has_open() {
+    for path in [
+        "/dev/fd/5",
+        "/dev/stdin",
+        "/dev/stdout",
+        "/dev/stderr",
+        "/dev/./fd/5",
+    ] {
+        let dir = temp_dir();
+        let request = request(&["/a.log", path]);
+        let Claim::First(listener) = claim(dir.path(), &request, A_MINUTE) else {
+            panic!("{path}: not First, though no other has the folder");
+        };
+        let other = Other::listen(listener);
+        let claimed = claim(dir.path(), &request, A_MINUTE);
+        assert_eq!(told(&claimed), "Busy", "{path}: another has the folder");
+        other.assert_took_no_more(dir.path(), path);
+    }
+}
+
+#[test]
+fn a_path_that_looks_like_one_of_this_process() {
+    let dir = temp_dir();
+    let other = Other::new(dir.path());
+    for path in [
+        "/dev/fd.log",
+        "/dev/stdin.log",
+        "/var/dev/fd/5",
+        "/dev/null",
+    ] {
+        let request = request(&[path]);
+        assert_sent(dir.path(), &request, path);
+        assert_eq!(other.next(path), request);
+    }
+}
+
 // AC-5
 
 /// Asserts that a claim gives `First`, and that others reach it.
@@ -412,6 +451,75 @@ fn ac5_after_a_listening_was_dropped() {
     drop(other.listening);
     assert_no_socket(dir.path(), "after a request");
     assert_can_be_had(dir.path(), "a listening was dropped");
+}
+
+// Stopping, as an app that quits does
+
+#[test]
+fn one_that_stopped_takes_no_more_and_still_has_the_folder() {
+    let dir = temp_dir();
+    let other = Other::new(dir.path());
+    assert_sent(dir.path(), &request(&["/a.log"]), "before");
+    other.next("before");
+    for when in ["stopped", "stopped again"] {
+        other.listening.stop();
+        let claimed = claim(dir.path(), &request(&["/b.log"]), SHORT);
+        assert_eq!(told(&claimed), "Busy", "{when}");
+        assert!(other.taken.try_recv().is_err(), "{when}: a call");
+    }
+    drop(other.listening);
+    assert_no_socket(dir.path(), "it was dropped");
+    assert_can_be_had(dir.path(), "it was dropped");
+}
+
+#[test]
+fn a_claim_that_waits_for_one_that_stopped_gets_the_folder() {
+    let dir = temp_dir();
+    let other = Other::new(dir.path());
+    other.listening.stop();
+    thread::scope(|scope| {
+        let waits = scope.spawn(|| told(&claim(dir.path(), &request(&["/a.log"]), A_MINUTE)));
+        thread::sleep(SHORT);
+        assert!(!waits.is_finished(), "it did not wait");
+        drop(other.listening);
+        assert_eq!(waits.join().expect("the claim panicked"), "First");
+    });
+}
+
+/// Each request that was answered was taken before `stop` was done.
+#[test]
+fn nothing_is_taken_after_the_stop() {
+    for round in 0..50 {
+        let dir = temp_dir();
+        let taken = Arc::new(Mutex::new(Vec::new()));
+        let listening = first(dir.path()).listen({
+            let taken = taken.clone();
+            move |request: Request| {
+                thread::sleep(Duration::from_millis(1));
+                taken.lock().unwrap().extend(request.files);
+            }
+        });
+        let files: Vec<PathBuf> = (0..8).map(|n| format!("/{n}.log").into()).collect();
+        let (at_the_stop, sent) = thread::scope(|scope| {
+            let folder = dir.path();
+            let claims: Vec<_> = files
+                .iter()
+                .map(|file| scope.spawn(move || told(&claim(folder, &request(&[file]), SHORT))))
+                .collect();
+            // So that some come before it, and some after it.
+            thread::sleep(Duration::from_millis(round % 10));
+            listening.stop();
+            let at_the_stop = taken.lock().unwrap().clone();
+            let claims = claims.into_iter().map(|claim| claim.join().unwrap());
+            let sent = files.iter().zip(claims).filter(|(_, told)| told == "Sent");
+            let sent: Vec<PathBuf> = sent.map(|(file, _)| file.clone()).collect();
+            (at_the_stop, sent)
+        });
+        let mut taken = taken.lock().unwrap().clone();
+        assert_eq!(taken, at_the_stop, "round {round}: taken after the stop");
+        taken.sort();
+        assert_eq!(taken, sent, "round {round}: taken, and answered");
+    }
 }
 
 // AC-6

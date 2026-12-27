@@ -13,7 +13,7 @@ use std::{
     },
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Sender},
     },
@@ -50,7 +50,7 @@ pub enum Claim {
     First(Listener),
     /// Another has it, and took the request.
     Sent,
-    /// Another has it, and did not take the request.
+    /// Another has it, and did not take the request, or cannot be sent it.
     Busy,
     /// The folder cannot be had. With a text for a person.
     Alone(String),
@@ -138,8 +138,19 @@ pub fn claim(folder: &Path, request: &Request, patience: Duration) -> Claim {
     }
 }
 
-/// `None` if a path is not text.
+/// Whether the path tells of a file that this process has open, as that of
+/// `skylog <(command)` does. In another process it is another file, or none.
+pub fn is_of_this_process(path: &Path) -> bool {
+    ["/dev/fd", "/dev/stdin", "/dev/stdout", "/dev/stderr"]
+        .iter()
+        .any(|own| path.starts_with(own))
+}
+
+/// `None` if a path is not text, or means nothing to another process.
 fn line_of(request: &Request) -> Option<Vec<u8>> {
+    if request.files.iter().any(|file| is_of_this_process(file)) {
+        return None;
+    }
     let files = request.files.iter().map(|file| file.to_str());
     let line = Line {
         version: VERSION,
@@ -252,6 +263,8 @@ pub struct Listener {
 /// Has the folder and listens, until it is dropped.
 pub struct Listening {
     stopped: Arc<AtomicBool>,
+    /// Locked while a request is taken.
+    taking: Arc<Mutex<()>>,
     had: Had,
 }
 
@@ -264,35 +277,57 @@ impl Listener {
     pub fn listen(self, mut take: impl FnMut(Request) + Send + 'static) -> Listening {
         let Self { had, listener } = self;
         let stopped = Arc::new(AtomicBool::new(false));
+        let taking = Arc::new(Mutex::new(()));
         let (send, waiting) = mpsc::channel::<Waiting>();
         thread::spawn({
             let stopped = stopped.clone();
             move || accept(&listener, &stopped, &send)
         });
         thread::spawn({
-            let stopped = stopped.clone();
+            let (stopped, taking) = (stopped.clone(), taking.clone());
             move || {
                 for (request, mut stream) in waiting {
-                    if stopped.load(Ordering::SeqCst) {
-                        return;
-                    }
                     if is_gone(&mut stream) {
                         continue;
                     }
+                    let taken = taking.lock();
+                    if stopped.load(Ordering::SeqCst) {
+                        return;
+                    }
                     take(request);
+                    drop(taken);
                     answer(&mut stream, None);
                 }
             }
         });
-        Listening { stopped, had }
+        Listening {
+            stopped,
+            taking,
+            had,
+        }
+    }
+}
+
+impl Listening {
+    /// Takes no more requests, and keeps the folder until it is dropped:
+    /// others that claim it get no answer, and wait. No call runs any more
+    /// once this is done, so not to be called where one waits for the caller.
+    pub fn stop(&self) {
+        self.refuse();
+        drop(self.taking.lock().unwrap_or_else(PoisonError::into_inner));
+    }
+
+    fn refuse(&self) {
+        if !self.stopped.swap(true, Ordering::SeqCst) {
+            // Wakes the thread that accepts, so that it sees this.
+            let _ = UnixStream::connect(&self.had.socket);
+        }
     }
 }
 
 impl Drop for Listening {
     fn drop(&mut self) {
-        self.stopped.store(true, Ordering::SeqCst);
-        // Wakes the thread that accepts, so that it sees this.
-        let _ = UnixStream::connect(&self.had.socket);
+        self.refuse();
     }
 }
 
