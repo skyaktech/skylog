@@ -83,9 +83,26 @@ if [ -n "$zip" ]; then
   old="$(pgrep -f "$program")"
   offer 1000.0.0
   brew update --quiet
-  brew upgrade skyaktech/tap/skylog || fail "Homebrew does not update Skylog"
+  # Homebrew opens the new Skylog as Finder would, and waits for it. macOS then
+  # asks its question, which the command did not need, and a person clicks Open.
+  brew upgrade skyaktech/tap/skylog &
+  upgrade=$!
+  for _ in {1..120}; do
+    ! question >/dev/null 2>&1 || break
+    kill -0 "$upgrade" 2>/dev/null || break
+    sleep 1
+  done
+  sleep 2
+  screencapture -x "$screenshots/3-question.png"
+  if question >/dev/null 2>&1; then
+    answer_question
+    echo "ok   - macOS asks the usual question after the update"
+  elif kill -0 "$upgrade" 2>/dev/null; then
+    fail "Homebrew does not finish the update, and macOS asks nothing"
+  fi
+  wait "$upgrade" || fail "Homebrew does not update Skylog"
   brew list --cask --versions skylog | grep -Fx "skylog 1000.0.0" || fail "Homebrew has not updated Skylog"
-  wait_for_log 3-updated.png
+  wait_for_log 4-updated.png
   ! pgrep -f "$program" | grep -Fx "$old" || fail "the Skylog of before the update still runs"
   echo "ok   - an update restarts Skylog with its tabs"
 fi
