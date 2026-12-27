@@ -20,10 +20,10 @@ use std::{
 };
 
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, DispatchPhase, DragMoveEvent, Entity, ExternalPaths,
-    FocusHandle, Focusable, Hsla, IntoElement, MouseButton, MouseUpEvent, PathPromptOptions,
-    Pixels, Render, ScrollHandle, SharedString, Subscription, Task, TestSupportExt as _,
-    WeakEntity, Window, WindowId, base, canvas,
+    AnyElement, App, AppContext as _, ClickEvent, Context, DispatchPhase, DragMoveEvent, Entity,
+    ExternalPaths, FocusHandle, Focusable, Hsla, IntoElement, MouseButton, MouseDownEvent,
+    MouseUpEvent, PathPromptOptions, Pixels, Render, ScrollHandle, SharedString, Subscription,
+    Task, TestSupportExt as _, WeakEntity, Window, WindowId, base, canvas,
     component::{
         ActiveTheme as _, IconName, Sizable as _, Theme, WindowExt as _,
         button::{Button, ButtonVariants as _},
@@ -145,6 +145,10 @@ pub struct MainView {
     /// What the bar of tabs was last scrolled for: the tab in front, the
     /// titles, which make the widths of the tabs, and the width of the window.
     scrolled_for: (u64, Vec<SharedString>, Pixels),
+    /// Whether a press on the title of a tab is among those of the last
+    /// series of clicks. That may scroll the button of the tab under the
+    /// pointer, so the rest of the series closes no tab.
+    title_pressed: bool,
     /// Whether the file dialog is shown.
     choosing: bool,
     /// The files asked for that wait until those before them have their tabs.
@@ -693,6 +697,7 @@ impl MainView {
             next_tab: 1,
             tabs_scroll: ScrollHandle::new(),
             scrolled_for: Default::default(),
+            title_pressed: false,
             choosing: false,
             asked: VecDeque::new(),
             opening: false,
@@ -1336,7 +1341,11 @@ fn render_tab(
         .xsmall()
         .icon(IconName::Close)
         .accessibility_label(format!("Close {}", tab.title))
-        .on_click(cx.listener(move |this, _, window, cx| this.close_tab(id, window, cx)));
+        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+            if event.click_count() == 1 || !this.title_pressed {
+                this.close_tab(id, window, cx);
+            }
+        }));
     let theme = cx.theme();
     let (background, foreground) = if tab.in_front {
         (theme.tab_active, theme.tab_active_foreground)
@@ -1366,7 +1375,10 @@ fn render_tab(
                 .pl_3()
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |this, _, window, cx| show(this, window, cx)),
+                    cx.listener(move |this, _, window, cx| {
+                        this.title_pressed = true;
+                        show(this, window, cx);
+                    }),
                 )
                 .child(Label::new(tab.title.clone()).truncate()),
         )
@@ -3940,10 +3952,13 @@ impl Render for MainView {
                     }
                 }),
             )
-            // Before a click takes the keys from a pane.
-            .capture_any_mouse_down(
-                cx.listener(|this, _, window, cx| this.front_mut().note_focus(window, cx)),
-            )
+            .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                if event.click_count == 1 {
+                    this.title_pressed = false;
+                }
+                // Before a click takes the keys from a pane.
+                this.front_mut().note_focus(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &Open, window, cx| this.choose_files(window, cx)))
             .on_action(cx.listener(|this, _: &OpenInThisTab, window, cx| {
                 this.choose_for_tab(window, cx);
