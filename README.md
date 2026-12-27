@@ -38,7 +38,19 @@ The files were in the cache of macOS, that is, in memory. The first time a file 
 
 ## Download it
 
-You need a Mac with Apple silicon and macOS 14 or newer.
+You need a Mac with Apple silicon and macOS 14 or newer. Get Skylog with [Homebrew](https://brew.sh), or as a zip from [Releases](https://github.com/skyaktech/skylog/releases).
+
+**With Homebrew**, this installs the app and the `skylog` command:
+
+```sh
+brew install skyaktech/tap/skylog
+```
+
+The `skylog` command opens Skylog without a question. Opened in another way, macOS may ask once whether you are sure, so click Open. If you installed Skylog in another way before, first quit it and move it from Applications to the Trash.
+
+`brew upgrade` gets new versions. If Skylog runs, an update restarts it, with its tabs. macOS may ask its question then, and `brew upgrade` waits until you click Open.
+
+**Without Homebrew:**
 
 1. Download the `Skylog-` zip of the newest version from [Releases](https://github.com/skyaktech/skylog/releases). Open it, and move Skylog to Applications.
 2. Open Skylog. macOS asks once whether you are sure, so click Open. Apple has checked every release for malware.

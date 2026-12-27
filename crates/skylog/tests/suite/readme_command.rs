@@ -13,7 +13,7 @@ use skylog::args::USAGE;
 use crate::{
     bundle_app::Made,
     files::temp_dir,
-    readme_parts::{commands, readme, script, section},
+    readme_parts::{blocks, commands, readme, section},
     release_stand_ins::StandIns,
 };
 
@@ -22,7 +22,11 @@ const APPLICATIONS: &str = "/Applications";
 
 #[test]
 fn m8_4_ac8_the_commands_of_the_download_give_skylog() {
-    let script = script(&section(&readme(), "Download it"));
+    // Homebrew would install Skylog on this Mac.
+    let script: String = blocks(&section(&readme(), "Download it"))
+        .into_iter()
+        .filter(|block| !block.contains("brew install"))
+        .collect();
     assert!(script.contains(BIN), "nothing for {BIN}: {script}");
 
     let made = Made::with(Path::new(env!("CARGO_BIN_EXE_skylog")));
@@ -37,6 +41,7 @@ fn m8_4_ac8_the_commands_of_the_download_give_skylog() {
     // It takes the place of `sudo`, and only runs what it is given.
     let stand_ins = StandIns::new();
     stand_ins.add("sudo", "exec \"$@\"");
+    stand_ins.add("brew", "exit 1");
     let mut path = OsString::from(stand_ins.bin());
     path.push(":");
     path.push(env::var_os("PATH").expect("a PATH"));

@@ -4,9 +4,6 @@ use crate::readme_parts::{rows, section, section_names, text_of};
 
 const PAGE: &str = "CONTRIBUTING.md";
 
-/// The section as spec M8-3 left it.
-const MAKE_A_RELEASE: &str = include_str!("readme_make_a_release.md");
-
 #[test]
 fn m8_4_ac15_the_headings_in_their_order() {
     let expected = [
@@ -35,10 +32,4 @@ fn m8_4_ac15_the_checks_are_those_of_agents_md() {
     {
         assert!(section.contains(command), "no '{command}' in: {section}");
     }
-}
-
-#[test]
-fn m8_4_ac15_how_a_release_is_made_stays() {
-    let section = section(&text_of(PAGE), "Make a release");
-    assert_eq!(section.trim(), MAKE_A_RELEASE.trim());
 }

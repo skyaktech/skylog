@@ -17,14 +17,14 @@ const SCRIPT: &str = "scripts/try-download.sh";
 const SHARED: &str = "scripts/clean-mac.sh";
 
 #[track_caller]
-fn read(name: impl AsRef<Path>) -> String {
+pub fn read(name: impl AsRef<Path>) -> String {
     let path = repository().join(name);
     fs::read_to_string(&path).unwrap_or_else(|error| panic!("{path:?}: {error}"))
 }
 
 /// The lines that are neither empty nor a comment, without a comment at their
 /// end.
-fn lines(text: &str) -> Vec<&str> {
+pub fn lines(text: &str) -> Vec<&str> {
     text.lines()
         .map(|line| line.split_once(" #").map_or(line, |(line, _)| line))
         .map(str::trim_end)
@@ -38,7 +38,7 @@ fn indent(line: &str) -> usize {
 
 /// The keys right in this block of YAML, with what follows each on its line
 /// and the lines below it.
-fn entries<'a>(block: &[&'a str]) -> Vec<(&'a str, &'a str, Vec<&'a str>)> {
+pub fn entries<'a>(block: &[&'a str]) -> Vec<(&'a str, &'a str, Vec<&'a str>)> {
     let mut found: Vec<(&str, &str, Vec<&str>)> = Vec::new();
     let outer = block.first().map_or(0, |line| indent(line));
     for &line in block {
@@ -59,17 +59,17 @@ fn entries<'a>(block: &[&'a str]) -> Vec<(&'a str, &'a str, Vec<&'a str>)> {
 
 /// What is below the key `name` of this block.
 #[track_caller]
-fn below<'a>(block: &[&'a str], name: &str) -> Vec<&'a str> {
+pub fn below<'a>(block: &[&'a str], name: &str) -> Vec<&'a str> {
     let mut entries = entries(block).into_iter();
     let entry = entries.find(|(key, ..)| *key == name);
     entry.unwrap_or_else(|| panic!("no {name} in {block:#?}")).2
 }
 
-fn trimmed<'a>(block: &[&'a str]) -> Vec<&'a str> {
+pub fn trimmed<'a>(block: &[&'a str]) -> Vec<&'a str> {
     block.iter().map(|line| line.trim()).collect()
 }
 
-fn unquoted(text: &str) -> &str {
+pub fn unquoted(text: &str) -> &str {
     text.trim_matches(['"', '\''])
 }
 
