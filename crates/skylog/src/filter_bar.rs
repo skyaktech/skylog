@@ -152,10 +152,11 @@ pub struct FilterBar {
     counts: HashMap<u64, ChipStatus>,
     /// How wide each chip was drawn last, in the order on screen.
     widths: Rc<RefCell<Vec<Pixels>>>,
-    /// A chip just switched off by a click keeps its width until the
-    /// pointer leaves it, so that a second click of a double click still
-    /// hits it: its number is gone.
-    held: Option<(u64, Pixels)>,
+    /// Chips switched off by a click, by version: each keeps its width until
+    /// the pointer leaves the chips, though its number is gone. So a second
+    /// click of a double click still hits it, and no other chip moves while
+    /// the pointer is on its way there.
+    held: HashMap<u64, Pixels>,
     switched: Option<Switched>,
     /// Counts the presses of the left button in the bar, to tell whether a
     /// click on something else came after the one that switched a chip.
@@ -191,7 +192,7 @@ impl FilterBar {
             next_version: 0,
             counts: HashMap::new(),
             widths: Rc::default(),
-            held: None,
+            held: HashMap::new(),
             switched: None,
             presses: 0,
             _subscriptions: [subscription],
@@ -415,13 +416,10 @@ impl FilterBar {
         });
         let chip = &mut self.chips[index];
         chip.on = !chip.on;
-        self.held = if chip.on {
-            None
-        } else {
-            self.widths
-                .borrow()
-                .get(index)
-                .map(|width| (version, *width))
+        let width = self.widths.borrow().get(index).copied();
+        match width.filter(|_| !chip.on && !event.is_keyboard()) {
+            Some(width) => self.held.insert(version, width),
+            None => self.held.remove(&version),
         };
         if earlier.is_some() {
             let (text, regex, case) = (chip.text.clone(), chip.regex, chip.case);
@@ -494,10 +492,7 @@ impl FilterBar {
         } else {
             (bg, muted)
         };
-        let held = self
-            .held
-            .filter(|(held, _)| *held == version && !chip.on)
-            .map(|(_, width)| width);
+        let held = self.held.get(&version).copied().filter(|_| !chip.on);
         let strike = chip.role == Role::Exclude;
         let switch = BaseToggle::new(SWITCH)
             .pressed(chip.on)
@@ -569,12 +564,6 @@ impl FilterBar {
             .id((CHIP, n))
             .test_support()
             .relative()
-            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                if !hovered && this.held.is_some_and(|(held, _)| held == version) {
-                    this.held = None;
-                    cx.notify();
-                }
-            }))
             // A click keeps the keys where they are.
             .capture_any_mouse_down(|_, window, _| window.prevent_default())
             .max_w(px(CHIP_MAX_WIDTH))
@@ -731,6 +720,12 @@ impl Render for FilterBar {
                 bar.child(
                     div()
                         .id("filter-chips")
+                        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                            if !hovered && !this.held.is_empty() {
+                                this.held.clear();
+                                cx.notify();
+                            }
+                        }))
                         .flex_1()
                         .min_h_0()
                         .overflow_y_scroll()
