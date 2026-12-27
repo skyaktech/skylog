@@ -35,8 +35,8 @@ The cask, `scripts/make-cask.sh VERSION ZIP [ADDRESS]`:
 - **AC-1**: With a first argument that is no version, it ends with exit code 2 and a message on stderr that has `three numbers`. With a second argument that names no file, it ends with exit code 1 and a message that has that name. Both print nothing on stdout.
 - **AC-2**: The cask is valid Ruby, as `ruby -c` tells. It is the cask `skylog`, with `version` as the version, `sha256` as that of the bytes of the zip, `name "Skylog"`, `desc "Fast viewer for huge log files"` and `homepage "https://github.com/skyaktech/skylog"`.
 - **AC-3**: Its `url` is `https://github.com/skyaktech/skylog/releases/download/v#{version}/Skylog-#{version}.zip`, which is where `scripts/draft-release.sh` of spec M8-3 puts the zip. With a third argument, its `url` is that argument.
-- **AC-4**: It has `depends_on arch: :arm64`, `depends_on macos: ">= :sonoma"` and `app "Skylog.app"`.
-- **AC-5**: It gives the command `skylog` as a script that the cask writes when it installs, with `target: "skylog"`. The script starts the app by its full path, with all arguments: `exec '#{appdir}/Skylog.app/Contents/MacOS/skylog' "$@"`. No `binary` of the cask names a file inside the app.
+- **AC-4**: It has `depends_on arch: :arm64`, `depends_on macos: :sonoma` and `app "Skylog.app"`.
+- **AC-5**: It gives the command `skylog` with `command_wrapper "skylog", content:`, a script that Homebrew writes when it installs. The content is two lines: `#!/bin/sh`, then `exec '#{appdir}/Skylog.app/Contents/MacOS/skylog' "$@"`, which starts the app by its full path with all arguments. No line of the cask starts with `binary`, `preflight` or `postflight`.
 - **AC-6**: It has `uninstall quit: "tech.skyak.skylog"`, and nothing else in `uninstall`: Homebrew asks Skylog to quit and never forces it. It has `zap trash: "~/Library/Application Support/skylog"`, and nothing else in `zap`.
 
 The tap, `scripts/update-tap.sh VERSION`:
@@ -84,7 +84,7 @@ No test installs anything, runs `brew`, or talks to GitHub. So:
 | AC-2 | integration | `ruby -c`. Each of the six texts, the `sha256` against one the test computes |
 | AC-3 | integration | The default. With `file:///tmp/Skylog-1.2.3.zip` as the third argument |
 | AC-4 | integration | The three texts |
-| AC-5 | integration | The `target`, the line with `exec`, and that no `binary` has `Skylog.app/` |
+| AC-5 | integration | The line that starts with `command_wrapper "skylog", content:`. After it the two lines of the content, in that order, with nothing between. No line that starts with `binary`, `preflight` or `postflight` |
 | AC-6 | integration | Both texts. No `signal`, `kill`, `script`, `delete` or `launchctl` in the cask |
 | AC-7 | integration | Each row: the code, the text, the tap's newest commit, what was noted for `gh` |
 | AC-8 | integration | The file against `make-cask.sh` run by the test. The message of the commit. `Casks/skyed.rb` has its bytes. The arguments noted |
@@ -112,7 +112,7 @@ scripts/update-tap.sh VERSION
 scripts/try-homebrew.sh FOLDER_FOR_SCREENSHOTS VERSION_OR_ZIP
 ```
 
-Why the command is a script and not a link: a script starts the app by its full path, and spec M8-1 saw that macOS then takes it as the app that runs. Spec M8-4 then saw by hand that a link does the same, and the README gives a link for the way without Homebrew. The cask keeps the script.
+Why the command is a script and not a link: a script starts the app by its full path, and spec M8-1 saw that macOS then takes it as the app that runs. Spec M8-4 then saw by hand that a link does the same, and the README gives a link for the way without Homebrew. The cask keeps the script. It is a `command_wrapper`, which Homebrew writes and links as the command: `brew style` refuses a `preflight` that would write the script for a `binary`.
 
 What `scripts/try-homebrew.sh` does on the Mac of CI, which only a run of the workflow proves:
 
@@ -129,7 +129,8 @@ Notes:
 - AC-7 of spec M8-4 holds on, and its test stays: `Download it` names the address of the releases before its first commands, which are now those of Homebrew. So the section names both ways in a sentence before them: Homebrew, or the zip from Releases.
 - `update-tap.sh` downloads the zip with `curl` and without a login, as Homebrew does. So it fails for a draft, and for a repository that is private: the tap never has a version that nobody can get.
 - `scripts/clean-mac.sh` of spec M8-3 is shared by both scripts for the clean Mac.
-- `sonoma` is macOS 14, the oldest that `Info.plist` allows.
+- `sonoma` is macOS 14, the oldest that `Info.plist` allows. `depends_on macos: :sonoma` means that version or a newer one, and `brew style` refuses the form `">= :sonoma"`.
+- The cask of AC-2 to AC-6 gave no offense to `brew style` of Homebrew 7.0.22 on 2026-12-27. Homebrew will call `:sonoma` redundant once that is the oldest macOS it knows, and the job `cask` then tells.
 - `zap` runs only when a person asks for it with `brew uninstall --zap`. It removes the session and the rules of the highlighters.
 - The same three actions at the same commits as in spec M8-3. No other action. No new dependency of any crate. All scripts are bash and pass `bash -n`.
 - The name is free in Homebrew: the lists of casks and formulae that this Mac had from it on 2026-12-27 have no `skylog`.
