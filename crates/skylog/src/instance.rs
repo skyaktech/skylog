@@ -1,5 +1,5 @@
-//! Requests of other skylogs, which hand their files to this one: the window
-//! that gets them, and the listener they come from.
+//! Requests of other skylogs, which hand their files to this one, and URLs that
+//! macOS asks it to open: the window that gets the files, and the ways they come.
 
 use std::{
     mem,
@@ -8,7 +8,10 @@ use std::{
 };
 
 use gpui_kit::{AnyWindowHandle, App, Entity, Global, Subscription, Task, WeakEntity, Window};
-use skylog_core::instance::{Listener, Listening, Request};
+use skylog_core::{
+    instance::{Listener, Listening, Request},
+    url::file_of_url,
+};
 
 use crate::{args::Options, main_view::MainView, news::News, session_store};
 
@@ -29,32 +32,60 @@ impl Global for Requests {}
 struct Taking {
     /// Until the app quits.
     listening: Option<Listening>,
-    inbox: Arc<Inbox>,
+    inbox: Arc<Inbox<Request>>,
     _take: Task<()>,
     _quit: Subscription,
 }
 
 impl Global for Taking {}
 
-/// What came to the listener, on its way to the app.
-#[derive(Default)]
-struct Inbox {
-    requests: Mutex<Vec<Request>>,
+/// What came from outside, on its way to the app.
+struct Inbox<T> {
+    came: Mutex<Vec<T>>,
     news: News,
 }
 
-impl Inbox {
-    fn put(&self, request: Request) {
-        let mut requests = self.requests.lock().unwrap_or_else(PoisonError::into_inner);
-        requests.push(request);
-        drop(requests);
+impl<T> Default for Inbox<T> {
+    fn default() -> Self {
+        Self {
+            came: Mutex::default(),
+            news: News::default(),
+        }
+    }
+}
+
+impl<T> Inbox<T> {
+    fn put(&self, one: T) {
+        let mut came = self.came.lock().unwrap_or_else(PoisonError::into_inner);
+        came.push(one);
+        drop(came);
         self.news.tell();
     }
 
-    fn take_all(&self) -> Vec<Request> {
-        mem::take(&mut self.requests.lock().unwrap_or_else(PoisonError::into_inner))
+    fn take_all(&self) -> Vec<T> {
+        mem::take(&mut self.came.lock().unwrap_or_else(PoisonError::into_inner))
     }
 }
+
+/// URLs that macOS asked skylog to open, on their way to the app.
+#[derive(Clone, Default)]
+pub struct UrlQueue(Arc<Inbox<Vec<String>>>);
+
+impl UrlQueue {
+    /// On the thread of the app, with no `App` at hand. Also before the app
+    /// runs.
+    pub fn put(&self, urls: Vec<String>) {
+        self.0.put(urls);
+    }
+}
+
+/// The queue the app takes URLs from.
+struct TakingUrls {
+    queue: UrlQueue,
+    _take: Task<()>,
+}
+
+impl Global for TakingUrls {}
 
 /// The folder a start claims, if it does.
 pub fn instance_folder(options: &Options, home: Option<&Path>) -> Option<PathBuf> {
@@ -94,6 +125,22 @@ pub fn take_requests(listener: Listener, cx: &mut App) {
     });
 }
 
+/// The app takes what is in the queue, and what comes to it from now on.
+pub fn take_urls_from(queue: UrlQueue, cx: &mut App) {
+    let task = cx.spawn({
+        let queue = queue.clone();
+        async move |cx| {
+            loop {
+                queue.0.news.come().await;
+                for urls in queue.0.take_all() {
+                    cx.update(|cx| take_urls(urls, cx));
+                }
+            }
+        }
+    });
+    cx.set_global(TakingUrls { queue, _take: task });
+}
+
 /// Quits the app. It goes on for a moment, and opens nothing any more.
 pub(crate) fn quit(cx: &App) {
     stop_taking(cx);
@@ -109,15 +156,18 @@ fn stop_taking(cx: &App) {
     }
 }
 
-/// The files that others asked for and that are in no tab, as the app ends.
-/// It takes no more from now on.
+/// The files that others or macOS asked for and that are in no tab, as the app
+/// ends. It takes no more requests from now on.
 pub(crate) fn last_unopened(cx: &mut App) -> Vec<PathBuf> {
     // Not before, if it was the system that quit the app.
     stop_taking(cx);
     let taking = cx.try_global::<Taking>();
     let untaken = taking.map_or_else(Vec::new, |taking| taking.inbox.take_all());
+    let urls = cx.try_global::<TakingUrls>();
+    let untaken_urls = urls.map_or_else(Vec::new, |urls| urls.queue.0.take_all());
     let mut files = mem::take(&mut cx.default_global::<Requests>().unopened);
     files.extend(untaken.into_iter().flat_map(|request| request.files));
+    files.extend(untaken_urls.into_iter().flat_map(files_of));
     files
 }
 
@@ -156,6 +206,17 @@ pub fn take(request: Request, cx: &mut App) {
         });
     });
     cx.activate(true);
+}
+
+/// What URLs from macOS do: the same as a request of their files.
+pub fn take_urls(urls: Vec<String>, cx: &mut App) {
+    let files = files_of(urls);
+    take(Request { files }, cx);
+}
+
+/// The files of those URLs that name one.
+fn files_of(urls: Vec<String>) -> Vec<PathBuf> {
+    urls.iter().filter_map(|url| file_of_url(url)).collect()
 }
 
 /// The window can get requests from now on, and gets those that waited for
