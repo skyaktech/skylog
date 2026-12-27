@@ -2243,11 +2243,17 @@ impl LogElement {
                 return;
             }
             let at = event.position;
+            // The press goes no further, so the view does not get the keys by
+            // itself.
             if scrollbar.is_hovered(window) {
-                view.update(cx, |view, cx| view.press_scrollbar(at, cx));
+                view.update(cx, |view, cx| {
+                    view.focus_handle.focus(window, cx);
+                    view.press_scrollbar(at, cx);
+                });
                 cx.stop_propagation();
             } else if bottom_scrollbar.is_hovered(window) {
                 view.update(cx, |view, cx| {
+                    view.focus_handle.focus(window, cx);
                     view.press_bottom_scrollbar(at.x, cx);
                 });
                 cx.stop_propagation();

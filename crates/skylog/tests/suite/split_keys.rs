@@ -3,10 +3,13 @@
 //!
 //! Line numbers are those on screen, counted from 1.
 
-use gpui_kit::TestAppContext;
+use gpui_kit::{TestAppContext, point, px};
+use skylog::log_view::TickKind;
 use skylog_core::selection::TextPosition;
 
 use crate::filter_ui::{Chip, Ui, menu_item};
+use crate::marks_ui::Marks as _;
+use crate::minimap_ui::Minimap as _;
 use crate::split_ui::{Pane, Split as _, joined, kept, wide_kept, wide_line};
 
 /// The numbers of the lines that the chip `keep` shows, of `lines` lines.
@@ -258,4 +261,47 @@ async fn ac15_from_the_lower_pane_that_went_the_upper_pane(cx: &mut TestAppConte
     ui.press("escape");
     ui.settle();
     assert!(ui.focused(Pane::Upper), "Escape after the lower pane went");
+}
+
+/// The spec has a press of the left button in a pane give it the keys, and a
+/// scrollbar is part of its pane.
+#[gpui_kit::test]
+async fn ac12_a_press_on_a_scrollbar_gives_its_pane_the_keys(cx: &mut TestAppContext) {
+    let (_dir, mut ui) = wide_kept(1_000, cx).await;
+    ui.mark_at(Pane::Upper, 601);
+    for pane in Pane::BOTH {
+        let tick = ui.tick(pane, TickKind::Mark).bounds.center();
+        let thumb = ui.thumb(pane).center();
+        let track = ui.track(pane);
+        let bottom = {
+            let view = ui.pane(pane);
+            ui.read(|_, cx| view.read(cx).frame().and_then(|frame| frame.bottom_thumb))
+        };
+        for (at, what) in [
+            (tick, "a tick"),
+            (thumb, "the thumb"),
+            (
+                point(track.center().x, track.bottom() - px(2.0)),
+                "the track",
+            ),
+            (bottom.expect("wide lines").center(), "the bottom thumb"),
+        ] {
+            press_in(&mut ui, pane.other());
+            ui.press_at(at);
+            assert!(ui.focused(pane), "{what} of the {pane:?} pane");
+
+            ui.focus_field();
+            ui.press_at(at);
+            assert!(
+                ui.focused(pane),
+                "{what} of the {pane:?} pane, from the field"
+            );
+        }
+        ui.scroll_in(pane, 0, 0.0);
+        let before = ui.position_in(pane);
+        let other = ui.position_in(pane.other());
+        ui.press("pagedown");
+        assert_ne!(ui.position_in(pane), before, "Page Down, {pane:?}");
+        assert_eq!(ui.position_in(pane.other()), other, "Page Down, the other");
+    }
 }
