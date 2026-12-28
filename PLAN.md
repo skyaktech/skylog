@@ -19,7 +19,13 @@ Fast viewer for huge log files. Rust + gpui. Successor in spirit to glogg/klogg 
 | File types | Default for `.log`, offered for any text and for any other file, so that `app.log.1` has it under `Open With` |
 | Running twice | One app per session, by a socket in the folder of the session. A second start hands its files to the first |
 | Word wrap | Scroll model supports it from the start, feature ships later |
-| Later | ANSI colors, search all open files, JSON/columns view, Windows + Linux |
+| v0.2 | Linux, next to macOS: x86_64 and aarch64, Wayland and X11. Nothing else new |
+| Linux menus | A menu bar in the window. gpui shows no menus on Linux |
+| Linux downloads | A `.tar.gz` and an AppImage for each architecture, and `skylog-bin` in the AUR. `.deb` and `.rpm` later. Built by CI, on a runner of each architecture: nothing in them is signed, so CI needs no secret |
+| Linux font | That of the system. No font comes with the app: a Linux with a desktop has fonts. Where skylog is run without one, as in a container, fonts are installed there |
+| Linux by hand | Looked at in a Linux VM of Parallels on the maintainer's Mac. The frame benches run on a real GPU: a rented machine, or that of a friend |
+| CI | Runs the gates on Linux and macOS for every pull request, from M9-1 on. Before it, no workflow ran them |
+| Later | ANSI colors, search all open files, JSON/columns view, Windows |
 
 ## Evidence
 
@@ -240,6 +246,16 @@ Session (M7-2), on an M1 Max:
 - From the start of the app to the first frame with the lines of the tab in front, with a session of three tabs, one of them the 8 GB file, in front at its middle, with a chip and marks: 25 ms in the median of 15 starts, 64 ms at most. Without a session, the 8 GB file as the argument: 15 ms, 35 ms at most. Without a session and a file, until the empty window: 1.6 ms, 2.5 ms at most. These are release builds without a window, without the start of the process and the opening of a window by macOS, so it is not what the running app takes.
 - Not measured or seen: the running app. It could not be started where this was built, in a session without a screen. The tabs were looked at in frames drawn without a window. To be seen on a screen: that the window comes back with the same size and at the same place.
 
+Linux before M9 (commit cf2d945, 2026-12-28, Arch Linux on x86_64, a machine without a screen, a desktop or fonts):
+
+- `cargo build --workspace --locked` passes as it is, with the `driver` feature too.
+- All tests of `skylog-core` pass, those that follow a file included: `notify` uses inotify there.
+- Of the 1,431 tests of the app, 1,281 pass, 149 fail and 1 is ignored. 36 of the failures test the scripts for macOS, which call `cp -X`, `sips`, `shasum`, `ruby` and `codesign`. The other 113 are UI tests. At least 106 of them fail after `cmd-a` or `cmd-v` in an input field of gpui-kit, which has these on Ctrl on Linux.
+- The binary links only libc, libxcb and libxkbcommon. Wayland and the graphics driver are loaded when it runs.
+- The app does not start there: gpui panics when it finds none of its fonts, `DejaVu Sans Mono` first.
+- gpui keeps the menus on Linux and shows none.
+- Not measured: any bench, and the app on a screen.
+
 ## Targets (8 GB file, M4 Max, cached)
 
 - First screen: < 100 ms, before indexing ends
@@ -286,12 +302,14 @@ Riskiest first. Each ends in something runnable. From M1 on, built with skymill,
 | M6 | Highlighters, marks, minimap. Done: marks with M6-1, highlighters with M6-2, the minimap with M6-3 | Rules saved and reloaded |
 | M7 | Tabs, session restore, CLI args, drag and drop. Done: tabs with M7-1, and with them the menus tell of the tab in front of the window in front (finding 23 of #23), and session restore with M7-2. Several files on the command line, and files dropped on the window, with M7-3. A second `skylog` hands its files to the one that runs with M7-4, and with it M7 | Restart restores files, filters, marks, position |
 | M8 | `.app` in a zip, `.log` association, README, licenses. Done: files that macOS hands to skylog, as at a double click in Finder, get tabs with M8-1. The bundle, which macOS needs for that, with its icon, its file types and the licenses, with M8-2. The signed download, its draft release and the workflow that tries it on a clean Mac with M8-3. The README for users, and `Skylog` as the name wherever the app shows it, with M8-4. Homebrew, from the tap of Skyak Tech, with M8-5, and with it the specs of M8. Released as 0.1.0 on 2026-12-27, from a repository that is public since then: the zip is on GitHub Releases, and the tap has the cask. For that version, CI opened the download on a Mac that never had Skylog, and installed it on another with Homebrew, from the tap | Clean Mac installs and runs it |
+| M9 | Linux, as 0.2.0. The gates pass on Linux and macOS, and CI runs them, with M9-1: Ctrl where the Mac has Cmd, the tests of the scripts for macOS only there, the files of the app in the XDG folders. The window with M9-2: a menu bar in it, a title bar where the desktop draws none, the dialog to open files, drops, the session, and a Docker image to look at the app without a screen. The downloads with M9-3: built by CI for both architectures, with a `.desktop` file that offers Skylog for `.log`, icons and licenses, and tried in containers that never had Skylog. The release with M9-4: the Linux files in the draft, the AUR, the README, and the benches on Linux in this plan | A clean Linux installs and runs it, on both architectures |
 
 ## After v0.1 (proposed order)
 
-1. v0.2: Windows + Linux, word wrap, ANSI colors
-2. v0.3: search all open files, JSON/columns view
-3. Not chosen, backlog: gz/zst/xz, timestamps + merge
+1. v0.2: Linux (M9)
+2. v0.3: Windows, word wrap, ANSI colors
+3. v0.4: search all open files, JSON/columns view
+4. Not chosen, backlog: gz/zst/xz, timestamps + merge, `.deb` and `.rpm`
 
 ## Limits in v0.1
 
@@ -310,4 +328,6 @@ Riskiest first. Each ends in something runnable. From M1 on, built with skymill,
 
 ## Open
 
-Nothing. The Apple Developer ID for signing is there, the one that Skyed uses.
+- Whether gpui draws on the virtual GPU of Parallels. Tried with M9-2. If it does not, the window is looked at on a rented machine too.
+
+The Apple Developer ID for signing is there, the one that Skyed uses.
