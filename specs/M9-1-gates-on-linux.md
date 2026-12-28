@@ -1,7 +1,7 @@
 ---
 id: M9-1
 title: The gates pass on Linux, and CI runs them on Linux and macOS
-status: approved     # draft | approved | implemented
+status: implemented     # draft | approved | implemented
 ui: false            # true = user-facing change, QA step runs
 risk: medium         # low | medium | high (informs who merges, and how carefully)
 source: PLAN.md, milestone M9
