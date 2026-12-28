@@ -41,6 +41,9 @@ pub struct Pattern {
     matcher: Matcher,
 }
 
+// `Finder` is large on x86_64 only. There are few patterns, so the size does
+// not matter, and a scan asks the finder once per line: no `Box` on that way.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug)]
 enum Matcher {
     /// A text with case.

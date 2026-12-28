@@ -28,6 +28,8 @@ use skylog_core::{
     ticks::{self, Lines},
 };
 
+use crate::keys::system_key;
+
 actions!(
     log_view,
     [
@@ -90,16 +92,16 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("pagedown", PageDown, context),
         KeyBinding::new("home", GoToStart, context),
         KeyBinding::new("end", GoToEnd, context),
-        KeyBinding::new("cmd-up", GoToStart, context),
-        KeyBinding::new("cmd-down", GoToEnd, context),
+        system_key("secondary-up", GoToStart, context, cx),
+        system_key("secondary-down", GoToEnd, context, cx),
         KeyBinding::new("left", ColumnsLeft, context),
         KeyBinding::new("right", ColumnsRight, context),
         KeyBinding::new("alt-left", PageLeft, context),
         KeyBinding::new("alt-right", PageRight, context),
-        KeyBinding::new("cmd-left", GoToLeftEnd, context),
-        KeyBinding::new("cmd-right", GoToRightEnd, context),
-        KeyBinding::new("cmd-a", SelectAll, context),
-        KeyBinding::new("cmd-c", Copy, context),
+        system_key("secondary-left", GoToLeftEnd, context, cx),
+        system_key("secondary-right", GoToRightEnd, context, cx),
+        system_key("secondary-a", SelectAll, context, cx),
+        system_key("secondary-c", Copy, context, cx),
     ]);
 }
 

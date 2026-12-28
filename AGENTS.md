@@ -22,6 +22,8 @@
 | types | `cargo clippy --workspace --locked -- -D warnings` |
 | test | `cargo test --workspace --locked` |
 
+CI runs `.skymill/gates.sh`, which has these four, on Linux and macOS for every pull request: `.github/workflows/gates.yml`. What the tests need on Linux is in [CONTRIBUTING.md](CONTRIBUTING.md#build-and-check).
+
 `types` leaves out tests on purpose: tests written before their feature do not compile yet, and must not fail that stage. Run `cargo clippy --workspace --all-targets -- -D warnings` by hand before a commit.
 
 ## Tests
@@ -31,6 +33,8 @@
 - Import gpui names one by one. `use gpui_kit::*` also brings in a `test` macro that breaks `#[test]`.
 - `MainView` tells of the tab in front, and so do the helpers that read a window. Those that open a file over a log press Cmd-Shift-O, which opens it in the tab in front. Cmd-O opens a new tab.
 - UI tests run without a window, through `#[gpui_kit::test]` and `gpui_kit::test`. `LogView::frame` tells what the last frame showed.
+- A test presses `secondary-` for the key of the system, which is Cmd on macOS and Ctrl on Linux, and never `cmd-`. The app binds such a key with `system_key` of `keys.rs`.
+- A test that runs a script or a tool for macOS has `#[cfg(target_os = "macos")]`, and so has what only such tests use.
 - A failure found by proptest becomes a plain test. Its regression files are git-ignored.
 - Files are watched only after `app::watch_files`. A test that does not call it has a file as it was when it was opened. One that does allows a wake from another thread first, as `init` in `follow_ui.rs`.
 - Tests have highlighter rules only through `app::set_rules`, or by typing in the dialog, and a file for them only after `app::keep_highlighters`. Without it nothing is read or written.

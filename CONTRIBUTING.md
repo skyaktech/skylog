@@ -25,7 +25,15 @@ cargo clippy --workspace --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
-`.skymill/gates.sh` runs all four, one after the other, and stops at the first that fails. CI does not run them, so run it on your Mac before you open a pull request. The tests open no window.
+`.skymill/gates.sh` runs all four, one after the other, and stops at the first that fails. Run it before you open a pull request: CI then runs it too, on Linux and macOS. The tests open no window.
+
+On Linux, building takes a C compiler and a few packages. On Ubuntu:
+
+```sh
+sudo apt-get install pkg-config libfontconfig-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
+```
+
+The tests on Linux need `TMPDIR` on a file system that holds a file of 16 TiB, as tmpfs does and ext4 does not. Run them as a user that is not root: root may read and write files that tests expect to be closed to them.
 
 [AGENTS.md](AGENTS.md) has the rest: how tests are written, the benches with their limits, and how to look at the running app without a hand on it.
 
