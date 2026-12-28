@@ -65,19 +65,19 @@ async fn ac12_the_next_and_the_previous_tab(cx: &mut TestAppContext) {
 async fn ac12_the_keys_with_a_number_and_four_tabs(cx: &mut TestAppContext) {
     let (_dir, _, mut ui) = tabs(4, cx).await;
     for (key, n) in [
-        ("cmd-1", 0),
-        ("cmd-3", 2),
-        ("cmd-2", 1),
-        ("cmd-4", 3),
-        ("cmd-4", 3),
-        ("cmd-1", 0),
-        ("cmd-9", 3),
-        ("cmd-2", 1),
+        ("secondary-1", 0),
+        ("secondary-3", 2),
+        ("secondary-2", 1),
+        ("secondary-4", 3),
+        ("secondary-4", 3),
+        ("secondary-1", 0),
+        ("secondary-9", 3),
+        ("secondary-2", 1),
     ] {
         ui.press(key);
         ui.assert_tabs(&FOUR, n, key);
     }
-    for key in ["cmd-5", "cmd-6", "cmd-7", "cmd-8"] {
+    for key in ["secondary-5", "secondary-6", "secondary-7", "secondary-8"] {
         ui.press(key);
         ui.assert_tabs(&FOUR, 1, &format!("{key}, which has no tab"));
     }
@@ -87,10 +87,10 @@ async fn ac12_the_keys_with_a_number_and_four_tabs(cx: &mut TestAppContext) {
 async fn ac12_the_keys_with_a_number_and_eleven_tabs(cx: &mut TestAppContext) {
     let (_dir, _, mut ui) = tabs(11, cx).await;
     for n in 0..8 {
-        ui.press(&format!("cmd-{}", n + 1));
+        ui.press(&format!("secondary-{}", n + 1));
         assert_eq!(ui.front_tab(), n, "Cmd-{}", n + 1);
     }
-    ui.press("cmd-9");
+    ui.press("secondary-9");
     assert_eq!(ui.front_tab(), 10, "Cmd-9 is for the last tab");
 }
 
@@ -99,11 +99,12 @@ async fn ac12_with_one_tab_nothing_happens(cx: &mut TestAppContext) {
     let (_dir, _, mut ui) = tabs(1, cx).await;
     ui.scroll_to(300, 5.0);
     let before = ui.whole();
-    for key in NEXT_KEYS
-        .into_iter()
-        .chain(PREVIOUS_KEYS)
-        .chain(["cmd-1", "cmd-2", "cmd-8", "cmd-9"])
-    {
+    for key in NEXT_KEYS.into_iter().chain(PREVIOUS_KEYS).chain([
+        "secondary-1",
+        "secondary-2",
+        "secondary-8",
+        "secondary-9",
+    ]) {
         ui.press(key);
         ui.assert_tabs(&["a.log"], 0, key);
         assert_eq!(ui.whole(), before, "{key}");
@@ -303,7 +304,11 @@ async fn ac15_the_pane_that_had_the_keys_last(cx: &mut TestAppContext) {
     let (_dir, mut ui) = two_split(cx).await;
     type Step = fn(&mut Ui);
     let ways: [(&str, Step, Step); 3] = [
-        ("numbers", |ui| ui.press("cmd-2"), |ui| ui.press("cmd-1")),
+        (
+            "numbers",
+            |ui| ui.press("secondary-2"),
+            |ui| ui.press("secondary-1"),
+        ),
         (
             "next, previous",
             |ui| ui.press("ctrl-tab"),
@@ -344,7 +349,7 @@ impl PaneKeys for Ui {
 async fn ac15_a_field_had_the_keys(cx: &mut TestAppContext) {
     let (_dir, mut ui) = two_split(cx).await;
     for pane in Pane::BOTH {
-        for field in ["cmd-alt-f", "cmd-f"] {
+        for field in ["secondary-alt-f", "secondary-f"] {
             ui.wait_for_log_or_lower().await;
             ui.keys_to(pane);
             ui.press(field);

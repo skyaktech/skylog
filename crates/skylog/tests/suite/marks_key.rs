@@ -171,7 +171,7 @@ async fn ac12_while_go_to_line_is_open_nothing_happens(cx: &mut TestAppContext) 
     let (_dir, mut ui) = table(Mode::Split, cx).await;
     ui.press_margin(Pane::Upper, 5);
     ui.click_number(2);
-    ui.press("cmd-l");
+    ui.press("secondary-l");
     ui.settle();
     ui.type_text("6");
     assert_nothing_happens(&mut ui, &[5], "with Go to Line");
@@ -426,7 +426,7 @@ async fn ac15_all_lines_of_the_lower_pane(cx: &mut TestAppContext) {
     let (_dir, mut ui) = hit(cx).await;
     let numbers = hit_numbers();
     ui.keys_to(Pane::Lower);
-    ui.press("cmd-a");
+    ui.press("secondary-a");
     ui.press(TOGGLE_KEY);
     ui.assert_marked(&numbers, "Cmd-A and Cmd-D");
     ui.press(TOGGLE_KEY);
@@ -443,7 +443,7 @@ async fn ac16_a_billion_lines(cx: &mut TestAppContext) {
     ui.wait_for_log_focus().await;
     let end = ui.end();
     let places = [(0, 0.0), (LINES / 2, 0.0), end];
-    ui.press("cmd-a");
+    ui.press("secondary-a");
     ui.press(TOGGLE_KEY);
     assert_eq!(ui.mark_count(), LINES);
     for number in [1, LINES / 2, LINES] {
@@ -476,7 +476,7 @@ async fn ac16_a_billion_lines_but_one(cx: &mut TestAppContext) {
     let mut ui = open(Mode::Split, generated(LINES), cx).await;
     ui.wait_for_lines(LINES).await;
     ui.wait_for_log_focus().await;
-    ui.press("cmd-a");
+    ui.press("secondary-a");
     ui.press(TOGGLE_KEY);
     ui.scroll_to(LINES / 2, 0.0);
     let number = ui.numbers_in(Pane::Upper)[4];

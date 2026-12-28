@@ -24,7 +24,7 @@ use crate::split_ui::{Pane, Split as _, split_file, wide};
 async fn ac14_every_line_of_a_billion_is_marked(cx: &mut TestAppContext) {
     const LINES: u64 = 1_000_000_000;
     let mut ui = log_of(LINES, cx).await;
-    ui.press("cmd-a");
+    ui.press("secondary-a");
     ui.press(TOGGLE_KEY);
     assert_eq!(ui.mark_count(), LINES, "the marks");
     let track = ui.track(Pane::Upper);
@@ -49,7 +49,7 @@ async fn ac14_two_lines_next_to_each_other_are_one_tick(cx: &mut TestAppContext)
 async fn ac14_every_second_line(cx: &mut TestAppContext) {
     let (_dir, mut ui) = kept_where(100_000, |index| index.is_multiple_of(2), cx).await;
     ui.keys_to(Pane::Lower);
-    ui.press("cmd-a");
+    ui.press("secondary-a");
     ui.press(TOGGLE_KEY);
     assert_eq!(ui.mark_count(), 50_000, "the marks");
     let every_second = runs((0..50_000).map(|n| n * 2));
@@ -69,7 +69,7 @@ async fn ac14_lines_that_get_further_apart(cx: &mut TestAppContext) {
     let is_cube = |index: u64| cubes.binary_search(&index).is_ok();
     let (_dir, mut ui) = kept_where(100_000, is_cube, cx).await;
     ui.keys_to(Pane::Lower);
-    ui.press("cmd-a");
+    ui.press("secondary-a");
     ui.press(TOGGLE_KEY);
     let lines = runs(cubes.iter().copied().take_while(|&index| index < 100_000));
     for kind in [Mark, Pass] {
@@ -140,7 +140,7 @@ async fn ac16_marks_made_and_taken_away(cx: &mut TestAppContext) {
     press(&mut ui, Pane::Upper, 2_011, &[6_021], "one more above");
 
     ui.keys_to(Pane::Upper);
-    ui.press("cmd-a");
+    ui.press("secondary-a");
     ui.press(TOGGLE_KEY);
     ui.assert_step_drawn(&(1..=10_000).collect::<Vec<_>>(), "Cmd-D");
     ui.press(TOGGLE_KEY);
@@ -219,14 +219,14 @@ async fn ac16_the_mode(cx: &mut TestAppContext) {
     let passing = runs((0..1_000).map(|n| n * 10));
     for round in 0..2 {
         let when = format!("round {round}");
-        ui.press("cmd-alt-s");
+        ui.press("secondary-alt-s");
         ui.assert_step_drawn(&marks, &format!("{when}: the frame in place"));
         ui.wait_for_line_count(1_000).await;
         ui.assert_step_drawn(&marks, &format!("{when}: in place"));
         ui.assert_ticks(Pane::Upper, Mark, &[line(201), line(1_000)], &when);
         ui.assert_ticks(Pane::Upper, Pass, &[], &when);
 
-        ui.press("cmd-alt-s");
+        ui.press("secondary-alt-s");
         ui.assert_step_drawn(&marks, &format!("{when}: the frame split"));
         ui.wait_in_step(&marks, Some(&passing), &when).await;
         ui.assert_ticks(Pane::Upper, Mark, &marks.map(line), &when);
@@ -391,7 +391,7 @@ async fn ac18_marks_change_nothing_else(cx: &mut TestAppContext) {
     assert_eq!(plain_places(&mut ui), before, "with four marks");
     ui.wait_for_log_focus().await;
     ui.menu(MENU, CLEAR);
-    ui.press("cmd-a");
+    ui.press("secondary-a");
     ui.press(TOGGLE_KEY);
     assert_eq!(ui.mark_count(), 3_000, "the marks");
     // Selects nothing in line 1, at the start of the log.

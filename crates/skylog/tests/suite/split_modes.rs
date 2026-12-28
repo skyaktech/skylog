@@ -122,7 +122,7 @@ async fn ac2_while_go_to_line_is_open_the_switch_does_nothing(cx: &mut TestAppCo
     ui.add(&Chip::include("error"));
     ui.press("escape");
     ui.wait_for_lower_count(3).await;
-    ui.press("cmd-l");
+    ui.press("secondary-l");
     ui.settle();
     ui.type_text("4");
     ui.switch();

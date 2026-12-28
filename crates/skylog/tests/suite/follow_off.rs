@@ -45,8 +45,8 @@ async fn grow(ui: &mut Ui, log: &mut Log, count: u64, line: fn(u64) -> String) {
 fn keys_to(ui: &mut Ui, pane: Pane) {
     if !ui.focused(pane) {
         ui.press(match pane {
-            Pane::Upper => "cmd-alt-up",
-            Pane::Lower => "cmd-alt-down",
+            Pane::Upper => "secondary-alt-up",
+            Pane::Lower => "secondary-alt-down",
         });
     }
     assert!(ui.focused(pane), "the {pane:?} pane has no keys");
@@ -103,7 +103,7 @@ async fn ac19_scrolling_a_pane_up(cx: &mut TestAppContext) {
                 ui.wheel_in(pane, 0.0, 40.0);
             })
             .await;
-            for key in ["up", "pageup", "home", "cmd-up"] {
+            for key in ["up", "pageup", "home", "secondary-up"] {
                 assert_leaves(&mut ui, &mut log, pane, key, async |ui| {
                     if mode == Mode::Split {
                         keys_to(ui, pane);
@@ -259,13 +259,13 @@ async fn ac20_what_leaves_it_on(cx: &mut TestAppContext) {
             for key in [
                 "right",
                 "alt-right",
-                "cmd-right",
+                "secondary-right",
                 "left",
                 "alt-left",
-                "cmd-left",
+                "secondary-left",
                 "end",
                 "pagedown",
-                "cmd-down",
+                "secondary-down",
                 "down",
             ] {
                 ui.press(key);
@@ -283,7 +283,7 @@ async fn ac20_what_leaves_it_on(cx: &mut TestAppContext) {
             ui.click_number_in(pane, last);
             assert_still_on(&mut ui, &mut log, &when("a click on the last line")).await;
 
-            ui.press("cmd-a");
+            ui.press("secondary-a");
             assert_still_on(&mut ui, &mut log, &when("selecting all")).await;
         }
         assert!(
@@ -312,7 +312,7 @@ async fn ac20_typing_leaves_it_on(cx: &mut TestAppContext) {
         ui.type_find("zebra");
         ui.wait_notice(NOT_FOUND, "zebra").await;
         assert_still_on(&mut ui, &mut log, "typing in the find field").await;
-        ui.press("cmd-l");
+        ui.press("secondary-l");
         ui.settle();
         ui.type_text("12");
         assert_still_on(&mut ui, &mut log, "typing in Go to Line").await;
@@ -334,7 +334,7 @@ async fn ac20_scrolling_down_and_sideways_while_lines_come(cx: &mut TestAppConte
     for round in 0..20 {
         for pane in Pane::BOTH {
             keys_to(&mut ui, pane);
-            for key in ["end", "pagedown", "right", "down", "cmd-left"] {
+            for key in ["end", "pagedown", "right", "down", "secondary-left"] {
                 ui.press(key);
                 let when = format!("{key} in the {pane:?} pane, round {round}");
                 assert_follow(&mut ui, true, &when);

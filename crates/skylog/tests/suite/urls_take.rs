@@ -122,7 +122,7 @@ async fn ac5_urls_wait_until_a_dialog_is_closed(cx: &mut TestAppContext) {
     let (_dir, paths) = log_files(4);
     init_unwatched(cx);
     let mut ui = window_on(Mode::Split, &paths[0], &[], cx).await;
-    ui.press("cmd-l");
+    ui.press("secondary-l");
     ui.settle();
     ui.type_text("12");
     let look = |ui: &mut Ui| {

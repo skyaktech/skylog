@@ -80,7 +80,10 @@ async fn ac15_the_keys_stay_where_they_are(cx: &mut TestAppContext) {
     let log = Log::new("keep.log", &keep_drop(1_000));
     let chips = [Chip::include("keep")];
     let mut ui = watched(Mode::Split, &log.path, &chips, cx).await;
-    for (pane, key) in [(Pane::Upper, "cmd-alt-up"), (Pane::Lower, "cmd-alt-down")] {
+    for (pane, key) in [
+        (Pane::Upper, "secondary-alt-up"),
+        (Pane::Lower, "secondary-alt-down"),
+    ] {
         ui.press(key);
         for on in [true, false] {
             assert!(ui.focused(pane), "the {pane:?} pane, before");
@@ -133,7 +136,7 @@ async fn ac15_nothing_while_go_to_line_is_open(cx: &mut TestAppContext) {
         if before {
             ui.press(FOLLOW_KEY);
         }
-        ui.press("cmd-l");
+        ui.press("secondary-l");
         ui.settle();
         ui.type_text("12");
         for way in ["key", "item"] {

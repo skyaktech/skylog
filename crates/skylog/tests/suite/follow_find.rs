@@ -75,7 +75,7 @@ async fn ac31_a_hit_among_the_lines_of_a_chip(cx: &mut TestAppContext) {
     let mut log = Log::new("keep.log", &keep_drop(300));
     let chips = [Chip::include("keep")];
     let mut ui = watched(Mode::Split, &log.path, &chips, cx).await;
-    ui.press("cmd-alt-down");
+    ui.press("secondary-alt-down");
     assert!(ui.focused(Pane::Lower));
     log.append("drop late\nkeep late\n");
     wait_until_shown(&mut ui, &log.path, &on(&chips)).await;
@@ -104,7 +104,7 @@ async fn ac32_lines_that_came_since_do_not_bring_it_back(cx: &mut TestAppContext
         let chips = [Chip::include("keep")];
         let mut ui = window_on(mode, &log.path, &chips, cx).await;
         if mode == Mode::Split {
-            ui.press("cmd-alt-down");
+            ui.press("secondary-alt-down");
             assert!(ui.focused(Pane::Lower));
         }
         for round in 0..20 {
@@ -165,7 +165,7 @@ async fn ac33_right_after_a_chip_shows_its_final_number_below(cx: &mut TestAppCo
     let log = Log::new("keep.log", &keep_drop(20_000));
     let chips = [Chip::include("keep")];
     let mut ui = watched(Mode::Split, &log.path, &chips, cx).await;
-    ui.press("cmd-alt-down");
+    ui.press("secondary-alt-down");
     assert!(ui.focused(Pane::Lower));
     for round in 0..50 {
         let when = format!("round {round}");

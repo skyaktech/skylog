@@ -402,9 +402,9 @@ async fn ac20_cmd_l_goes_to_any_line_above_and_the_lower_pane_follows(cx: &mut T
 async fn ac20_cmd_l_to_a_line_not_filtered_yet(cx: &mut TestAppContext) {
     let mut ui = endless(200, cx).await;
     let line = u64::MAX - 5;
-    ui.press("cmd-l");
+    ui.press("secondary-l");
     ui.settle();
-    ui.press("cmd-a");
+    ui.press("secondary-a");
     ui.press("backspace");
     ui.type_text(&line.to_string());
     // The lines the lower pane has at the press: lines found later do not

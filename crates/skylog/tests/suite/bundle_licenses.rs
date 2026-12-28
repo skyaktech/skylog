@@ -3,14 +3,18 @@
 //! If AC-14 fails after a dependency has changed, run `scripts/licenses.sh`.
 //! If AC-16 fails, a person has to look at the license.
 
-use std::{collections::BTreeSet, fs, process::Command};
+use std::fs;
+#[cfg(target_os = "macos")]
+use std::{collections::BTreeSet, process::Command};
 
 use crate::bundle_app::repository;
 
 /// A crate of the app, as `roaring 0.11.5`, and what its manifest gives as
 /// its license.
+#[cfg(target_os = "macos")]
 type Crate = (String, String);
 
+#[cfg(target_os = "macos")]
 fn crates_of_the_app() -> BTreeSet<Crate> {
     // Cargo tells the tests it runs where it is.
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| env!("CARGO").into());
@@ -49,6 +53,7 @@ fn licenses_file() -> String {
 
 // AC-14
 
+#[cfg(target_os = "macos")]
 #[test]
 fn m8_2_ac14_every_crate_of_the_app_has_a_line() {
     let file = licenses_file();
@@ -81,6 +86,7 @@ fn m8_2_ac15_the_file_has_the_text_of_the_licenses() {
 
 // AC-16
 
+#[cfg(target_os = "macos")]
 #[test]
 fn m8_2_ac16_every_license_is_one_of_those_allowed() {
     let allowed = [

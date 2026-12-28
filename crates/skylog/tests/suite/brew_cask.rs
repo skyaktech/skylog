@@ -1,6 +1,8 @@
 //! The cask that `scripts/make-cask.sh` prints, read as text: no test runs
 //! `brew`. Spec M8-5, AC-1 to AC-6.
 
+#![cfg(target_os = "macos")]
+
 use std::{
     ffi::OsStr,
     fs,

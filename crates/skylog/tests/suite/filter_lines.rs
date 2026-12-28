@@ -261,7 +261,7 @@ async fn ac12_the_scrollbar_scrolls_the_shown_lines(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn ac12_cmd_a_and_cmd_c_copy_only_shown_lines(cx: &mut TestAppContext) {
     let (_dir, mut ui) = kept_log(cx).await;
-    ui.press("cmd-a");
+    ui.press("secondary-a");
     let expected: Vec<String> = (0..1_000).step_by(3).map(keep_drop_line).collect();
     assert_eq!(ui.copy().await, expected.join("\n"));
 }
@@ -906,7 +906,7 @@ async fn ac40_chips_filter_a_generated_log(cx: &mut TestAppContext) {
     assert_eq!(ui.chip(0).count, grouped(expected.len() as u64));
     ui.press("escape");
     ui.wait_for_log_focus().await;
-    ui.press("cmd-a");
+    ui.press("secondary-a");
     assert_eq!(ui.copy().await, expected.join("\n"));
 }
 
@@ -924,10 +924,10 @@ fn go_to_line_dialogs(ui: &mut Ui) -> usize {
 /// Types `typed` into the empty field of `Go to Line` and presses Enter.
 fn go_to(ui: &mut Ui, typed: &str) {
     if go_to_line_dialogs(ui) == 0 {
-        ui.press("cmd-l");
+        ui.press("secondary-l");
         ui.settle();
     }
-    ui.press("cmd-a");
+    ui.press("secondary-a");
     ui.press("backspace");
     ui.type_text(typed);
     ui.press("enter");

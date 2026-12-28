@@ -512,9 +512,9 @@ async fn assert_all_work(keys: Keys, cx: &mut TestAppContext) {
         (NEXT_KEYS[1], 2),
         (PREVIOUS_KEYS[0], 0),
         (PREVIOUS_KEYS[1], 0),
-        ("cmd-1", 0),
-        ("cmd-3", 2),
-        ("cmd-9", 2),
+        ("secondary-1", 0),
+        ("secondary-3", 2),
+        ("secondary-9", 2),
     ];
     for (key, front) in ways {
         keys.give(&mut ui);
@@ -586,7 +586,7 @@ fn assert_all_do_nothing(ui: &mut Ui, what: &str, mut dialogs: impl FnMut(&mut U
         assert_eq!(ui.front_tab(), 1, "{when}: the tab in front");
         assert_eq!(dialogs(ui), 1, "{when}: the dialog went");
     };
-    let numbers: Vec<String> = (1..=9).map(|n| format!("cmd-{n}")).collect();
+    let numbers: Vec<String> = (1..=9).map(|n| format!("secondary-{n}")).collect();
     let keys = [OPEN_KEY, OPEN_HERE_KEY, CLOSE_KEY]
         .into_iter()
         .chain(NEXT_KEYS)
@@ -612,7 +612,7 @@ fn assert_all_do_nothing(ui: &mut Ui, what: &str, mut dialogs: impl FnMut(&mut U
 async fn ac11_nothing_while_go_to_line_is_open(cx: &mut TestAppContext) {
     let (_dir, _, mut ui) = middle_of_three(cx).await;
     press_in(&mut ui, Pane::Upper);
-    ui.press("cmd-l");
+    ui.press("secondary-l");
     ui.settle();
     assert_all_do_nothing(&mut ui, "Go to Line", |ui| ui.dialogs());
 }

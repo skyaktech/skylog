@@ -180,10 +180,10 @@ async fn act(ui: &mut Ui, chips: &mut Vec<Chip>, state: &mut u64, number: u64) {
             }
         }
         4 => {
-            ui.press("cmd-a");
-            ui.press("cmd-c");
+            ui.press("secondary-a");
+            ui.press("secondary-c");
         }
-        5 => ui.press("cmd-c"),
+        5 => ui.press("secondary-c"),
         6 if chips.len() < 4 => {
             let chip = match number % 3 {
                 0 => Chip::include(&format!("keep {}", number % 100)),
@@ -215,7 +215,7 @@ async fn act(ui: &mut Ui, chips: &mut Vec<Chip>, state: &mut u64, number: u64) {
         }
         10 => {
             if let Some(line) = number_in(ui, state) {
-                ui.press("cmd-l");
+                ui.press("secondary-l");
                 ui.idle(2).await;
                 ui.type_text(&(line + random(state, 50)).to_string());
                 ui.press("enter");

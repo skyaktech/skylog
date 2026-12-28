@@ -206,7 +206,7 @@ async fn ac23_another_selection_takes_the_color_of_the_current_hit(cx: &mut Test
     ui.click_number(6);
     let without = expected(&mut ui, &none, &hits, None);
     assert_eq!(ui.cells_in(Pane::Upper), without, "a click elsewhere");
-    ui.press("cmd-shift-g");
+    ui.press("secondary-shift-g");
     ui.wait_hit(Pane::Upper, 5, 5..10, "Cmd-Shift-G").await;
     let third = expected(&mut ui, &none, &hits, Some(&hits[2]));
     assert_eq!(ui.cells_in(Pane::Upper), third, "Cmd-Shift-G");

@@ -259,7 +259,7 @@ async fn assert_nothing_moves(mode: Mode, keys: Keys, cx: &mut TestAppContext) {
     ui.double_click_in(pane, number, 30);
     ui.scroll_in(Pane::Upper, 210, 3.0);
     match keys {
-        Keys::Pane(Pane::Upper) if mode == Mode::Split => ui.press("cmd-alt-up"),
+        Keys::Pane(Pane::Upper) if mode == Mode::Split => ui.press("secondary-alt-up"),
         Keys::Pane(_) => {}
         Keys::Filter => {
             ui.focus_field();

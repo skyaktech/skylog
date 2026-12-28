@@ -2,22 +2,30 @@
 //! AC-1 to AC-7. No test here may run the script without `SKYLOG_BINARY`: it
 //! would build a release.
 
+#[cfg(target_os = "macos")]
+use std::process::Stdio;
 use std::{
     ffi::OsStr,
     fs,
     path::{Path, PathBuf},
-    process::{Command, Output, Stdio},
+    process::{Command, Output},
 };
 
+#[cfg(target_os = "macos")]
 use skylog::args::USAGE;
+#[cfg(target_os = "macos")]
 use tempfile::TempDir;
 
-use crate::files::temp_dir;
+#[cfg(target_os = "macos")]
+use crate::{cli::command, files::temp_dir};
 
+#[cfg(target_os = "macos")]
 const NAME: &str = "Skylog.app";
+#[cfg(target_os = "macos")]
 const BINARY: &str = "SKYLOG_BINARY";
 
 /// What the bundle has, sorted.
+#[cfg(target_os = "macos")]
 const FILES: [&str; 7] = [
     "Contents/Info.plist",
     "Contents/MacOS/skylog",
@@ -35,6 +43,7 @@ pub fn repository() -> PathBuf {
 }
 
 /// A small program to give to the script, in `dir`.
+#[cfg(target_os = "macos")]
 fn small_program(dir: &TempDir) -> PathBuf {
     let path = dir.path().join("given");
     fs::copy("/usr/bin/true", &path).expect("copy a small program");
@@ -42,6 +51,7 @@ fn small_program(dir: &TempDir) -> PathBuf {
 }
 
 /// The script with `binary` as the given binary, not yet started.
+#[cfg(target_os = "macos")]
 fn script(binary: &Path) -> Command {
     let mut command = Command::new(repository().join("scripts/make-app.sh"));
     command.env(BINARY, binary).stdin(Stdio::null());
@@ -65,6 +75,7 @@ pub fn tool<S: AsRef<OsStr>>(program: &str, args: impl IntoIterator<Item = S>) -
 
 /// Asserts that the script succeeded and that its last line on stdout is the
 /// full path of the bundle in `folder`.
+#[cfg(target_os = "macos")]
 #[track_caller]
 fn assert_made(output: &Output, folder: &Path) {
     assert_eq!(output.status.code(), Some(0), "{output:?}");
@@ -79,11 +90,13 @@ fn assert_made(output: &Output, folder: &Path) {
 }
 
 /// A bundle in a folder of its own.
+#[cfg(target_os = "macos")]
 pub struct Made {
     _dir: TempDir,
     pub path: PathBuf,
 }
 
+#[cfg(target_os = "macos")]
 impl Made {
     /// With a small program as its binary.
     #[track_caller]
@@ -107,6 +120,7 @@ impl Made {
 }
 
 /// Every file under `folder`, with its path from there, sorted. A link is one.
+#[cfg(target_os = "macos")]
 pub fn files_under(folder: &Path) -> Vec<String> {
     fn add(folder: &Path, root: &Path, found: &mut Vec<String>) {
         for entry in fs::read_dir(folder).expect("read a folder") {
@@ -128,6 +142,7 @@ pub fn files_under(folder: &Path) -> Vec<String> {
 
 // AC-1
 
+#[cfg(target_os = "macos")]
 #[test]
 fn m8_2_ac1_the_bundle_is_made_in_a_folder_that_is_not_there() {
     let dir = temp_dir();
@@ -136,6 +151,7 @@ fn m8_2_ac1_the_bundle_is_made_in_a_folder_that_is_not_there() {
     assert_made(&output, &folder);
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn m8_2_ac1_the_full_path_is_told_for_a_folder_given_from_where_one_is() {
     let dir = temp_dir();
@@ -146,6 +162,7 @@ fn m8_2_ac1_the_full_path_is_told_for_a_folder_given_from_where_one_is() {
 
 // AC-2
 
+#[cfg(target_os = "macos")]
 #[test]
 fn m8_2_ac2_no_rust_is_needed_and_the_given_binary_stays() {
     let dir = temp_dir();
@@ -169,6 +186,7 @@ fn m8_2_ac2_no_rust_is_needed_and_the_given_binary_stays() {
 
 // AC-3
 
+#[cfg(target_os = "macos")]
 #[test]
 fn m8_2_ac3_the_bundle_has_these_files_and_no_others() {
     assert_eq!(files_under(&Made::new().path), FILES);
@@ -176,16 +194,19 @@ fn m8_2_ac3_the_bundle_has_these_files_and_no_others() {
 
 // AC-4
 
+#[cfg(target_os = "macos")]
 #[test]
 fn m8_2_ac4_the_binary_in_the_bundle_is_the_given_one() {
     let made = Made::with(Path::new(env!("CARGO_BIN_EXE_skylog")));
-    let output = run(Command::new(made.file("Contents/MacOS/skylog")).arg("--help"));
+    let home = temp_dir();
+    let output = run(command(made.file("Contents/MacOS/skylog"), home.path()).arg("--help"));
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim_end(), USAGE);
 }
 
 // AC-5
 
+#[cfg(target_os = "macos")]
 #[test]
 fn m8_2_ac5_a_second_run_makes_the_bundle_anew_and_leaves_the_rest() {
     let made = Made::new();
@@ -207,6 +228,7 @@ fn m8_2_ac5_a_second_run_makes_the_bundle_anew_and_leaves_the_rest() {
 
 /// Asserts that the script fails for `binary`, tells its path and makes no
 /// bundle.
+#[cfg(target_os = "macos")]
 #[track_caller]
 fn assert_no_binary(binary: &Path) {
     let dir = temp_dir();
@@ -217,12 +239,14 @@ fn assert_no_binary(binary: &Path) {
     assert!(!dir.path().join(NAME).exists(), "a bundle was made");
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn m8_2_ac6_a_binary_that_is_not_there() {
     let dir = temp_dir();
     assert_no_binary(&dir.path().join("nothing-here"));
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn m8_2_ac6_a_folder_as_the_binary() {
     let dir = temp_dir();
@@ -233,6 +257,7 @@ fn m8_2_ac6_a_folder_as_the_binary() {
 
 /// Asserts that the script does not take `args`, tells how it is called and
 /// makes nothing where it was started.
+#[cfg(target_os = "macos")]
 #[track_caller]
 fn assert_wrong_call(args: &[&str]) {
     let given = temp_dir();
@@ -253,11 +278,13 @@ fn assert_wrong_call(args: &[&str]) {
     assert!(made.is_empty(), "{args:?}: made {made:?}");
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn m8_2_ac6_a_second_argument() {
     assert_wrong_call(&["one", "two"]);
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn m8_2_ac6_an_argument_that_starts_with_a_dash() {
     assert_wrong_call(&["--fast"]);
@@ -266,6 +293,7 @@ fn m8_2_ac6_an_argument_that_starts_with_a_dash() {
 
 // AC-7
 
+#[cfg(target_os = "macos")]
 fn git_status() -> String {
     // It must not take the lock of someone who commits meanwhile.
     let root = repository();
@@ -274,6 +302,7 @@ fn git_status() -> String {
     String::from_utf8(output.stdout).expect("text of git")
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn m8_2_ac7_git_sees_no_change_for_a_folder_outside() {
     let before = git_status();
@@ -283,11 +312,13 @@ fn m8_2_ac7_git_sees_no_change_for_a_folder_outside() {
 
 /// The bundle in `target/app`, if there is one, is out of the way until this
 /// is dropped: someone may have built it to use it.
+#[cfg(target_os = "macos")]
 struct Aside {
     bundle: PathBuf,
     kept: PathBuf,
 }
 
+#[cfg(target_os = "macos")]
 impl Aside {
     fn new() -> Self {
         let target = repository().join("target");
@@ -303,6 +334,7 @@ impl Aside {
     }
 }
 
+#[cfg(target_os = "macos")]
 impl Drop for Aside {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.bundle);
@@ -312,6 +344,7 @@ impl Drop for Aside {
     }
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn m8_2_ac7_git_sees_no_change_for_the_folder_without_an_argument() {
     let aside = Aside::new();

@@ -3,6 +3,8 @@
 //! it `SIGN_AS` without the stand-ins of `release_signed.rs`: it would sign,
 //! and send the app to Apple.
 
+#![cfg(target_os = "macos")]
+
 use std::{
     ffi::OsStr,
     fs,

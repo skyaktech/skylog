@@ -93,7 +93,7 @@ async fn ac12_keys_act_on_the_pane_that_was_pressed(cx: &mut TestAppContext) {
                 "{key} in the {pane:?} pane moved the other"
             );
         }
-        ui.press("cmd-a");
+        ui.press("secondary-a");
         assert_selects_all(&mut ui, pane, "Cmd-A");
         assert_eq!(ui.state(pane.other()), other, "Cmd-A in the {pane:?} pane");
         let copied = ui.copy().await;
@@ -139,10 +139,10 @@ async fn ac12_the_menu_items_act_on_the_pane_that_was_pressed(cx: &mut TestAppCo
 async fn ac13_cmd_option_up_and_down_give_the_keys_to_a_pane(cx: &mut TestAppContext) {
     let (_dir, mut ui) = kept(1_000, cx).await;
     for (from, key, to) in [
-        (Pane::Upper, "cmd-alt-down", Pane::Lower),
-        (Pane::Upper, "cmd-alt-up", Pane::Upper),
-        (Pane::Lower, "cmd-alt-down", Pane::Lower),
-        (Pane::Lower, "cmd-alt-up", Pane::Upper),
+        (Pane::Upper, "secondary-alt-down", Pane::Lower),
+        (Pane::Upper, "secondary-alt-up", Pane::Upper),
+        (Pane::Lower, "secondary-alt-down", Pane::Lower),
+        (Pane::Lower, "secondary-alt-up", Pane::Upper),
     ] {
         press_in(&mut ui, from);
         let states = (ui.state(Pane::Upper), ui.state(Pane::Lower));
@@ -165,7 +165,7 @@ async fn ac13_without_a_lower_pane_cmd_option_down_does_nothing(cx: &mut TestApp
         .await;
     ui.wait_for_focus(Pane::Upper).await;
     let state = ui.state(Pane::Upper);
-    ui.press("cmd-alt-down");
+    ui.press("secondary-alt-down");
     assert!(ui.focused(Pane::Upper), "the upper pane lost the keys");
     assert_eq!(ui.state(Pane::Upper), state);
     ui.press("down");
@@ -239,7 +239,7 @@ async fn ac15_a_closed_dialog_gives_the_keys_back_to_the_pane(cx: &mut TestAppCo
     let (_dir, mut ui) = kept(1_000, cx).await;
     for pane in [Pane::Lower, Pane::Upper, Pane::Lower] {
         press_in(&mut ui, pane);
-        ui.press("cmd-l");
+        ui.press("secondary-l");
         ui.settle();
         assert_eq!(ui.dialogs(), 1, "no dialog Go to Line");
         ui.press("escape");
@@ -341,7 +341,7 @@ async fn assert_keys_work(ui: &mut Ui, pane: Pane, when: &str) {
     let before = ui.position_in(pane);
     ui.press("pagedown");
     assert_ne!(ui.position_in(pane), before, "{when}: Page Down");
-    ui.press("cmd-alt-f");
+    ui.press("secondary-alt-f");
     assert!(ui.field_focused(), "{when}: Cmd-Option-F");
     ui.press("escape");
     ui.settle();

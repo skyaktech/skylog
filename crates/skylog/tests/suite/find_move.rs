@@ -225,7 +225,7 @@ async fn ac19_from_the_lower_pane(cx: &mut TestAppContext) {
     ui.press("escape");
     assert!(ui.focused(Pane::Lower), "the lower pane has no keys");
     for number in [1_001, 2_001] {
-        ui.press("cmd-g");
+        ui.press("secondary-g");
         ui.wait_hit(Pane::Lower, number, 0..3, "Cmd-G").await;
         ui.assert_went_to(Pane::Upper, number, "Cmd-G");
         assert_eq!(
@@ -306,10 +306,10 @@ async fn ac20_a_chip_that_matches_nothing(cx: &mut TestAppContext) {
     assert_eq!(ui.hit_in(Pane::Upper), None, "in place");
     ui.press("escape");
 
-    ui.press("cmd-alt-s");
+    ui.press("secondary-alt-s");
     ui.wait_for_lower_count(0).await;
     ui.wait_for_log_focus().await;
-    ui.press("cmd-alt-down");
+    ui.press("secondary-alt-down");
     assert!(ui.focused(Pane::Lower), "the lower pane has no keys");
     ui.type_find("error");
     ui.wait_notice(NOT_FOUND, "the lower pane").await;

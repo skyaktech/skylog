@@ -151,7 +151,7 @@ async fn ac18_a_file_that_never_was_in_front(cx: &mut TestAppContext) {
     let big = write_file(&dir, "big.log", &keep_drop(300_000));
     let small = write_file(&dir, "small.log", &keep_drop(10));
     let mut ui = window_on(Mode::Split, &paths[0], &[], cx).await;
-    ui.choose_with("cmd-o", &[&big, &small]);
+    ui.choose_with("secondary-o", &[&big, &small]);
     ui.wait_for_tabs(&["a.log", "big.log", "small.log"], 2)
         .await;
     wait_until_shown(&mut ui, &small, &[]).await;

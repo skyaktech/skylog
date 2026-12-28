@@ -10,7 +10,7 @@ use std::{
 
 use gpui_kit::TestAppContext;
 use skylog::{
-    app,
+    app::{self, Os},
     args::{Command, Options, parse},
 };
 use skylog_core::session::{Session, TabSession, to_json};
@@ -19,6 +19,7 @@ use crate::files::{numbered, write_file};
 use crate::filter_ui::{Chip, file, generated};
 use crate::find_ui::Find as _;
 use crate::follow_ui::{assert_follow, follows, on, wait_until_shown};
+use crate::linux_paths::vars;
 use crate::marks_ui::Marks as _;
 use crate::session_ui::{
     Kept, Sessions as _, assert_stays_empty, chip, end, session, start, start_with, tab,
@@ -276,7 +277,7 @@ async fn ac23_the_keys_are_in_the_upper_pane(cx: &mut TestAppContext) {
     ui.long_rest().await;
     assert!(ui.focused(Pane::Upper), "the keys are elsewhere, later");
     assert_eq!(ui.position(), (1, 0.0), "later");
-    ui.press("cmd-shift-f");
+    ui.press("secondary-shift-f");
     assert_follow(&mut ui, true, "the key of Follow");
 }
 
@@ -306,16 +307,20 @@ fn options(line: &str) -> Options {
 
 #[test]
 fn ac27_the_path_of_the_session() {
-    let home = Path::new("/Users/someone");
-    let path = home.join("Library/Application Support/skylog/session.json");
+    let home = vars(&[("HOME", "/Users/someone")]);
+    let path = PathBuf::from("/Users/someone/Library/Application Support/skylog/session.json");
     for line in ["", "server.log"] {
         let options = options(line);
         assert_eq!(
-            app::session_path(&options, Some(home)),
+            app::session_path(&options, Os::MacOs, &home),
             Some(path.clone()),
             "for '{line}'"
         );
-        assert_eq!(app::session_path(&options, None), None, "for '{line}'");
+        assert_eq!(
+            app::session_path(&options, Os::MacOs, &vars(&[])),
+            None,
+            "for '{line}'"
+        );
     }
     for line in [
         "--no-session",
@@ -326,7 +331,7 @@ fn ac27_the_path_of_the_session() {
     ] {
         let options = options(line);
         assert_eq!(
-            app::session_path(&options, Some(home)),
+            app::session_path(&options, Os::MacOs, &home),
             None,
             "for '{line}'"
         );

@@ -86,9 +86,14 @@ pub async fn growing(mode: Mode, cx: &mut TestAppContext) -> Ui {
 /// The generated log of `u64::MAX` lines in `mode`, with the chip `INFO`
 /// scanning.
 pub async fn endless(mode: Mode, cx: &mut TestAppContext) -> Ui {
+    endless_with("INFO", mode, cx).await
+}
+
+/// As [`endless`], with a chip for `text`.
+pub async fn endless_with(text: &str, mode: Mode, cx: &mut TestAppContext) -> Ui {
     let mut ui = open(mode, generated(u64::MAX), cx).await;
     ui.wait_for_lines(1).await;
-    ui.add_now(&Chip::include("INFO"));
+    ui.add_now(&Chip::include(text));
     ui.wait_in_scan(|window, _| !count_in(window, 0).is_empty());
     ui
 }
@@ -245,7 +250,7 @@ impl Scans for Ui {
     }
 
     fn stop_key(&mut self) {
-        self.press("cmd-.");
+        self.press("secondary-.");
     }
 
     fn right(&mut self) -> String {
@@ -326,7 +331,8 @@ impl Scans for Ui {
 pub fn stop_above(ui: &mut Ui, n: usize, lines: u64) -> u64 {
     let unfiltered = status::filtered(LINES, LINES);
     ui.wait_in_scan(|window, _| status_text(window, STATUS_LEFT) != unfiltered);
-    let key = Keystroke::parse("cmd-.").expect("a keystroke");
+    let os = ui.read(|_, cx| cx.platform_info().os);
+    let key = Keystroke::parse_with_os("secondary-.", os).expect("a keystroke");
     ui.wait_in_frames(|window, cx| {
         let count = count_in(window, n);
         assert!(

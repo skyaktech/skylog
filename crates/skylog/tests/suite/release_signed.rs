@@ -2,6 +2,8 @@
 //! Stand-ins sign and answer: nothing here has a certificate or talks to
 //! Apple.
 
+#![cfg(target_os = "macos")]
+
 use std::{env, ffi::OsString, fs, process::Output};
 
 use tempfile::TempDir;

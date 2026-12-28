@@ -1,5 +1,6 @@
 //! The commands of README.md that give the command `skylog`. Spec M8-4, AC-8.
 
+#[cfg(target_os = "macos")]
 use std::{
     env,
     ffi::OsString,
@@ -8,18 +9,24 @@ use std::{
     process::{Command, Stdio},
 };
 
+#[cfg(target_os = "macos")]
 use skylog::args::USAGE;
 
+use crate::readme_parts::{commands, readme};
+#[cfg(target_os = "macos")]
 use crate::{
     bundle_app::Made,
+    cli::command,
     files::temp_dir,
-    readme_parts::{blocks, commands, readme, section},
+    readme_parts::{blocks, section},
     release_stand_ins::StandIns,
 };
 
 const BIN: &str = "/usr/local/bin";
+#[cfg(target_os = "macos")]
 const APPLICATIONS: &str = "/Applications";
 
+#[cfg(target_os = "macos")]
 #[test]
 fn m8_4_ac8_the_commands_of_the_download_give_skylog() {
     // Homebrew would install Skylog on this Mac.
@@ -57,7 +64,7 @@ fn m8_4_ac8_the_commands_of_the_download_give_skylog() {
     assert_eq!(output.status.code(), Some(0), "{script}\n{output:?}");
 
     let skylog = bin.join("skylog");
-    let output = Command::new(&skylog)
+    let output = command(&skylog, home.path())
         .arg("--help")
         .output()
         .unwrap_or_else(|error| panic!("{skylog:?} does not start: {error}"));

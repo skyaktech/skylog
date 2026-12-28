@@ -98,7 +98,7 @@ async fn ac2_cmd_option_f_gives_the_keys_to_the_field(cx: &mut TestAppContext) {
     ui.wait_for_status("1,000 lines").await;
     ui.wait_for_log_focus().await;
     assert!(!ui.field_focused(), "the field has the keys at the start");
-    ui.press("cmd-alt-f");
+    ui.press("secondary-alt-f");
     ui.type_text("abc");
     assert_eq!(ui.field(), "abc", "typed without a click");
     assert!(ui.field_focused());
@@ -134,7 +134,7 @@ async fn ac2_the_item_add_filter_gives_the_keys_to_the_field(cx: &mut TestAppCon
 #[gpui_kit::test]
 async fn ac2_without_a_log_both_ways_do_nothing(cx: &mut TestAppContext) {
     let mut ui = Ui::start(Default::default(), cx).await;
-    ui.press("cmd-alt-f");
+    ui.press("secondary-alt-f");
     ui.menu("Filter", "Add Filter");
     ui.type_text("abc");
     assert!(!ui.has(FIELD), "a field was shown");
@@ -146,13 +146,13 @@ async fn ac2_without_a_log_both_ways_do_nothing(cx: &mut TestAppContext) {
 async fn ac2_while_go_to_line_is_open_both_ways_do_nothing(cx: &mut TestAppContext) {
     let mut ui = Ui::start(generated(1_000), cx).await;
     ui.wait_for_status("1,000 lines").await;
-    ui.press("cmd-l");
+    ui.press("secondary-l");
     ui.settle();
     assert!(
         ui.read(|window, _| text_field(window, "Line")).is_some(),
         "no dialog Go to Line"
     );
-    ui.press("cmd-alt-f");
+    ui.press("secondary-alt-f");
     ui.type_text("5");
     ui.menu("Filter", "Add Filter");
     ui.type_text("6");
@@ -358,7 +358,7 @@ async fn ac9_line_breaks_at_the_end_of_a_paste_are_left_out(cx: &mut TestAppCont
         ui.remove_all();
         ui.set_clipboard(&format!("ERROR disk{ending}"));
         ui.focus_field();
-        ui.press("cmd-v");
+        ui.press("secondary-v");
         ui.submit(Way::Enter);
         assert_eq!(
             ui.labels(),

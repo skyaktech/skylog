@@ -158,7 +158,7 @@ async fn ac31_another_log_stops_the_search(cx: &mut TestAppContext) {
 async fn ac31_the_mode_stops_the_search(cx: &mut TestAppContext) {
     let mut ui = endless_search(Mode::Split, cx).await;
     for in_place in [true, false] {
-        ui.press("cmd-alt-s");
+        ui.press("secondary-alt-s");
         assert_eq!(ui.is_in_place(), in_place, "the mode");
         ui.wait_notice("", "the mode switched").await;
         ui.idle(WATCH).await;

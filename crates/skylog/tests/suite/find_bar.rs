@@ -19,7 +19,7 @@ use crate::scan_ui::{Mode, empty};
 use crate::split_ui::{Pane, Split as _, kept, menu_items, split_file, wide_kept};
 
 const ITEMS: [&str; 3] = ["Find…", "Find Next", "Find Previous"];
-const KEYS: [&str; 3] = ["cmd-f", "cmd-g", "cmd-shift-g"];
+const KEYS: [&str; 3] = ["secondary-f", "secondary-g", "secondary-shift-g"];
 
 // AC-1
 
@@ -58,7 +58,7 @@ fn assert_new_bar(ui: &mut Ui, lowest: Pane, what: &str) {
 async fn ac1_cmd_f_shows_the_bar(cx: &mut TestAppContext) {
     let (_dir, mut ui) = table(Mode::Split, cx).await;
     assert!(!ui.bar_open(), "a find bar at the start");
-    ui.press("cmd-f");
+    ui.press("secondary-f");
     assert_new_bar(&mut ui, Pane::Upper, "one pane");
 }
 
@@ -120,28 +120,28 @@ async fn ac3_cmd_g_from_each_place(cx: &mut TestAppContext) {
     let (_dir, mut ui) = table(Mode::Split, cx).await;
     ui.type_find("error");
     ui.wait_hit(Pane::Upper, 2, 0..5, "typed").await;
-    ui.press("cmd-g");
+    ui.press("secondary-g");
     ui.wait_hit(Pane::Upper, 4, 10..15, "Cmd-G in the find field")
         .await;
-    ui.press("cmd-shift-g");
+    ui.press("secondary-shift-g");
     ui.wait_hit(Pane::Upper, 2, 0..5, "Cmd-Shift-G in the find field")
         .await;
     assert!(ui.find_focused(), "the find field lost the keys");
 
     ui.focus_field();
-    ui.press("cmd-g");
+    ui.press("secondary-g");
     ui.wait_hit(Pane::Upper, 4, 10..15, "Cmd-G in the filter field")
         .await;
-    ui.press("cmd-shift-g");
+    ui.press("secondary-shift-g");
     ui.wait_hit(Pane::Upper, 2, 0..5, "Cmd-Shift-G in the filter field")
         .await;
     assert!(ui.field_focused(), "the filter field lost the keys");
 
     ui.click_number(3);
-    ui.press("cmd-g");
+    ui.press("secondary-g");
     ui.wait_hit(Pane::Upper, 4, 10..15, "Cmd-G in the pane")
         .await;
-    ui.press("cmd-shift-g");
+    ui.press("secondary-shift-g");
     ui.wait_hit(Pane::Upper, 2, 0..5, "Cmd-Shift-G in the pane")
         .await;
     assert!(ui.focused(Pane::Upper), "the pane lost the keys");
@@ -169,7 +169,7 @@ async fn ac3_while_go_to_line_is_open_nothing_happens(cx: &mut TestAppContext) {
     ui.wait_hit(Pane::Upper, 2, 0..5, "typed").await;
     ui.press("escape");
     let states = ui.states();
-    ui.press("cmd-l");
+    ui.press("secondary-l");
     ui.settle();
     ui.type_text("5");
     for key in KEYS {
@@ -631,7 +631,7 @@ async fn ac10_line_breaks_at_the_end_of_a_paste_are_left_out(cx: &mut TestAppCon
     for ending in ["\n", "\r\n"] {
         ui.empty_find();
         ui.set_clipboard(&format!("error disk{ending}"));
-        ui.press("cmd-v");
+        ui.press("secondary-v");
         assert_eq!(ui.find_text(), "error disk", "pasted with {ending:?}");
         ui.wait_hit(Pane::Upper, 2, 0..10, "pasted").await;
     }
@@ -681,7 +681,7 @@ async fn ac15_emptying_the_field_leaves_the_log_where_it_is(cx: &mut TestAppCont
 #[gpui_kit::test]
 async fn ac15_cmd_g_with_an_empty_field_does_what_cmd_f_does(cx: &mut TestAppContext) {
     let (_dir, mut ui) = table(Mode::Split, cx).await;
-    for key in ["cmd-g", "cmd-shift-g"] {
+    for key in ["secondary-g", "secondary-shift-g"] {
         ui.click_number(1);
         ui.press(key);
         assert!(ui.bar_open(), "{key} shows no bar");
@@ -711,7 +711,7 @@ async fn ac16_cmd_g_opens_the_bar_with_its_text(cx: &mut TestAppContext) {
     ui.type_find("error");
     ui.wait_hit(Pane::Upper, 2, 0..5, "typed").await;
     ui.press("escape");
-    for (key, number, columns) in [("cmd-g", 4, 10..15), ("cmd-shift-g", 2, 0..5)] {
+    for (key, number, columns) in [("secondary-g", 4, 10..15), ("secondary-shift-g", 2, 0..5)] {
         assert!(!ui.bar_open());
         assert!(ui.focused(Pane::Upper), "the pane has no keys");
         ui.press(key);
@@ -722,7 +722,7 @@ async fn ac16_cmd_g_opens_the_bar_with_its_text(cx: &mut TestAppContext) {
         ui.click(CLOSE);
     }
     ui.focus_field();
-    ui.press("cmd-g");
+    ui.press("secondary-g");
     ui.wait_hit(Pane::Upper, 4, 10..15, "from the filter field")
         .await;
     assert!(ui.bar_open());

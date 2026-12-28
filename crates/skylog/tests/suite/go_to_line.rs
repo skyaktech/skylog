@@ -359,7 +359,7 @@ impl Ui {
 
     /// Shows the file dialog with Cmd-Shift-O and answers it with `path`.
     fn choose(&mut self, path: &Path) {
-        self.press("cmd-shift-o");
+        self.press("secondary-shift-o");
         if !self.cx.did_prompt_for_paths() {
             self.cx.run_until_parked();
         }
@@ -381,7 +381,7 @@ impl Ui {
     /// Asks for the dialog, and lets it show up.
     fn ask(&mut self, way: Ask) {
         match way {
-            Ask::Keys => self.press("cmd-l"),
+            Ask::Keys => self.press("secondary-l"),
             Ask::Menu => {
                 let action = self.cx.update(go_menu_item);
                 self.act(|window, cx| window.dispatch_action(action, cx));
@@ -424,7 +424,7 @@ impl Ui {
 
     /// Empties the field.
     fn clear(&mut self) {
-        self.press("cmd-a");
+        self.press("secondary-a");
         self.press("backspace");
     }
 
@@ -631,7 +631,7 @@ impl Ui {
     async fn copy(&mut self) -> String {
         self.cx
             .write_to_clipboard(ClipboardItem::new_string(SENTINEL.to_string()));
-        self.press("cmd-c");
+        self.press("secondary-c");
         self.wait(|_, cx| {
             cx.read_from_clipboard()
                 .and_then(|item| item.text())
@@ -923,7 +923,7 @@ async fn ac4_escape_and_cancel_change_nothing(cx: &mut TestAppContext) {
     ui.wait_for_status("1,000 lines").await;
     ui.press("pagedown");
     ui.press("down");
-    ui.press("cmd-a");
+    ui.press("secondary-a");
     let before = ui.state();
     assert_ne!(before.position, Some((0, 0.0)), "the log is not scrolled");
     assert!(before.selection.is_some(), "Cmd-A selected nothing");
@@ -1012,7 +1012,7 @@ async fn ac7_what_is_not_a_line_number(cx: &mut TestAppContext) {
     let mut ui = Ui::start(generated(1_000), cx).await;
     ui.wait_for_status("1,000 lines").await;
     ui.press("pagedown");
-    ui.press("cmd-a");
+    ui.press("secondary-a");
     ui.open_dialog(Ask::Keys);
     for typed in [
         "", "   ", ",", " , ,", "0", "-5", "+5", "1.5", "12:3", "abc",
@@ -1163,7 +1163,7 @@ async fn ac10_another_log_closes_the_dialog_and_has_the_keys(cx: &mut TestAppCon
     let main = ui.main.clone();
     ui.act(|window, cx| {
         main.update(cx, |main, cx| main.open_file(second.clone(), window, cx));
-        window.press("cmd-l", cx);
+        window.press("secondary-l", cx);
     });
     // Nothing has run in the background yet: the file cannot be there.
     assert_eq!(
@@ -1259,7 +1259,7 @@ async fn ac12_the_line_is_selected_as_after_a_click_on_its_number(cx: &mut TestA
     let path = write_file(&dir, "server.log", &numbered("line", 1_000));
     let mut ui = Ui::start(file(&path), cx).await;
     ui.wait_until_indexed("1,000 lines", &path).await;
-    ui.press("cmd-a");
+    ui.press("secondary-a");
     assert!(ui.selection().is_some(), "Cmd-A selected nothing");
 
     ui.go_to("25").await;
@@ -1400,7 +1400,7 @@ async fn ac16_another_theme_changes_nothing_else(cx: &mut TestAppContext) {
     for _ in 0..3 {
         ui.press("right");
     }
-    ui.press("cmd-a");
+    ui.press("secondary-a");
     ui.open_dialog(Ask::Keys);
     ui.type_text("12");
     let before = ui.state();

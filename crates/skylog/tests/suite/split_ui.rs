@@ -346,7 +346,7 @@ impl Split for Ui {
     }
 
     fn switch(&mut self) {
-        self.press("cmd-alt-s");
+        self.press("secondary-alt-s");
         self.settle();
     }
 
@@ -689,10 +689,10 @@ impl Split for Ui {
     /// presses Enter.
     fn go_to(&mut self, typed: &str) {
         if self.dialogs() == 0 {
-            self.press("cmd-l");
+            self.press("secondary-l");
             self.settle();
         }
-        self.press("cmd-a");
+        self.press("secondary-a");
         self.press("backspace");
         self.type_text(typed);
         self.press("enter");

@@ -544,16 +544,16 @@ async fn ac16_a_selection_over_a_colored_word(cx: &mut TestAppContext) {
 async fn ac16_copying_gives_the_same_text(cx: &mut TestAppContext) {
     let (_dir, mut ui) = split_table(cx).await;
     ui.click_text_in(Pane::Upper, 1, 0);
-    ui.press("cmd-a");
-    let without = ui.copy_with(|ui| ui.press("cmd-c")).await;
+    ui.press("secondary-a");
+    let without = ui.copy_with(|ui| ui.press("secondary-c")).await;
     assert_eq!(without, TABLE.join("\n"), "without chips");
     ui.add(&Chip::include("error"));
     ui.add(&Chip::exclude("a"));
     ui.press("escape");
     ui.wait_for_focus(Pane::Upper).await;
-    ui.press("cmd-a");
+    ui.press("secondary-a");
     assert!(ui.any_highlight_in(Pane::Upper), "nothing colored");
-    let with = ui.copy_with(|ui| ui.press("cmd-c")).await;
+    let with = ui.copy_with(|ui| ui.press("secondary-c")).await;
     assert_eq!(with, without, "with chips");
 }
 

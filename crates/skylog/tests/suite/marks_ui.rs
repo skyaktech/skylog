@@ -28,9 +28,9 @@ pub const NEXT: &str = "Next Mark";
 pub const PREVIOUS: &str = "Previous Mark";
 pub const CLEAR: &str = "Clear All Marks";
 /// The keys of the first three items.
-pub const TOGGLE_KEY: &str = "cmd-d";
-pub const NEXT_KEY: &str = "cmd-]";
-pub const PREVIOUS_KEY: &str = "cmd-[";
+pub const TOGGLE_KEY: &str = "secondary-d";
+pub const NEXT_KEY: &str = "secondary-]";
+pub const PREVIOUS_KEY: &str = "secondary-[";
 
 /// How wide the margin is.
 pub const MARGIN: f32 = 16.0;
@@ -210,8 +210,8 @@ impl Marks for Ui {
     #[track_caller]
     fn keys_to(&mut self, pane: Pane) {
         self.press(match pane {
-            Pane::Upper => "cmd-alt-up",
-            Pane::Lower => "cmd-alt-down",
+            Pane::Upper => "secondary-alt-up",
+            Pane::Lower => "secondary-alt-down",
         });
         assert!(self.focused(pane), "the {pane:?} pane has no keys");
     }

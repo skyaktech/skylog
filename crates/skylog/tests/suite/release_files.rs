@@ -1,15 +1,20 @@
 //! The clean Mac of CI and the notes of a release, read as files: only a run
 //! of the workflow shows that it works. Spec M8-3, AC-13 to AC-17.
 
+#[cfg(target_os = "macos")]
 use std::{
     env,
     ffi::OsString,
-    fs,
-    path::{Path, PathBuf},
     process::{Command, Stdio},
 };
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
-use crate::{bundle_app::repository, files::temp_dir, release_stand_ins::StandIns};
+use crate::bundle_app::repository;
+#[cfg(target_os = "macos")]
+use crate::{files::temp_dir, release_stand_ins::StandIns};
 
 const WORKFLOWS: &str = ".github/workflows";
 const WORKFLOW: &str = ".github/workflows/try-download.yml";
@@ -86,6 +91,7 @@ fn scripts_in(lines: &[&str]) -> Vec<String> {
 
 // AC-13
 
+#[cfg(target_os = "macos")]
 #[test]
 fn m8_3_ac13_the_script_for_ci_does_nothing_on_another_mac() {
     let installed = Path::new("/Applications/Skylog.app");

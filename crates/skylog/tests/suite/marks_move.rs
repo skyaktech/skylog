@@ -403,7 +403,7 @@ async fn ac23_a_mark_at_the_end_leaves_follow_on(cx: &mut TestAppContext) {
             assert_at_ends(&mut ui, &when);
         }
         // Lines far above it.
-        ui.press("cmd-a");
+        ui.press("secondary-a");
         let selection = ui.selection();
         assert_eq!(
             selection.map(|range| range.start),
