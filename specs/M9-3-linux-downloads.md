@@ -55,7 +55,7 @@ The files of the repository:
 
 - **AC-2**: `assets/linux/icon-32.png`, `icon-48.png`, `icon-64.png`, `icon-128.png`, `icon-256.png` and `icon-512.png` are PNG images, each as wide and as high as its name says.
 - **AC-3**: `app::APP_ID` is `tech.skyak.skylog`. On Linux every window of Skylog gives it to the desktop as its app id, so that the desktop finds the `.desktop` file for the window. On macOS nothing changes.
-- **AC-4**: `THIRD-PARTY-LICENSES.txt` is for all three builds. The **crates of the app** are those that `cargo tree -p skylog --edges normal` names for `aarch64-apple-darwin`, for `x86_64-unknown-linux-gnu` or for `aarch64-unknown-linux-gnu`, without `skylog` and `skylog-core`. For each of them the file has a line that is its name, a space and its version, and nothing else. Every license that one of them names is one of those of spec M8-2, AC-16, or `ISC`.
+- **AC-4**: `THIRD-PARTY-LICENSES.txt` is for all three builds. The **crates of the app** are those that `cargo tree -p skylog --edges normal` names for `aarch64-apple-darwin`, for `x86_64-unknown-linux-gnu` or for `aarch64-unknown-linux-gnu`, without `skylog` and `skylog-core`. For each of them the file has a line that is its name, a space and its version, and nothing else. Every license that one of them names is one of those of spec M8-2, AC-16, or `ISC`. One crate is an exception: `self_cell`, as long as its manifest gives exactly `Apache-2.0 OR GPL-2.0-only` as its license. Skylog takes it under `Apache-2.0`, and its `GPL-2.0-only` is not looked at. With any other text for its license, `self_cell` is checked as every other crate.
 
 The script, `scripts/make-linux.sh VERSION [FOLDER]`:
 
@@ -124,7 +124,7 @@ No test builds skylog for a release, starts a container, or fetches anything. So
 | AC-1 | unit | Each key and value, and that there is one group |
 | AC-2 | unit | The first eight bytes of each file, and the two sizes in its `IHDR` |
 | AC-3 | unit, by hand | The constant. That a window has it: the trial of AC-16, and the user in the VM |
-| AC-4 | unit | The tests `m8_2_ac14` and `m8_2_ac16` of `bundle_licenses.rs` are changed for this: the crates of three targets, and `ISC` more. `scripts/about.toml` names the three targets |
+| AC-4 | unit | The tests `m8_2_ac14` and `m8_2_ac16` of `bundle_licenses.rs` are changed for this: the crates of three targets, `ISC` more, and the exception for `self_cell` with exactly that text. `scripts/about.toml` names the three targets |
 | AC-5 | integration | Each of them: the code, the text, and a folder that stays empty |
 | AC-6 | integration | A folder two levels down. The version `12.34.56`. Both names with `uname -m` |
 | AC-7 | integration | Each of the five: the code, the text, no file |
@@ -180,7 +180,7 @@ Decisions of the user, on 2026-12-29:
 
 What was found for this spec, at commit 6e0b87c:
 
-- **Crates.** The build for Linux has 166 crates that the Mac build lacks. The two architectures differ by three: `multiversion`, `multiversion-macros` and `target-features`. One license is new, `ISC`, of `inotify`, `inotify-sys` and `libloading`. It goes on the list of `scripts/about.toml`, by this spec.
+- **Crates.** The build for Linux has 166 crates that the Mac build lacks. The two architectures differ by three: `multiversion`, `multiversion-macros` and `target-features`. One license is new, `ISC`, of `inotify`, `inotify-sys` and `libloading`. It goes on the list of `scripts/about.toml`, by this spec. One crate, `self_cell` 1.3.0, lets one choose: `Apache-2.0 OR GPL-2.0-only`. It comes through `cosmic-text`, `gpui_renderer_wgpu` and `gpui_platform_linux`. `cargo-about` takes the first of its list that a crate offers, which is `Apache-2.0`, so no GPL goes on any list. The rule of spec M8-2, AC-16, that a name counts also as one of several to choose from, stays for every other crate.
 - **Libraries.** skylog links `libxcb.so.1`, `libxkbcommon.so.0` and `libxkbcommon-x11.so.0`. On Ubuntu 24.04 these bring the other five of AC-10. The eight are from the packages `libxcb1`, `libxcb-xkb1`, `libxkbcommon0`, `libxkbcommon-x11-0`, `libxau6`, `libxdmcp6`, `libbsd0` and `libmd0`, each with a `/usr/share/doc/PACKAGE/copyright`. The list of AC-10 is the gate for what comes along: a new library is a decision.
 - **The type.** `text/x-log` is the type of `*.log` in `shared-mime-info`. Linux has no rank as macOS has. A desktop offers Skylog for it and for plain text, and takes it for `.log` where nothing else is set.
 - **The app id.** `WindowOptions` of gpui has `app_id`. gpui gives it to Wayland as the app id, and to X11 as the class of the window.
