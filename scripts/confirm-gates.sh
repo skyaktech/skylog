@@ -32,11 +32,14 @@ changes() {
 # All of this before the gates, which take minutes.
 changed="$(changes)"
 [ -z "$changed" ] || fail "something is changed or new, and the commit does not have it. Commit it first."
-# Without the branches that are gone from GitHub.
-git fetch -q --prune origin || fail "git fetch failed, so it is not known what GitHub has."
+# Whatever the settings of git say, no branch goes that GitHub no longer has: it
+# may be the last name of a commit.
+git fetch -q --no-prune origin || fail "git fetch failed, so it is not known what GitHub has."
 branches="$(git for-each-ref --points-at "$commit" refs/remotes/origin)"
 [ -n "$branches" ] || fail "this commit is the newest of no branch on GitHub. Run git push first, or switch to the newest."
 gh auth status >/dev/null || fail "this needs a login at GitHub. Install gh, and run: gh auth login"
+[ -f .skymill/gates.sh ] && [ -x .skymill/gates.sh ] ||
+  fail "there is no .skymill/gates.sh in $root that can be run."
 if [ "$context" = gates/linux ]; then
   [ "$(id -u)" != 0 ] || fail "the tests fail as root, who may read and write every file. Run this as another user."
   tmp="${TMPDIR:-/tmp}"
