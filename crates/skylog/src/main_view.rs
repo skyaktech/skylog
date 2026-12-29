@@ -1,4 +1,5 @@
-//! What is in the window: the bar of tabs, and of the tab in front the filter
+//! What is in the window: on Linux the row with the menus, which is also the
+//! title bar where the desktop draws none, the bar of tabs, and of the tab in front the filter
 //! bar and the log, or an offer to open one, and the status bar. Opens files in the background and explains why
 //! one cannot be opened. Scans the log for the chips of the bar, and shows
 //! the lines that pass them: split, in a pane below the whole log, or in
@@ -20,16 +21,20 @@ use std::{
 };
 
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, DispatchPhase, DragMoveEvent, Entity,
-    ExternalPaths, FocusHandle, Focusable, Hsla, IntoElement, MouseButton, MouseDownEvent,
-    MouseUpEvent, PathPromptOptions, Pixels, Render, ScrollHandle, SharedString, Subscription,
-    Task, TestSupportExt as _, WeakEntity, Window, WindowId, base, canvas,
+    Action, AnyElement, App, AppContext as _, ClickEvent, Context, Decorations, DispatchPhase,
+    DragMoveEvent, Entity, ExternalPaths, FocusHandle, Focusable, Hsla, IntoElement, MouseButton,
+    MouseDownEvent, MouseUpEvent, PathPromptOptions, Pixels, Render, ScrollHandle, SharedString,
+    Subscription, Task, TestSupportExt as _, WeakEntity, Window, WindowId,
+    base::{self, actions::Cancel},
+    canvas,
     component::{
-        ActiveTheme as _, IconName, Sizable as _, Theme, WindowExt as _,
+        ActiveTheme as _, IconName, Sizable as _, TITLE_BAR_HEIGHT, Theme, TitleBar,
+        WindowExt as _,
         button::{Button, ButtonVariants as _},
         dialog::{Confirm, DialogClose, DialogFooter, DialogId},
         h_flex,
         label::Label,
+        menu::AppMenuBar,
         resizable::{ResizableState, resizable_panel, v_resizable},
         status_bar::StatusBar,
         v_flex,
@@ -53,8 +58,9 @@ use skylog_core::{
 use crate::{
     app::{
         self, AddFilter, ClearMarks, CloseTab, FilterInPlace, Find, FindNext, FindPrevious,
-        FocusLogPane, FocusMatchesPane, Follow, GoToLine, Highlighters, NextMark, NextTab, Open,
-        OpenInThisTab, PreviousMark, PreviousTab, ScanItem, ShowTab, StopFiltering, ToggleMark,
+        FocusLogPane, FocusMatchesPane, FocusOtherPane, Follow, GoToLine, Highlighters, MenuState,
+        NextMark, NextTab, Open, OpenInThisTab, PreviousMark, PreviousTab, ScanItem, ShowTab,
+        StopFiltering, ToggleMark,
     },
     filter_bar::{BarEvent, Chip, ChipStatus, FilterBar, Switched},
     find_bar::{FindBar, FindEvent},
@@ -102,6 +108,11 @@ const TAB_MIN_WIDTH: Pixels = px(80.);
 const TAB_MAX_WIDTH: Pixels = px(240.);
 /// Shown while `Follow` is on.
 const FOLLOWING: &str = "Following";
+/// Shown where the desktop has no dialog to choose files.
+const NO_FILE_DIALOG: &str = "No file dialog";
+const NO_FILE_DIALOG_TEXT: &str = "This desktop gave Skylog no dialog to choose files. It comes \
+    from xdg-desktop-portal. Without it, drop the files on the window, or name them when you \
+    start skylog.";
 const DROP_TEXT: &str = "Drop to open in new tabs";
 /// Shown when no line passes the chips.
 const NO_MATCH: &str = "No matching lines";
@@ -155,6 +166,8 @@ pub struct MainView {
     asked: VecDeque<Asked>,
     /// Whether files asked for are being opened.
     opening: bool,
+    /// The menus in the window. Only on Linux.
+    menu_row: Option<MenuRow>,
     /// The files dragged over the window last. The drag may have ended since.
     dragged: Option<ExternalPaths>,
     /// Logs of closed tabs. As `Tab::replaced`.
@@ -164,6 +177,19 @@ pub struct MainView {
     /// Follows the light or dark appearance of the window, whether it is in
     /// front, the theme and the rules.
     _subscriptions: [Subscription; 5],
+}
+
+/// The menus of the app, as a window on Linux shows them.
+struct MenuRow {
+    bar: Entity<AppMenuBar>,
+    /// Around the bar. It has the keys while a menu is open.
+    focus_handle: FocusHandle,
+    /// What the bar has.
+    shown: MenuState,
+    /// `Tab::id` of the tab that was in front when it was last drawn.
+    tab: u64,
+    /// Follows the menus of the app.
+    _subscription: Subscription,
 }
 
 /// How the session of the window is kept.
@@ -701,10 +727,45 @@ impl MainView {
             choosing: false,
             asked: VecDeque::new(),
             opening: false,
+            menu_row: cfg!(target_os = "linux").then(|| MenuRow {
+                bar: AppMenuBar::new(cx),
+                focus_handle: cx.focus_handle(),
+                shown: app::shown_menus(cx),
+                tab: 0,
+                _subscription: app::observe_menus(window, cx, Self::menus_changed),
+            }),
             dragged: None,
             closed: Vec::new(),
             keeping: None,
             _subscriptions: subscriptions,
+        }
+    }
+
+    /// Shows the menus of the app as they are now. A menu that is open is closed,
+    /// and what had the keys before it gets them back.
+    fn menus_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = app::shown_menus(cx);
+        let Some(row) = self.menu_row.as_mut().filter(|row| row.shown != shown) else {
+            return;
+        };
+        row.shown = shown;
+        if row.focus_handle.contains_focused(window, cx) {
+            window.dispatch_action(Box::new(Cancel), cx);
+        }
+        // Once that is done.
+        let bar = row.bar.clone();
+        cx.defer(move |cx| bar.update(cx, |bar, cx| bar.reload(cx)));
+    }
+
+    /// Closes an open menu if the keys go to another tab or to a new log: it would
+    /// give its action, and then the keys, to what had them before.
+    fn close_outdated_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = &self.tabs[self.front];
+        let new_log = tab.keys_due && !window.has_active_dialog(cx);
+        if let Some(row) = &mut self.menu_row
+            && (mem::replace(&mut row.tab, tab.id) != tab.id || new_log)
+        {
+            row.bar.update(cx, |bar, cx| bar.reload(cx));
         }
     }
 
@@ -1228,12 +1289,28 @@ impl MainView {
             let chosen = chosen.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.choosing = false;
-                if let Some(paths) = chosen.ok().and_then(Result::ok).flatten() {
-                    open(this, paths, window, cx);
+                match chosen {
+                    Ok(Ok(Some(paths))) => open(this, paths, window, cx),
+                    Ok(Ok(None)) => {}
+                    Ok(Err(_)) | Err(_) => {
+                        if cfg!(target_os = "linux") {
+                            this.file_dialog_failed(window, cx);
+                        }
+                    }
                 }
             });
         })
         .detach();
+    }
+
+    /// What the window does when the dialog to choose files cannot be shown.
+    pub fn file_dialog_failed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        alert(
+            NO_FILE_DIALOG.into(),
+            NO_FILE_DIALOG_TEXT.into(),
+            window,
+            cx,
+        );
     }
 
     /// Brings tab `n` to the front, if there is one and no dialog is shown.
@@ -1321,6 +1398,51 @@ impl MainView {
                 ),
             )
     }
+}
+
+/// The row at the top of a window on Linux: the menus, in the title bar if Skylog
+/// draws it.
+fn render_menu_row(row: &MenuRow, title: SharedString, window: &Window, cx: &App) -> AnyElement {
+    let menus = div()
+        .track_focus(&row.focus_handle)
+        .h_full()
+        .min_w_0()
+        .child(row.bar.clone());
+    if let Decorations::Client { .. } = window.window_decorations() {
+        // In a box of its own, which gives the buttons their room: the title
+        // gets what the menus leave.
+        let content = h_flex().absolute().inset_0().gap_3().child(menus).child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(Label::new(title).text_sm().truncate()),
+        );
+        return TitleBar::new()
+            .child(div().relative().flex_1().h_full().child(content))
+            .into_any_element();
+    }
+    let theme = cx.theme();
+    h_flex()
+        .flex_shrink_0()
+        .w_full()
+        .h(TITLE_BAR_HEIGHT)
+        // As the title bar.
+        .pl_3()
+        .border_b_1()
+        .border_color(theme.title_bar_border)
+        .bg(theme.title_bar)
+        .child(menus)
+        .into_any_element()
+}
+
+/// Listens to an action of a menu that gives the keys to something else. A menu
+/// of the window gives them back to what had them only after its action has
+/// come, so `act` runs after that.
+fn after_menu<A: Action>(
+    act: impl Fn(&mut MainView, &mut Window, &mut Context<MainView>) + Copy + 'static,
+    cx: &mut Context<MainView>,
+) -> impl Fn(&A, &mut Window, &mut App) + 'static {
+    cx.listener(move |_, _: &A, window, cx| cx.defer_in(window, act))
 }
 
 /// Tab `n` of `count` in the bar.
@@ -1867,6 +1989,16 @@ impl Tab {
         if let Some(view) = self.log.as_ref().and_then(|log| log.pane(pane)) {
             view.focus_handle(cx).focus(window, cx);
         }
+    }
+
+    /// Gives the keys to the pane that does not have them, if both are on screen.
+    fn focus_other_pane(&mut self, window: &mut Window, cx: &mut Context<MainView>) {
+        self.note_focus(window, cx);
+        let other = match self.search_pane() {
+            Pane::Log => Pane::Matches,
+            Pane::Matches => Pane::Log,
+        };
+        self.focus_pane(other, window, cx);
     }
 
     /// Shows a generated log of `lines` lines.
@@ -3890,6 +4022,10 @@ impl Render for MainView {
         }
         let zone = (self.dragged.is_some() && !window.has_active_dialog(cx)).then(|| drop_zone(cx));
         let bar = (self.tabs.len() > 1).then(|| self.render_tabs(window, cx));
+        self.close_outdated_menu(window, cx);
+        let title = self.front().title.clone();
+        let menu_row = self.menu_row.as_ref();
+        let menu_row = menu_row.map(|row| render_menu_row(row, title, window, cx));
         let tab = self.front_mut();
         tab.update(window, cx);
         let tab = self.front();
@@ -3963,16 +4099,23 @@ impl Render for MainView {
             .on_action(cx.listener(|this, _: &OpenInThisTab, window, cx| {
                 this.choose_for_tab(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
-                this.close_tab(this.front().id, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &NextTab, window, cx| {
-                this.show_tab((this.front + 1) % this.tabs.len(), window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &PreviousTab, window, cx| {
-                let before = this.front.checked_sub(1);
-                this.show_tab(before.unwrap_or(this.tabs.len() - 1), window, cx);
-            }))
+            .on_action(after_menu::<CloseTab>(
+                |this, window, cx| this.close_tab(this.front().id, window, cx),
+                cx,
+            ))
+            .on_action(after_menu::<NextTab>(
+                |this, window, cx| {
+                    this.show_tab((this.front + 1) % this.tabs.len(), window, cx);
+                },
+                cx,
+            ))
+            .on_action(after_menu::<PreviousTab>(
+                |this, window, cx| {
+                    let before = this.front.checked_sub(1);
+                    this.show_tab(before.unwrap_or(this.tabs.len() - 1), window, cx);
+                },
+                cx,
+            ))
             .on_action(cx.listener(|this, action: &ShowTab, window, cx| {
                 let n = match action {
                     ShowTab::At(n) => *n,
@@ -3980,21 +4123,25 @@ impl Render for MainView {
                 };
                 this.show_tab(n, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &GoToLine, window, cx| {
-                this.front_mut().ask_for_line(window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &Highlighters, window, cx| {
-                this.front_mut().edit_rules(window, cx);
-            }))
+            .on_action(after_menu::<GoToLine>(
+                |this, window, cx| this.front_mut().ask_for_line(window, cx),
+                cx,
+            ))
+            .on_action(after_menu::<Highlighters>(
+                |this, window, cx| this.front_mut().edit_rules(window, cx),
+                cx,
+            ))
             .on_action(cx.listener(|this, _: &Follow, window, cx| {
                 this.front_mut().switch_follow(window, cx)
             }))
-            .on_action(cx.listener(|this, _: &AddFilter, window, cx| {
-                this.front_mut().add_filter(window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &FilterInPlace, window, cx| {
-                this.front_mut().switch_mode(window, cx)
-            }))
+            .on_action(after_menu::<AddFilter>(
+                |this, window, cx| this.front_mut().add_filter(window, cx),
+                cx,
+            ))
+            .on_action(after_menu::<FilterInPlace>(
+                |this, window, cx| this.front_mut().switch_mode(window, cx),
+                cx,
+            ))
             .on_action(cx.listener(|this, _: &StopFiltering, window, cx| {
                 this.front_mut().stop_or_continue(window, cx);
             }))
@@ -4004,15 +4151,21 @@ impl Render for MainView {
             .on_action(cx.listener(|this, _: &FocusMatchesPane, window, cx| {
                 this.front_mut().focus_pane(Pane::Matches, window, cx);
             }))
-            .on_action(
-                cx.listener(|this, _: &Find, window, cx| this.front_mut().open_find(window, cx)),
-            )
-            .on_action(cx.listener(|this, _: &FindNext, window, cx| {
-                this.front_mut().find_next(Direction::Forward, window, cx);
+            .on_action(cx.listener(|this, _: &FocusOtherPane, window, cx| {
+                this.front_mut().focus_other_pane(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &FindPrevious, window, cx| {
-                this.front_mut().find_next(Direction::Backward, window, cx);
-            }))
+            .on_action(after_menu::<Find>(
+                |this, window, cx| this.front_mut().open_find(window, cx),
+                cx,
+            ))
+            .on_action(after_menu::<FindNext>(
+                |this, window, cx| this.front_mut().find_next(Direction::Forward, window, cx),
+                cx,
+            ))
+            .on_action(after_menu::<FindPrevious>(
+                |this, window, cx| this.front_mut().find_next(Direction::Backward, window, cx),
+                cx,
+            ))
             .on_action(cx.listener(|this, _: &ToggleMark, window, cx| {
                 this.front_mut().toggle_mark(window, cx)
             }))
@@ -4025,28 +4178,36 @@ impl Render for MainView {
             .on_action(cx.listener(|this, _: &ClearMarks, window, cx| {
                 this.front_mut().clear_marks(window, cx)
             }))
-            .children(bar)
-            .when(tab.log.is_some(), |main| main.child(tab.bar.clone()))
-            .child(content)
-            .when(tab.log.is_some() && tab.finding, |main| {
-                main.child(tab.find_bar.clone())
-            })
+            .children(menu_row)
+            // The filter bar takes a part of this, not of the window.
             .child(
-                StatusBar::new()
-                    .left(div().id(STATUS_LEFT).child(Label::new(left)).test_support())
-                    .when(tab.follow, |bar| {
-                        bar.child(
-                            div()
-                                .id(STATUS_FOLLOW)
-                                .child(Label::new(FOLLOWING))
-                                .test_support(),
-                        )
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .children(bar)
+                    .when(tab.log.is_some(), |main| main.child(tab.bar.clone()))
+                    .child(content)
+                    .when(tab.log.is_some() && tab.finding, |main| {
+                        main.child(tab.find_bar.clone())
                     })
-                    .right(
-                        div()
-                            .id(STATUS_RIGHT)
-                            .child(Label::new(right))
-                            .test_support(),
+                    .child(
+                        StatusBar::new()
+                            .left(div().id(STATUS_LEFT).child(Label::new(left)).test_support())
+                            .when(tab.follow, |bar| {
+                                bar.child(
+                                    div()
+                                        .id(STATUS_FOLLOW)
+                                        .child(Label::new(FOLLOWING))
+                                        .test_support(),
+                                )
+                            })
+                            .right(
+                                div()
+                                    .id(STATUS_RIGHT)
+                                    .child(Label::new(right))
+                                    .test_support(),
+                            ),
                     ),
             )
             .child(drop_listener(cx))

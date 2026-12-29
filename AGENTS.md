@@ -42,6 +42,8 @@
 - An app listens to other skylogs only after `app::take_requests`. Tests give it requests with `app::take`.
 - A test gives URLs of macOS with `app::take_urls`, and through a queue with `UrlQueue::put` after `app::take_urls_from`.
 - A test drops files with `Outside::drop_files` or `drop_at` of `outside_ui.rs`: `FileDropEvent::Entered`, `Pending` and `Submit` through `window.dispatch_event`.
+- A test sets who draws the title bar of a window on Linux with `simulate_window_decorations_change`: `Decorations::Client` is Skylog, `Decorations::Server` the desktop, as at the start of a test.
+- No test presses a mouse button in the free part of the title bar: a window of a test panics on a move and on the window menu.
 - No timing limits in tests. Speed is measured by benches.
 - `scripts/coverage.sh` prints line coverage and every line no test reaches. It needs `rustup component add llvm-tools`. What is left uncovered should need a real window: starting and quitting the app.
 
@@ -65,6 +67,20 @@ printf 'key end\nscreenshot /tmp/end.png\nquit\n' |
 
 - The window is hidden then, and a hidden window draws only when a command comes. What the app draws by itself, as lines that come to a followed file, looks late or missing. `GPUI_KIT_DRIVER_FOREGROUND=1` shows the window, and it then draws as for a user.
 - A release build ignores the driver. Add `--config 'profile.release.debug-assertions=true'` to the build.
+
+On Linux, `scripts/look-linux.sh` does it in a container. It needs Docker and no screen:
+
+```sh
+printf 'wait 500\nclick label:Go\nscreenshot target/tmp/go.png\nquit\n' |
+  scripts/look-linux.sh README.md
+```
+
+- The `screenshot` of the driver works in a window on Linux only through this script, which takes the picture of the whole display itself. All other commands go to the driver as they are.
+- `--display wayland`, as without it, is a compositor that draws no title bar, so Skylog draws its own. With `--display x11` the window has the menu bar alone.
+- `--no-fonts` hides the fonts of the system: Skylog then shows its own.
+- `--home DIR` keeps the session and the highlighters in `DIR` on the host, for the next run with it. Without it a run starts with none. It never touches your own.
+- A file to open has to be under the repository. Files open in the background, so `wait 500` before the first command that needs one.
+- The first run makes the image from `scripts/look/Dockerfile` and builds skylog into `target/look`, which takes some minutes.
 
 ## The app
 

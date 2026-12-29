@@ -3,13 +3,16 @@
 use std::{
     env,
     path::{self, Path},
+    process::ExitCode,
     time::Duration,
 };
 
 use gpui_kit::{
-    Action, AnyWindowHandle, App, AppContext as _, Bounds, Entity, Global, KeyBinding, Menu,
-    MenuItem, Pixels, Result, SharedString, Task, TitlebarOptions, Window, WindowBounds, WindowId,
-    WindowOptions, actions, component::Theme, point, px, size,
+    Action, AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, Global, KeyBinding,
+    Menu, MenuItem, Pixels, Result, SharedString, Subscription, Task, TitlebarOptions, Window,
+    WindowBounds, WindowId, WindowOptions, actions,
+    component::{GlobalState, Theme},
+    point, px, size,
 };
 use skylog_core::{
     file::FollowOptions,
@@ -20,13 +23,14 @@ use skylog_core::{
 
 use crate::{
     args::{Options, Start},
-    bench, highlighters, instance,
+    bench, fonts, highlighters, instance,
     keys::system_key,
     log_view::{self, LogView},
     main_view::MainView,
     open_files, rule_store, session_store,
 };
 
+pub use crate::fonts::{OWN_LOG_FONT, OWN_UI_FONT, own_log_font_needed, own_ui_font_needed};
 pub use crate::instance::{
     UrlQueue, instance_folder, take, take_requests, take_urls, take_urls_from,
 };
@@ -44,6 +48,7 @@ actions!(
         FilterInPlace,
         FocusLogPane,
         FocusMatchesPane,
+        FocusOtherPane,
         StopFiltering,
         Find,
         FindNext,
@@ -72,7 +77,13 @@ pub(crate) enum ShowTab {
 
 /// The window cannot get smaller than this, in pixels.
 pub const MIN_WINDOW_WIDTH: f32 = 480.;
-pub const MIN_WINDOW_HEIGHT: f32 = 320.;
+/// The smallest height of a window, for the system this was built for. On Linux
+/// with the row of the menus.
+pub const MIN_WINDOW_HEIGHT: f32 = if cfg!(target_os = "linux") {
+    354.
+} else {
+    320.
+};
 
 /// A window of a session that is larger or further away than this, in pixels,
 /// is none that skylog had.
@@ -85,14 +96,14 @@ const BENCH_GRACE: Duration = Duration::from_secs(3);
 const HAND_OVER_PATIENCE: Duration = Duration::from_secs(3);
 
 /// Runs the app until it quits. If another skylog runs for the session, hands
-/// it the files instead.
-pub fn run(mut options: Options) {
+/// it the files instead. Fails if there is no display to open a window on.
+pub fn run(mut options: Options) -> ExitCode {
     let var = |name: &str| env::var_os(name);
     let listener = match instance_folder(&options, Os::HERE, &var) {
         None => None,
         Some(folder) => match claim(&folder, &request_of(&options.start), HAND_OVER_PATIENCE) {
             Claim::First(listener) => Some(listener),
-            Claim::Sent => return,
+            Claim::Sent => return ExitCode::SUCCESS,
             // The session is that of the other one.
             Claim::Busy => {
                 options.session = false;
@@ -101,6 +112,12 @@ pub fn run(mut options: Options) {
             Claim::Alone(_) => None,
         },
     };
+    // gpui would run on without a window.
+    let is_set = |name| var(name).is_some_and(|value| !value.is_empty());
+    if cfg!(target_os = "linux") && !is_set("WAYLAND_DISPLAY") && !is_set("DISPLAY") {
+        eprintln!("skylog: no display to open a window on: set WAYLAND_DISPLAY or DISPLAY");
+        return ExitCode::FAILURE;
+    }
     let application = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
     // Before it runs: at a start for a file, macOS gives the URLs before the
     // app has finished launching.
@@ -135,6 +152,7 @@ pub fn run(mut options: Options) {
         .detach();
         cx.activate(true);
     });
+    ExitCode::SUCCESS
 }
 
 /// What a start asks of the skylog that runs, which may be in another folder.
@@ -171,6 +189,8 @@ pub(crate) fn watch_options(cx: &App) -> Option<FollowOptions> {
 
 /// Sets up keys, menu and theme. Call once, before [`open`].
 pub fn init(cx: &mut App) {
+    // Before gpui-kit looks for them.
+    fonts::load_missing(cx);
     gpui_kit::init(cx);
     Theme::sync_system_appearance(None, cx);
     rule_store::init(cx);
@@ -224,6 +244,11 @@ pub fn init(cx: &mut App) {
         system_key("secondary-]", NextMark, Some(log_view::KEY_CONTEXT), cx),
         system_key("secondary-[", PreviousMark, Some(log_view::KEY_CONTEXT), cx),
     ]);
+    if cfg!(target_os = "linux") {
+        // Desktops there have the two keys above for themselves.
+        let pane = Some(log_view::KEY_CONTEXT);
+        cx.bind_keys([KeyBinding::new("f6", FocusOtherPane, pane)]);
+    }
     cx.on_action(|_: &Quit, cx| instance::quit(cx));
     let shown = (false, ScanItem::Grey, false);
     cx.set_global(Menus {
@@ -252,7 +277,7 @@ pub(crate) enum ScanItem {
 
 /// What the menus show of a tab: `Filter in Place` checked, the item that
 /// stops and continues scans, and `Follow` checked.
-type MenuState = (bool, ScanItem, bool);
+pub(crate) type MenuState = (bool, ScanItem, bool);
 
 struct Menus {
     /// The window in front, or the one that was last.
@@ -276,18 +301,38 @@ pub(crate) fn sync_menus(window: WindowId, state: MenuState, cx: &mut App) {
     }
 }
 
+/// What the menus show.
+pub(crate) fn shown_menus(cx: &App) -> MenuState {
+    cx.global::<Menus>().shown
+}
+
+/// Calls `on_change` when the menus may show something else.
+pub(crate) fn observe_menus<T: 'static>(
+    window: &mut Window,
+    cx: &mut Context<T>,
+    on_change: impl FnMut(&mut T, &mut Window, &mut Context<T>) + 'static,
+) -> Subscription {
+    cx.observe_global_in::<Menus>(window, on_change)
+}
+
 fn set_menus((in_place, scan, follows): MenuState, cx: &mut App) {
     let scan_name = match scan {
         ScanItem::Continue => "Continue Filtering",
         ScanItem::Stop | ScanItem::Grey => "Stop Filtering",
     };
-    cx.set_menus([
-        Menu::new("Skylog").items([MenuItem::action("Quit Skylog", Quit)]),
-        Menu::new("File").items([
-            MenuItem::action("Open…", Open),
-            MenuItem::action("Open in This Tab…", OpenInThisTab),
-            MenuItem::action("Close Tab", CloseTab),
-        ]),
+    let mut file = vec![
+        MenuItem::action("Open…", Open),
+        MenuItem::action("Open in This Tab…", OpenInThisTab),
+        MenuItem::action("Close Tab", CloseTab),
+    ];
+    let mut menus = Vec::new();
+    if cfg!(target_os = "linux") {
+        file.extend([MenuItem::separator(), MenuItem::action("Quit", Quit)]);
+    } else {
+        menus.push(Menu::new("Skylog").items([MenuItem::action("Quit Skylog", Quit)]));
+    }
+    menus.extend([
+        Menu::new("File").items(file),
         Menu::new("Edit").items([
             MenuItem::action("Copy", log_view::Copy),
             MenuItem::action("Select All", log_view::SelectAll),
@@ -316,6 +361,12 @@ fn set_menus((in_place, scan, follows): MenuState, cx: &mut App) {
             MenuItem::action("Show Previous Tab", PreviousTab),
         ]),
     ]);
+    cx.set_menus(menus);
+    if cfg!(target_os = "linux") {
+        // gpui only keeps them there. The windows show them from here.
+        let menus = cx.get_menus().unwrap_or_default();
+        GlobalState::global_mut(cx).set_app_menus(menus);
+    }
 }
 
 /// Where a window of a session is opened, if it can be there.

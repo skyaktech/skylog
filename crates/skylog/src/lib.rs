@@ -5,6 +5,7 @@ pub mod args;
 pub mod bench;
 pub mod filter_bar;
 pub mod find_bar;
+mod fonts;
 pub mod go_to_line;
 pub mod highlighters;
 mod instance;
