@@ -1,4 +1,5 @@
-//! The menu of the app is named as the bundle. Spec M8-2, AC-13.
+//! The menu of the app is named as the bundle. Spec M8-2, AC-13. Linux has no
+//! such menu, and its item in `File`: spec M9-2, AC-1.
 
 use std::time::Duration;
 
@@ -13,14 +14,25 @@ use crate::instance_ui::no_files;
 use crate::scan_ui::Mode;
 use crate::split_ui::{Split as _, menu_items};
 
+/// The menu with the item that quits, and that item.
+#[cfg(not(target_os = "linux"))]
 const MENU: &str = "Skylog";
+#[cfg(not(target_os = "linux"))]
 const QUIT: &str = "Quit Skylog";
+#[cfg(target_os = "linux")]
+const MENU: &str = "File";
+#[cfg(target_os = "linux")]
+const QUIT: &str = "Quit";
 
 #[track_caller]
 fn assert_menus(ui: &mut Ui, when: &str) {
-    let expected: [(&str, &[&str]); 8] = [
-        (MENU, &[QUIT]),
+    let expected = [
+        #[cfg(not(target_os = "linux"))]
+        (MENU, &[QUIT][..]),
+        #[cfg(not(target_os = "linux"))]
         ("File", &["Open…", "Open in This Tab…", "Close Tab"]),
+        #[cfg(target_os = "linux")]
+        (MENU, &["Open…", "Open in This Tab…", "Close Tab", QUIT][..]),
         (
             "Edit",
             &["Copy", "Select All", "Find…", "Find Next", "Find Previous"],

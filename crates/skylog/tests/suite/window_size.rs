@@ -11,6 +11,7 @@ use skylog::{
 use crate::files::{numbered, write_file};
 use crate::filter_ui::{Chip, Ui, bar_and_log};
 use crate::find_ui::Find as _;
+use crate::linux_ui::ROW;
 use crate::split_ui::{Pane, Split as _, kept};
 use crate::tabs_ui::Tabs as _;
 
@@ -18,7 +19,13 @@ const CHIPS: usize = 50;
 
 #[test]
 fn ac18_the_smallest_size() {
-    assert_eq!((MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT), (480., 320.));
+    // On Linux with the row of the menus. Spec M9-2, AC-11.
+    let height = if cfg!(target_os = "linux") {
+        354.
+    } else {
+        320.
+    };
+    assert_eq!((MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT), (480., height));
 }
 
 #[gpui_kit::test]
@@ -36,9 +43,11 @@ async fn ac18_fifty_chips_in_the_smallest_window(cx: &mut TestAppContext) {
         let (_, log) = bar_and_log(window);
         (log.size.height, window.viewport_size())
     });
-    assert_eq!(window, size(px(480.), px(320.)), "the size of the window");
+    assert_eq!(window, smallest, "the size of the window");
+    assert_eq!(window.width, px(480.), "the width of the window");
+    // Half of what is below the row that Linux has at the top.
     assert!(
-        log >= window.height / 2.,
+        log >= (window.height - px(ROW)) / 2.,
         "the log is {log:?} high in a window of {window:?}"
     );
 
