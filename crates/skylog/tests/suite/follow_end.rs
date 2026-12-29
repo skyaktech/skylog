@@ -201,10 +201,22 @@ async fn ac18_after_other_chips_are_on(cx: &mut TestAppContext) {
 async fn ac21_a_generated_log_with_a_chip_that_scans(cx: &mut TestAppContext) {
     // One line in 256 has it. More would take ever longer with many threads.
     let mut ui = endless_with("request 00", Mode::Split, cx).await;
-    ui.wait_for_lower_at_least(1).await;
+    let main = ui.main.clone();
+    // One task of the app between two frames: until it has none left may be
+    // never while the scan runs.
+    ui.wait_in_scan(|_, cx| {
+        let lower = main.read(cx).matches_view();
+        lower.is_some_and(|view| view.read(cx).viewport().line_count > 0)
+    });
     follow(&mut ui);
     let before = ui.count_in(Pane::Lower);
-    assert_stays_at_ends(&mut ui, 300, "the endless scan").await;
+    let mut frame = 0;
+    ui.wait_in_scan(|_, cx| {
+        let off = off_end(&main, cx);
+        assert!(off.is_empty(), "the endless scan, frame {frame}: {off:?}");
+        frame += 1;
+        frame == 300
+    });
     assert!(
         ui.count_in(Pane::Lower) > before,
         "no lines were found meanwhile"

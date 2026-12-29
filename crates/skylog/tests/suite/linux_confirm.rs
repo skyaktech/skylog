@@ -1,5 +1,5 @@
 //! The script that runs the gates and tells GitHub what they gave. Spec M9-1,
-//! AC-20 to AC-25. It runs only in a small repository of the test, whose gates
+//! AC-20 to AC-26. It runs only in a small repository of the test, whose gates
 //! are a stand-in, and with a stand-in for `gh`: never against GitHub.
 
 #[cfg(target_os = "linux")]
@@ -159,6 +159,14 @@ impl Trial {
         }
     }
 
+    /// Makes a commit of what is changed, which `origin` then has, too.
+    #[track_caller]
+    fn commit_and_push(&self) {
+        self.git(&["commit", "-q", "-a", "-m", "second"]);
+        self.git(&["push", "-q", "origin", BRANCH]);
+        assert_eq!(self.state().status, "", "all of it is in the commit");
+    }
+
     fn script(&self) -> Command {
         self.command(repository().join(SCRIPT))
     }
@@ -286,6 +294,23 @@ fn m9_1_ac20_without_a_login_at_github_it_refuses() {
     let trial = Trial::new("");
     trial.fail_gh("auth status");
     trial.assert_refused(&trial.confirm(), "gh auth login");
+}
+
+#[test]
+fn m9_1_ac20_a_repository_without_gates_is_refused() {
+    let trial = Trial::new("");
+    trial.git(&["rm", "-q", ".skymill/gates.sh"]);
+    trial.commit_and_push();
+    trial.assert_refused(&trial.confirm(), "gates.sh");
+}
+
+#[test]
+fn m9_1_ac20_gates_without_the_right_to_run_are_refused() {
+    let trial = Trial::new("");
+    let gates = trial.repo().join(".skymill/gates.sh");
+    fs::set_permissions(&gates, fs::Permissions::from_mode(0o644)).unwrap();
+    trial.commit_and_push();
+    trial.assert_refused(&trial.confirm(), "gates.sh");
 }
 
 #[cfg(target_os = "linux")]
@@ -433,4 +458,29 @@ fn m9_1_ac25_the_repository_is_as_before() {
         assert!(trial.has_call(&STATUS), "{gates}: no status: {output:?}");
         assert_eq!(trial.state(), before, "{gates}");
     }
+}
+
+#[test]
+fn m9_1_ac25_a_branch_that_origin_no_longer_has_stays() {
+    let trial = Trial::new("");
+    trial.git(&["push", "-q", "origin", &format!("{BRANCH}:old")]);
+    let origin = trial.origin();
+    trial.git(&["-C", origin.to_str().unwrap(), "branch", "-q", "-D", "old"]);
+    let known = || trial.git(&["for-each-ref", "refs/remotes/origin/old"]);
+    let before = known();
+    assert!(before.starts_with(&trial.head()), "'{before}'");
+    let output = trial.confirm();
+    assert_confirmed(&trial, &output);
+    assert_eq!(known(), before);
+}
+
+// AC-26
+
+#[test]
+fn m9_1_ac26_gates_that_a_person_stops() {
+    let trial = Trial::new("kill -INT $PPID\nexit 1");
+    let output = trial.confirm();
+    assert!(trial.has_call(&GATES), "the gates did not run: {output:?}");
+    assert_eq!(output.status.code(), Some(130), "{output:?}");
+    assert!(!trial.has_call(&STATUS), "a status was given");
 }
