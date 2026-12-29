@@ -1,7 +1,7 @@
 ---
 id: M9-2
 title: The window on Linux has menus, a title bar and fonts, and can be looked at in Docker
-status: approved      # draft | approved | implemented
+status: implemented   # draft | approved | implemented
 ui: false            # true = user-facing change, QA step runs
 risk: medium         # low | medium | high (informs who merges, and how carefully)
 source: PLAN.md, milestone M9
