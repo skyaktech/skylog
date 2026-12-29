@@ -8,10 +8,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use gpui_kit::{AppContext as _, TestAppContext};
+use gpui_kit::{AppContext as _, TestAppContext, base::Root};
 use skylog::{
     app::{self, Os},
     args::Options,
+    main_view::MainView,
 };
 use skylog_core::session::{Session, TabSession};
 
@@ -211,6 +212,26 @@ enum Way {
     Drop,
 }
 
+/// A window of an app that is set up, before anything else of its start has
+/// run. To await the window would let the app run, and the tabs could be back
+/// before the test goes on.
+fn open_at_once(cx: &TestAppContext) -> Ui {
+    let _opened = cx.update(|cx| app::open(Options::default(), cx));
+    while cx.windows().is_empty() {
+        assert!(cx.executor().tick(), "the window did not open");
+    }
+    let window = cx.windows()[0];
+    let mut cx = cx.clone();
+    let main = cx
+        .update_window(window, |root, _, cx| {
+            let root = root.downcast::<Root>().expect("the root of the window");
+            let main = root.read(cx).view().clone().downcast::<MainView>();
+            main.expect("the view of the window")
+        })
+        .expect("the window is open");
+    Ui { cx, window, main }
+}
+
 /// A session of `a b c`, `a` with 20,000 lines and `b` with a chip and a mark.
 /// `c` is in front. Asks for `asked`, by their places in `a b c d`, right after
 /// the start: the tab `front` is in front then.
@@ -238,16 +259,10 @@ async fn assert_asked_while_returning(
     crate::session_ui::init_kept(&kept.path, &mut later);
     let mut ui = match way {
         Way::OpenInTab => {
-            let opened = later.update(|cx| app::open(Options::default(), cx));
-            let (window, main) = opened.await.expect("the window did not open");
-            let ui = Ui {
-                cx: later.clone(),
-                window,
-                main,
-            };
+            let ui = open_at_once(&later);
             let asks: Vec<_> = asked.iter().map(|&n| open_in_tab(&ui, &paths[n])).collect();
             later
-                .update_window(window, |_, window, cx| {
+                .update_window(ui.window, |_, window, cx| {
                     for ask in asks {
                         ask(window, cx);
                     }
@@ -256,7 +271,7 @@ async fn assert_asked_while_returning(
             ui
         }
         Way::Drop => {
-            let mut ui = crate::session_ui::open(Options::default(), &mut later).await;
+            let mut ui = open_at_once(&later);
             let dropped: Vec<&Path> = asked.iter().map(|&n| paths[n].as_path()).collect();
             let at = ui.middle();
             ui.drag_files(&dropped, at);
