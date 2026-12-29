@@ -55,6 +55,11 @@ mod instance_wait;
 mod linux_bar;
 mod linux_ci;
 mod linux_confirm;
+mod linux_download_ci;
+mod linux_download_files;
+#[cfg(target_os = "linux")]
+mod linux_download_make;
+mod linux_download_scripts;
 mod linux_fonts;
 mod linux_keys;
 mod linux_look;

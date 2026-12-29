@@ -120,7 +120,6 @@ impl Made {
 }
 
 /// Every file under `folder`, with its path from there, sorted. A link is one.
-#[cfg(target_os = "macos")]
 pub fn files_under(folder: &Path) -> Vec<String> {
     fn add(folder: &Path, root: &Path, found: &mut Vec<String>) {
         for entry in fs::read_dir(folder).expect("read a folder") {

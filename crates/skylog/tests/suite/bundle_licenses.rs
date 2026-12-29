@@ -1,31 +1,43 @@
-//! The licenses of all that skylog is built from. Spec M8-2, AC-14 to AC-16.
+//! The licenses of all that skylog is built from. Spec M8-2, AC-14 to AC-16,
+//! and spec M9-3, AC-4: for the builds of macOS and of Linux.
 //!
 //! If AC-14 fails after a dependency has changed, run `scripts/licenses.sh`.
 //! If AC-16 fails, a person has to look at the license.
 
-use std::fs;
-#[cfg(target_os = "macos")]
-use std::{collections::BTreeSet, process::Command};
+use std::{collections::BTreeSet, fs, process::Command};
 
 use crate::bundle_app::repository;
 
+/// Each build of the app that people download.
+const TARGETS: [&str; 3] = [
+    "aarch64-apple-darwin",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+];
+
 /// A crate of the app, as `roaring 0.11.5`, and what its manifest gives as
 /// its license.
-#[cfg(target_os = "macos")]
 type Crate = (String, String);
 
-#[cfg(target_os = "macos")]
 fn crates_of_the_app() -> BTreeSet<Crate> {
+    TARGETS.into_iter().flat_map(crates_for).collect()
+}
+
+fn crates_for(target: &str) -> BTreeSet<Crate> {
     // Cargo tells the tests it runs where it is.
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| env!("CARGO").into());
     let output = Command::new(cargo)
         .args(["tree", "-p", "skylog", "--edges", "normal"])
-        .args(["--target", "aarch64-apple-darwin", "--prefix", "none"])
+        .args(["--target", target, "--prefix", "none"])
         .args(["--format", "{p}|{l}", "--locked", "--offline"])
         .current_dir(repository())
         .output()
         .expect("start cargo");
-    assert!(output.status.success(), "{output:?}");
+    // Offline, cargo knows only the crates it has fetched before.
+    assert!(
+        output.status.success(),
+        "if a crate is missing, run `cargo fetch --locked`: {output:?}"
+    );
     let tree = String::from_utf8(output.stdout).expect("text of cargo");
     let crates: BTreeSet<Crate> = tree
         .lines()
@@ -42,7 +54,7 @@ fn crates_of_the_app() -> BTreeSet<Crate> {
         .filter(|(name, ..)| !["skylog", "skylog-core"].contains(name))
         .map(|(_, package, license)| (package, license))
         .collect();
-    assert!(!crates.is_empty(), "no crates in {tree}");
+    assert!(!crates.is_empty(), "no crates for {target} in {tree}");
     crates
 }
 
@@ -53,9 +65,8 @@ fn licenses_file() -> String {
 
 // AC-14
 
-#[cfg(target_os = "macos")]
 #[test]
-fn m8_2_ac14_every_crate_of_the_app_has_a_line() {
+fn m8_2_ac14_m9_3_ac4_every_crate_of_the_app_has_a_line() {
     let file = licenses_file();
     let lines: BTreeSet<&str> = file.lines().collect();
     let crates = crates_of_the_app();
@@ -86,9 +97,8 @@ fn m8_2_ac15_the_file_has_the_text_of_the_licenses() {
 
 // AC-16
 
-#[cfg(target_os = "macos")]
 #[test]
-fn m8_2_ac16_every_license_is_one_of_those_allowed() {
+fn m8_2_ac16_m9_3_ac4_every_license_is_one_of_those_allowed() {
     let allowed = [
         "0BSD",
         "Apache-2.0",
@@ -96,6 +106,7 @@ fn m8_2_ac16_every_license_is_one_of_those_allowed() {
         "BSD-3-Clause",
         "BSL-1.0",
         "CC0-1.0",
+        "ISC",
         "LLVM-exception",
         "MIT",
         "MPL-2.0",
