@@ -15,6 +15,10 @@ const TARGETS: [&str; 3] = [
     "aarch64-unknown-linux-gnu",
 ];
 
+/// The one crate with a license that is not allowed, and the text its manifest
+/// has to give for that. Skylog takes it under `Apache-2.0`.
+const EXCEPTION: (&str, &str) = ("self_cell", "Apache-2.0 OR GPL-2.0-only");
+
 /// A crate of the app, as `roaring 0.11.5`, and what its manifest gives as
 /// its license.
 type Crate = (String, String);
@@ -116,6 +120,10 @@ fn m8_2_ac16_m9_3_ac4_every_license_is_one_of_those_allowed() {
     ];
     let mut others = Vec::new();
     for (package, license) in crates_of_the_app() {
+        let (name, _version) = package.split_once(' ').expect("a version");
+        if (name, license.as_str()) == EXCEPTION {
+            continue;
+        }
         let names = license
             .split([' ', '/', '(', ')'])
             .filter(|name| !["", "OR", "AND", "WITH"].contains(name));
