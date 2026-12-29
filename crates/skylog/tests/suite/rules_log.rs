@@ -299,7 +299,10 @@ async fn ac30_32_rules_in_the_smallest_window(cx: &mut TestAppContext) {
     ui.open_highlighters();
     ui.idle(30).await;
     ui.read(|window, _| {
-        assert_eq!(window.viewport_size(), size(px(480.), px(320.)));
+        assert_eq!(
+            window.viewport_size(),
+            size(px(480.), px(MIN_WINDOW_HEIGHT))
+        );
     });
     assert_buttons_inside(&mut ui, "opened");
 

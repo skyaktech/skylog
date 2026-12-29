@@ -20,9 +20,9 @@ Fast viewer for huge log files. Rust + gpui. Successor in spirit to glogg/klogg 
 | Running twice | One app per session, by a socket in the folder of the session. A second start hands its files to the first |
 | Word wrap | Scroll model supports it from the start, feature ships later |
 | v0.2 | Linux, next to macOS: x86_64 and aarch64, Wayland and X11. Nothing else new |
-| Linux menus | A menu bar in the window. gpui shows no menus on Linux |
+| Linux menus | A menu bar in the window, as gpui shows no menus on Linux. Seven menus: there is none named Skylog, and `Quit` is in `File`. They are opened by the mouse only |
 | Linux downloads | A `.tar.gz` and an AppImage for each architecture, and `skylog-bin` in the AUR. `.deb` and `.rpm` later. Built by CI, on a runner of each architecture: nothing in them is signed, so CI needs no secret |
-| Linux font | That of the system. No font comes with the app: a Linux with a desktop has fonts. Where skylog is run without one, as in a container, fonts are installed there |
+| Linux font | That of the system. DejaVu Sans and DejaVu Sans Mono come with the app, for a system that has none of the fonts that gpui falls back to, or none of those with a fixed width that gpui-kit looks for: gpui does not start without the first, and the log needs the second. Both are of version 2.37, unchanged. SHA-256 of `DejaVuSans.ttf`: `7da195a74c55bef988d0d48f9508bd5d849425c1770dba5d7bfc6ce9ed848954`, of `DejaVuSansMono.ttf`: `b4a6c3e4faab8773f4ff761d56451646409f29abedd68f05d38c2df667d3c582` |
 | Linux by hand | Looked at in a Linux VM of Parallels on the maintainer's Mac. The frame benches run on a real GPU: a rented machine, or that of a friend |
 | Linux files | In the folders of XDG: the highlighters in `~/.config/skylog`, the session in `~/.local/state/skylog`, or where `XDG_CONFIG_HOME` and `XDG_STATE_HOME` say. The socket for a second start is with the session, as on macOS |
 | Tests of macOS | Those that run a script or a tool for macOS are built and run only there |
@@ -305,7 +305,7 @@ Riskiest first. Each ends in something runnable. From M1 on, built with skymill,
 | M6 | Highlighters, marks, minimap. Done: marks with M6-1, highlighters with M6-2, the minimap with M6-3 | Rules saved and reloaded |
 | M7 | Tabs, session restore, CLI args, drag and drop. Done: tabs with M7-1, and with them the menus tell of the tab in front of the window in front (finding 23 of #23), and session restore with M7-2. Several files on the command line, and files dropped on the window, with M7-3. A second `skylog` hands its files to the one that runs with M7-4, and with it M7 | Restart restores files, filters, marks, position |
 | M8 | `.app` in a zip, `.log` association, README, licenses. Done: files that macOS hands to skylog, as at a double click in Finder, get tabs with M8-1. The bundle, which macOS needs for that, with its icon, its file types and the licenses, with M8-2. The signed download, its draft release and the workflow that tries it on a clean Mac with M8-3. The README for users, and `Skylog` as the name wherever the app shows it, with M8-4. Homebrew, from the tap of Skyak Tech, with M8-5, and with it the specs of M8. Released as 0.1.0 on 2026-12-27, from a repository that is public since then: the zip is on GitHub Releases, and the tap has the cask. For that version, CI opened the download on a Mac that never had Skylog, and installed it on another with Homebrew, from the tap | Clean Mac installs and runs it |
-| M9 | Linux, as 0.2.0. The gates pass on Linux and macOS, with M9-1: Ctrl where the Mac has Cmd, the tests of the scripts for macOS only there, the files of the app in the XDG folders. The gates on Linux, and the script that confirms them on each machine, are done with M9-1. The window with M9-2: a menu bar in it, a title bar where the desktop draws none, the dialog to open files, drops, the session, and a Docker image to look at the app without a screen. The downloads with M9-3: built by CI for both architectures, with a `.desktop` file that offers Skylog for `.log`, icons and licenses, and tried in containers that never had Skylog. The release with M9-4: the Linux files in the draft, the AUR, the README, and the benches on Linux in this plan | A clean Linux installs and runs it, on both architectures |
+| M9 | Linux, as 0.2.0. The gates pass on Linux and macOS, with M9-1: Ctrl where the Mac has Cmd, the tests of the scripts for macOS only there, the files of the app in the XDG folders. The gates on Linux, and the script that confirms them on each machine, are done with M9-1. The window is done with M9-2: a menu bar in it, a title bar where the desktop draws none, a message where the desktop has no dialog to open files, fonts for a system without, F6 between the panes, and `scripts/look-linux.sh` to look at the app in Docker without a screen. The user still looks in the VM: that the window is drawn there, the title bar under the mouse, drops from the file manager, the size of a window that comes back, and which keys the desktop takes. The downloads with M9-3: built by CI for both architectures, with a `.desktop` file that offers Skylog for `.log`, icons and licenses, and tried in containers that never had Skylog. The release with M9-4: the Linux files in the draft, the AUR, the README, and the benches on Linux in this plan | A clean Linux installs and runs it, on both architectures |
 
 ## After v0.1 (proposed order)
 
@@ -323,6 +323,10 @@ Riskiest first. Each ends in something runnable. From M1 on, built with skymill,
 - Watching a file cannot be switched off, and how often it is polled cannot be set.
 - A followed file that is rewritten in place is loaded again only if it gets shorter, or if its first 1,024 bytes or the last 1,024 of what is indexed change.
 
+## Limits on Linux
+
+- No key opens the menus.
+
 ## Risks
 
 - **gpui is pre-1.0**: pin exact versions, commit `Cargo.lock`, upgrade deliberately.
@@ -331,6 +335,7 @@ Riskiest first. Each ends in something runnable. From M1 on, built with skymill,
 
 ## Open
 
-- Whether gpui draws on the virtual GPU of Parallels. Tried with M9-2. If it does not, the window is looked at on a rented machine too.
+- Drawing without a GPU: it works. In the container of `scripts/look-linux.sh` (M9-2, Debian 13 on x86_64), gpui draws with lavapipe, the Vulkan of Mesa in software, on Wayland (weston) and on X11 (Xvfb). gpui does not start on a Wayland compositor without a `wl_seat`, as weston without a screen: there weston runs in the X server. How fast it draws was not measured.
+- Whether gpui draws on the virtual GPU of Parallels. The user looks at it in the VM, before M9-2 is merged. If it does not, the window is looked at on a rented machine too.
 
 The Apple Developer ID for signing is there, the one that Skyed uses.

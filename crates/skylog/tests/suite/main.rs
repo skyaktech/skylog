@@ -51,10 +51,20 @@ mod instance_listen;
 mod instance_take;
 mod instance_ui;
 mod instance_wait;
+#[cfg(target_os = "linux")]
+mod linux_bar;
 mod linux_ci;
 mod linux_confirm;
+mod linux_fonts;
 mod linux_keys;
+mod linux_look;
+#[cfg(target_os = "linux")]
+mod linux_menus;
 mod linux_paths;
+#[cfg(target_os = "linux")]
+mod linux_title;
+mod linux_ui;
+mod linux_window;
 mod linux_words;
 mod log_view;
 mod main_view;

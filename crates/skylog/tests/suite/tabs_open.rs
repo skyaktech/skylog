@@ -460,7 +460,11 @@ async fn ac10_in_an_empty_tab(cx: &mut TestAppContext) {
 async fn ac11_the_menu_file(cx: &mut TestAppContext) {
     init_unwatched(cx);
     let mut ui = window(Mode::Split, Options::default(), cx).await;
-    let items = [OPEN, OPEN_HERE, CLOSE];
+    let mut items = vec![OPEN, OPEN_HERE, CLOSE];
+    // Spec M9-2, AC-1.
+    if cfg!(target_os = "linux") {
+        items.push("Quit");
+    }
     assert_eq!(ui.read(|_, cx| menu_items(FILE, cx)), items);
     // The menus are set anew when what they show changes.
     ui.switch();

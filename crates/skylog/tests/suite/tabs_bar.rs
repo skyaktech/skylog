@@ -15,6 +15,7 @@ use crate::chip_ui::click;
 use crate::files::{numbered, temp_dir, write_file};
 use crate::filter_ui::{Chip, Ui, generated};
 use crate::follow_ui::{init_unwatched, rest, window, window_on};
+use crate::linux_ui::ROW;
 use crate::scan_ui::Mode;
 use crate::split_ui::{Pane, Split as _};
 use crate::tabs_ui::{CLOSE_KEY, NEXT_KEYS, OPEN_HERE_KEY, OPEN_KEY, Tabs as _, log_files, tabs};
@@ -37,20 +38,30 @@ fn layout(ui: &mut Ui) -> (Bounds<Pixels>, Vec<Bounds<Pixels>>) {
 }
 
 /// The layout of a window of 1,100 by 760 pixels before spec M7-1: without
-/// chips, and with one, split and in place.
+/// chips, and with one, split and in place. All of it is below the row that a
+/// window has on Linux, which the panes give the room for.
 fn plain() -> (Bounds<Pixels>, Vec<Bounds<Pixels>>) {
-    (rect(0., 0., 1100., 33.), vec![rect(0., 33., 1100., 686.)])
+    (
+        rect(0., ROW, 1100., 33.),
+        vec![rect(0., ROW + 33., 1100., 686. - ROW)],
+    )
 }
 
 fn split_with_chip() -> (Bounds<Pixels>, Vec<Bounds<Pixels>>) {
     (
-        rect(0., 0., 1100., 63.),
-        vec![rect(0., 63., 1100., 317.5), rect(0., 397.5, 1100., 321.5)],
+        rect(0., ROW, 1100., 63.),
+        vec![
+            rect(0., ROW + 63., 1100., 317.5 - ROW / 2.),
+            rect(0., 397.5 + ROW / 2., 1100., 321.5 - ROW / 2.),
+        ],
     )
 }
 
 fn in_place_with_chip() -> (Bounds<Pixels>, Vec<Bounds<Pixels>>) {
-    (rect(0., 0., 1100., 63.), vec![rect(0., 63., 1100., 656.)])
+    (
+        rect(0., ROW, 1100., 63.),
+        vec![rect(0., ROW + 63., 1100., 656. - ROW)],
+    )
 }
 
 // AC-1
@@ -98,12 +109,13 @@ async fn ac1_with_one_tab_left_the_window_is_as_before(cx: &mut TestAppContext) 
 
 // AC-2 and AC-3
 
-/// Asserts that the bar is at the top of the window, over the filter bar.
+/// Asserts that the bar is at the top of the window, below the row that Linux
+/// has there, and over the filter bar.
 #[track_caller]
 fn assert_at_top(ui: &mut Ui, when: &str) {
     let (tabs, filters) =
         ui.read(|window, _| (window.find(TAB_BAR).bounds(), window.find(BAR).bounds()));
-    assert_eq!(tabs.top(), px(0.), "{when}: the top of the bar");
+    assert_eq!(tabs.top(), px(ROW), "{when}: the top of the bar");
     assert!(tabs.size.height > px(0.), "{when}: the bar has no height");
     assert!(
         filters.top() >= tabs.bottom(),
@@ -189,7 +201,7 @@ fn make_smallest(ui: &mut Ui) {
     ui.cx.simulate_window_resize(ui.window, smallest);
     ui.settle();
     let found = ui.read(|window, _| window.viewport_size());
-    assert_eq!(found, size(px(480.), px(320.)));
+    assert_eq!(found, size(px(480.), px(MIN_WINDOW_HEIGHT)));
 }
 
 fn bar_height(ui: &mut Ui) -> f32 {

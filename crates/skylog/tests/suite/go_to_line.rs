@@ -25,7 +25,7 @@ use gpui_kit::{
     Action, AnyWindowHandle, App, AppContext as _, ClipboardItem, Decorations, ElementId, Entity,
     EntityId, Focusable as _, Hsla, InputEvent as _, Modifiers, MouseButton, MouseDownEvent,
     MouseUpEvent, OwnedMenuItem, Pixels, Point, Role, TestAppContext, VisualTestContext, Window,
-    base::test_support::texts,
+    base::test_support::{ElementSnapshot, texts},
     component::{ActiveTheme as _, Theme, ThemeMode},
     point, px,
     test::{TestAppContextExt as _, TestEventExt as _, TestQueryExt as _, TestWindowExt as _},
@@ -430,8 +430,7 @@ impl Ui {
 
     fn click_button(&mut self, label: &str) {
         let at = self.read(|window, _| {
-            window
-                .find_all_by_role(Role::Button)
+            dialog_buttons(window)
                 .into_iter()
                 .find(|button| button.label() == Some(label) && button.visible())
                 .unwrap_or_else(|| panic!("no button '{label}' is shown"))
@@ -449,8 +448,7 @@ impl Ui {
         for _ in 0..5 {
             self.press("tab");
             let focused = self.read(|window, _| {
-                window
-                    .find_all_by_role(Role::Button)
+                dialog_buttons(window)
                     .into_iter()
                     .any(|button| button.label() == Some(label) && button.focused() == Some(true))
             });
@@ -471,7 +469,9 @@ impl Ui {
             .expect("no accessibility tree");
         let label = format!("\"label\": \"{label}\"");
         // The nodes of the tree are indented by four spaces.
+        // On Linux the window has a button for the menu `Go`, too.
         tree.split("\n    }")
+            .filter(|node| !node.contains(r#"Name(\"menu\")"#))
             .find(|node| node.contains("\"role\": \"Button\"") && node.contains(&label))
             .unwrap_or_else(|| panic!("no button with {label} in {tree}"))
             .to_string()
@@ -759,6 +759,13 @@ fn wide(count: usize) -> Vec<u8> {
         .collect()
 }
 
+/// The buttons of the dialog. On Linux the window has one for the menu `Go`, too.
+fn dialog_buttons(window: &Window) -> Vec<ElementSnapshot> {
+    let mut buttons = window.find_all_by_role(Role::Button);
+    buttons.retain(|button| button.path().contains(&ElementId::from("dialog")));
+    buttons
+}
+
 /// A file of 1,500,000 lines `line 0` to `line 1499999`, under 20 MB.
 fn big_file(dir: &tempfile::TempDir) -> PathBuf {
     let bytes = numbered("line", BIG_LINES);
@@ -781,8 +788,7 @@ async fn ac1_keys_and_menu_show_the_dialog_and_the_field_has_the_keys(cx: &mut T
             "{way:?}: the field"
         );
         let buttons: Vec<String> = ui.read(|window, _| {
-            window
-                .find_all_by_role(Role::Button)
+            dialog_buttons(window)
                 .into_iter()
                 .filter(|button| button.visible())
                 .filter_map(|button| button.label().map(str::to_string))
