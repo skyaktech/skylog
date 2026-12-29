@@ -21,6 +21,7 @@ use skylog_core::{
 use crate::{
     args::{Options, Start},
     bench, highlighters, instance,
+    keys::system_key,
     log_view::{self, LogView},
     main_view::MainView,
     open_files, rule_store, session_store,
@@ -29,6 +30,7 @@ use crate::{
 pub use crate::instance::{
     UrlQueue, instance_folder, take, take_requests, take_urls, take_urls_from,
 };
+pub use crate::places::Os;
 pub use crate::rule_store::{highlighters_path, keep_highlighters, rules, set_rules};
 pub use crate::session_store::{keep_session, session_path};
 
@@ -85,8 +87,8 @@ const HAND_OVER_PATIENCE: Duration = Duration::from_secs(3);
 /// Runs the app until it quits. If another skylog runs for the session, hands
 /// it the files instead.
 pub fn run(mut options: Options) {
-    let home = env::var_os("HOME").filter(|home| !home.is_empty());
-    let listener = match instance_folder(&options, home.as_deref().map(Path::new)) {
+    let var = |name: &str| env::var_os(name);
+    let listener = match instance_folder(&options, Os::HERE, &var) {
         None => None,
         Some(folder) => match claim(&folder, &request_of(&options.start), HAND_OVER_PATIENCE) {
             Claim::First(listener) => Some(listener),
@@ -113,11 +115,10 @@ pub fn run(mut options: Options) {
         // A generated log is for measuring and trying: without the rules of
         // the user, and nothing that is done there gets into their file.
         let generated = matches!(options.start, Start::Generated { .. });
-        let home = home.as_deref().map(Path::new);
-        if !generated && let Some(home) = home {
-            keep_highlighters(highlighters_path(home), cx);
+        if !generated && let Some(path) = highlighters_path(Os::HERE, &var) {
+            keep_highlighters(path, cx);
         }
-        if let Some(path) = session_path(&options, home) {
+        if let Some(path) = session_path(&options, Os::HERE, &var) {
             keep_session(path, cx);
         }
         if let Some(listener) = listener {
@@ -176,46 +177,52 @@ pub fn init(cx: &mut App) {
     log_view::bind_keys(cx);
     highlighters::bind_keys(cx);
     cx.bind_keys([
-        KeyBinding::new("cmd-o", Open, None),
-        KeyBinding::new("cmd-shift-o", OpenInThisTab, None),
-        KeyBinding::new("cmd-w", CloseTab, None),
-        KeyBinding::new("cmd-shift-]", NextTab, None),
-        KeyBinding::new("cmd-shift-[", PreviousTab, None),
+        system_key("secondary-o", Open, None, cx),
+        system_key("secondary-shift-o", OpenInThisTab, None, cx),
+        system_key("secondary-w", CloseTab, None, cx),
+        system_key("secondary-shift-]", NextTab, None, cx),
+        system_key("secondary-shift-[", PreviousTab, None, cx),
         // What macOS makes of these two.
-        KeyBinding::new("cmd-}", NextTab, None),
-        KeyBinding::new("cmd-{", PreviousTab, None),
+        system_key("secondary-}", NextTab, None, cx),
+        system_key("secondary-{", PreviousTab, None, cx),
         KeyBinding::new("ctrl-tab", NextTab, None),
         KeyBinding::new("ctrl-shift-tab", PreviousTab, None),
-        KeyBinding::new("cmd-1", ShowTab::At(0), None),
-        KeyBinding::new("cmd-2", ShowTab::At(1), None),
-        KeyBinding::new("cmd-3", ShowTab::At(2), None),
-        KeyBinding::new("cmd-4", ShowTab::At(3), None),
-        KeyBinding::new("cmd-5", ShowTab::At(4), None),
-        KeyBinding::new("cmd-6", ShowTab::At(5), None),
-        KeyBinding::new("cmd-7", ShowTab::At(6), None),
-        KeyBinding::new("cmd-8", ShowTab::At(7), None),
-        KeyBinding::new("cmd-9", ShowTab::Last, None),
-        KeyBinding::new("cmd-q", Quit, None),
-        KeyBinding::new("cmd-l", GoToLine, None),
-        KeyBinding::new("cmd-alt-f", AddFilter, None),
-        KeyBinding::new("cmd-alt-s", FilterInPlace, None),
-        KeyBinding::new("cmd-.", StopFiltering, None),
-        KeyBinding::new("cmd-f", Find, None),
-        KeyBinding::new("cmd-g", FindNext, None),
-        KeyBinding::new("cmd-shift-g", FindPrevious, None),
-        KeyBinding::new("cmd-shift-f", Follow, None),
-        KeyBinding::new("cmd-shift-h", Highlighters, None),
+        system_key("secondary-1", ShowTab::At(0), None, cx),
+        system_key("secondary-2", ShowTab::At(1), None, cx),
+        system_key("secondary-3", ShowTab::At(2), None, cx),
+        system_key("secondary-4", ShowTab::At(3), None, cx),
+        system_key("secondary-5", ShowTab::At(4), None, cx),
+        system_key("secondary-6", ShowTab::At(5), None, cx),
+        system_key("secondary-7", ShowTab::At(6), None, cx),
+        system_key("secondary-8", ShowTab::At(7), None, cx),
+        system_key("secondary-9", ShowTab::Last, None, cx),
+        system_key("secondary-q", Quit, None, cx),
+        system_key("secondary-l", GoToLine, None, cx),
+        system_key("secondary-alt-f", AddFilter, None, cx),
+        system_key("secondary-alt-s", FilterInPlace, None, cx),
+        system_key("secondary-.", StopFiltering, None, cx),
+        system_key("secondary-f", Find, None, cx),
+        system_key("secondary-g", FindNext, None, cx),
+        system_key("secondary-shift-g", FindPrevious, None, cx),
+        system_key("secondary-shift-f", Follow, None, cx),
+        system_key("secondary-shift-h", Highlighters, None, cx),
         // Only in a pane: the filter field keeps what it makes of them.
-        KeyBinding::new("cmd-alt-up", FocusLogPane, Some(log_view::KEY_CONTEXT)),
-        KeyBinding::new(
-            "cmd-alt-down",
+        system_key(
+            "secondary-alt-up",
+            FocusLogPane,
+            Some(log_view::KEY_CONTEXT),
+            cx,
+        ),
+        system_key(
+            "secondary-alt-down",
             FocusMatchesPane,
             Some(log_view::KEY_CONTEXT),
+            cx,
         ),
         // A text field has keys of its own for two of these.
-        KeyBinding::new("cmd-d", ToggleMark, Some(log_view::KEY_CONTEXT)),
-        KeyBinding::new("cmd-]", NextMark, Some(log_view::KEY_CONTEXT)),
-        KeyBinding::new("cmd-[", PreviousMark, Some(log_view::KEY_CONTEXT)),
+        system_key("secondary-d", ToggleMark, Some(log_view::KEY_CONTEXT), cx),
+        system_key("secondary-]", NextMark, Some(log_view::KEY_CONTEXT), cx),
+        system_key("secondary-[", PreviousMark, Some(log_view::KEY_CONTEXT), cx),
     ]);
     cx.on_action(|_: &Quit, cx| instance::quit(cx));
     let shown = (false, ScanItem::Grey, false);

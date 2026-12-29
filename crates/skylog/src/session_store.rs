@@ -4,6 +4,7 @@
 
 use std::{
     collections::HashMap,
+    ffi::OsString,
     fs,
     path::{Path, PathBuf},
     sync::Arc,
@@ -17,6 +18,7 @@ use crate::{
     instance,
     kept_file::{KeptFile, When, run_last},
     main_view::MainView,
+    places::{self, Os},
 };
 
 /// The stamp of a file that could never be read. It holds for no file.
@@ -114,13 +116,18 @@ fn with_tabs(session: Option<Session>, files: &[PathBuf]) -> Session {
     session
 }
 
-/// Where the app keeps it, if it does.
-pub fn session_path(options: &Options, home: Option<&Path>) -> Option<PathBuf> {
+/// Where the app keeps it, if it does. `var` gives the value of a variable of
+/// the environment, or `None`.
+pub fn session_path(
+    options: &Options,
+    os: Os,
+    var: &dyn Fn(&str) -> Option<OsString>,
+) -> Option<PathBuf> {
     let generated = matches!(options.start, Start::Generated { .. });
     if !options.session || generated || options.bench.is_some() {
         return None;
     }
-    Some(home?.join("Library/Application Support/skylog/session.json"))
+    Some(places::state_folder(os, var)?.join("session.json"))
 }
 
 /// The session that was read, if there was one, for the first window that

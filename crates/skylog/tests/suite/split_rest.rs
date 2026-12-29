@@ -274,11 +274,11 @@ async fn ac33_copying_from_the_lower_pane_that_fails_tells_why(cx: &mut TestAppC
     assert_eq!(ui.chip(0).count, "600,000");
     cut(&dir.path().join("cut.log"), 0);
 
-    ui.press("cmd-alt-down");
+    ui.press("secondary-alt-down");
     assert!(ui.focused(Pane::Lower), "the lower pane has no keys");
     ui.set_clipboard(crate::split_ui::SENTINEL);
-    ui.press("cmd-a");
-    ui.press("cmd-c");
+    ui.press("secondary-a");
+    ui.press("secondary-c");
     let (title, text) = ui.wait_for_alert().await;
     assert_eq!(title, "Cannot copy");
     assert_eq!(text, "Some of the lines can no longer be read.");

@@ -154,7 +154,7 @@ async fn ac10_the_panes_between_tabs_and_the_find_bar_in_the_smallest_window(
     ui.go_to_tab(0);
     make_smallest(&mut ui);
     ui.settle();
-    ui.press("cmd-f");
+    ui.press("secondary-f");
     assert!(ui.bar_open(), "no find bar");
     assert_between_the_bars(&mut ui, "in the first frame");
     ui.settle();

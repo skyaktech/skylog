@@ -2,6 +2,8 @@
 //! a small repository of the test, never in this one, and only with stand-ins
 //! for `gh`, `xcrun` and the script that makes the download.
 
+#![cfg(target_os = "macos")]
+
 use std::{
     fs,
     path::{Path, PathBuf},

@@ -315,7 +315,7 @@ fn beside() -> Point<Pixels> {
 async fn ac14_nothing_while_go_to_line_is_open(cx: &mut TestAppContext) {
     let (dir, _, mut ui) = tabs(2, cx).await;
     let new = crate::files::write_file(&dir, "c.log", b"one\n");
-    ui.press("cmd-l");
+    ui.press("secondary-l");
     ui.settle();
     ui.type_text("12");
     let field = |ui: &mut Ui| ui.read(|window, _| text_field(window, go_to_line::FIELD));

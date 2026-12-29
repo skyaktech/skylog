@@ -324,7 +324,7 @@ async fn ac12_from_each_pane(cx: &mut TestAppContext) {
         is_scanning(&ui.count_text(0)),
         "continued from the upper pane"
     );
-    ui.press("cmd-alt-down");
+    ui.press("secondary-alt-down");
     ui.wait_for_focus(Pane::Lower).await;
     ui.stop_key();
     assert!(is_stopped(&ui.count_text(0)), "from the lower pane");
@@ -365,7 +365,7 @@ async fn ac12_nothing_while_go_to_line_is_open(cx: &mut TestAppContext) {
     let mut ui = endless(Mode::InPlace, cx).await;
     ui.press("escape");
     ui.wait_for_log_focus().await;
-    ui.press("cmd-l");
+    ui.press("secondary-l");
     ui.settle();
     assert_eq!(ui.dialogs(), 1, "Go to Line is not open");
     ui.stop_key();
@@ -387,7 +387,7 @@ async fn ac13_everything_else_works_with_a_stopped_chip(cx: &mut TestAppContext)
 
     // Page Down and End in the lower pane.
     ui.press("escape");
-    ui.press("cmd-alt-down");
+    ui.press("secondary-alt-down");
     ui.wait_for_focus(Pane::Lower).await;
     ui.press("pagedown");
     assert!(
@@ -407,8 +407,8 @@ async fn ac13_everything_else_works_with_a_stopped_chip(cx: &mut TestAppContext)
     );
 
     // Cmd-A and Cmd-C in the lower pane.
-    ui.press("cmd-a");
-    let copied = ui.copy_with(|ui| ui.press("cmd-c")).await;
+    ui.press("secondary-a");
+    let copied = ui.copy_with(|ui| ui.press("secondary-c")).await;
     assert!(copied == generated_text(count), "Cmd-C copied other lines");
 
     // A press in each pane.

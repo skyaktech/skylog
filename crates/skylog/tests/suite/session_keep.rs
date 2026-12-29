@@ -165,9 +165,9 @@ async fn ac6_mode_and_follow(cx: &mut TestAppContext) {
     let kept = Kept::new();
     let mut ui = first_app(&kept.path, &paths, cx).await;
     let steps: [(&str, bool, bool); 4] = [
-        ("cmd-alt-s", true, false),
+        ("secondary-alt-s", true, false),
         (FOLLOW_KEY, true, true),
-        ("cmd-alt-s", false, true),
+        ("secondary-alt-s", false, true),
         (FOLLOW_KEY, false, false),
     ];
     for (key, in_place, follow) in steps {

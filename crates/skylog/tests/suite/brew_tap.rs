@@ -2,6 +2,8 @@
 //! runs only against a tap of the test, with stand-ins for `gh` and `curl`,
 //! and with a git that can reach nothing but files: never against GitHub.
 
+#![cfg(target_os = "macos")]
+
 use std::{
     fs,
     path::{Path, PathBuf},

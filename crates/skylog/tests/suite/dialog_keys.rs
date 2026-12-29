@@ -345,11 +345,11 @@ async fn ac5_after_cannot_copy_the_lower_pane_has_the_keys(cx: &mut TestAppConte
     ui.press("escape");
     ui.wait_for_lower_count(600_000).await;
     cut(&dir.path().join("cut.log"), 0);
-    ui.press("cmd-alt-down");
+    ui.press("secondary-alt-down");
     for way in Close::ALL {
         assert!(ui.focused(Pane::Lower), "before {way:?}");
-        ui.press("cmd-a");
-        ui.press("cmd-c");
+        ui.press("secondary-a");
+        ui.press("secondary-c");
         let (title, _) = ui.wait_for_alert().await;
         assert_eq!(title, "Cannot copy");
         close(&mut ui, way).await;

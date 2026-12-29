@@ -1,5 +1,7 @@
 //! The pictures of README.md. Spec M8-4, AC-14.
 
+#![cfg(target_os = "macos")]
+
 use std::ffi::OsStr;
 
 use crate::bundle_app::{repository, tool};

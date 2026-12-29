@@ -24,7 +24,7 @@ use crate::filter_ui::Ui;
 use crate::match_ui::{Colors as _, by_chip, number_of, which_chip};
 use crate::split_ui::{Pane, Split as _};
 
-pub const KEY: &str = "cmd-shift-h";
+pub const KEY: &str = "secondary-shift-h";
 pub const MENU: &str = "View";
 pub const ITEM: &str = "Highlighters…";
 pub const NO_RULES: &str = "No rules yet.";
@@ -294,7 +294,7 @@ impl Rules for Ui {
     fn type_pattern(&mut self, n: usize, text: &str) {
         self.click_in_rule(n, PATTERN);
         assert!(self.pattern_focused(n), "a click gave field {n} no keys");
-        self.press("cmd-a");
+        self.press("secondary-a");
         self.press("backspace");
         self.type_text(text);
     }

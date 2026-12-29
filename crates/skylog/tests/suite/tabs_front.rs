@@ -256,7 +256,7 @@ async fn ac16_a_chip_a_mark_and_a_search_in_one_of_two_copies(cx: &mut TestAppCo
         ui.wait_for_lower_count(2).await;
         ui.press_margin(Pane::Upper, 2);
         ui.assert_marked(&[2], &when);
-        ui.press("cmd-alt-up");
+        ui.press("secondary-alt-up");
         ui.paste_find("error");
         ui.wait_until("a hit", true, |ui| ui.hit_in(Pane::Upper).is_some())
             .await;

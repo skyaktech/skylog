@@ -167,8 +167,8 @@ async fn assert_selection_stays(ui: &mut Ui, pane: Pane, on: bool) {
             ui.press("escape");
             ui.settle();
             ui.press(match pane {
-                Pane::Upper => "cmd-alt-up",
-                Pane::Lower => "cmd-alt-down",
+                Pane::Upper => "secondary-alt-up",
+                Pane::Lower => "secondary-alt-down",
             });
             assert!(ui.focused(pane), "{when}: the pane has no keys");
             assert_eq!(ui.copy().await, text, "{when}: Cmd-C");
@@ -511,7 +511,7 @@ async fn a_chip_switched_off_with_the_keyboard_gets_narrow_at_once(cx: &mut Test
     let (_dir, mut ui) = thousand(Mode::InPlace, cx).await;
     let before = three_chips(&mut ui).await;
     move_to(&mut ui, px(500.), px(500.));
-    ui.press("cmd-alt-f");
+    ui.press("secondary-alt-f");
     for _ in 0..20 {
         ui.press("tab");
         let focused =

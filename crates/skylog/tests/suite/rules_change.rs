@@ -117,7 +117,7 @@ async fn assert_only_colors_change(ui: &mut Ui) {
     ui.settle();
     assert_eq!(look(ui), before);
     assert_eq!(ui.copy().await, copied, "what Cmd-C copies");
-    ui.press("cmd-a");
+    ui.press("secondary-a");
     let whole = ui.copy().await;
     ui.set_rules(&[]);
     assert_eq!(ui.copy().await, whole, "what Cmd-C copies of all lines");

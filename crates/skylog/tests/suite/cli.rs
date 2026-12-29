@@ -11,16 +11,32 @@ use std::{
     time::{Duration, Instant},
 };
 
-use skylog::args::USAGE;
+use skylog::{
+    app::{self, Os},
+    args::{Options, USAGE},
+};
 use skylog_core::instance::{Claim, Listening, Request, claim};
 use tempfile::TempDir;
 
 use crate::args::M7_3_USAGE;
-use crate::files::GUARD;
+use crate::files::{GUARD, temp_dir};
 use crate::instance_ui::{no_files, request};
+use crate::linux_paths::vars;
+
+/// The real `skylog` at `program`, not yet started, which cannot reach the
+/// files of the person who runs the tests.
+pub fn command(program: impl AsRef<OsStr>, home: &Path) -> Command {
+    let mut command = Command::new(program);
+    command
+        .env("HOME", home)
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("XDG_STATE_HOME");
+    command
+}
 
 fn skylog(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_skylog"))
+    let home = temp_dir();
+    command(env!("CARGO_BIN_EXE_skylog"), home.path())
         .args(args)
         .output()
         .unwrap()
@@ -47,9 +63,10 @@ fn a_mistake_fails_and_says_why() {
 /// As a file system that is not of a Mac may have it.
 #[test]
 fn an_argument_that_is_not_text_is_no_panic() {
+    let home = temp_dir();
     let not_text = OsStr::from_bytes(b"\xff.log");
     let run = |args: &[&OsStr]| {
-        let output = Command::new(env!("CARGO_BIN_EXE_skylog"))
+        let output = command(env!("CARGO_BIN_EXE_skylog"), home.path())
             .args(args)
             .output()
             .unwrap();
@@ -98,13 +115,21 @@ struct Other {
     home: TempDir,
     /// Where the second one is started.
     work: PathBuf,
+    /// Its `XDG_STATE_HOME`, if that is set.
+    state: Option<PathBuf>,
     folder: PathBuf,
     taken: Receiver<Request>,
     _listening: Listening,
 }
 
 impl Other {
+    /// With the folder that a home gives on this system.
     fn new() -> Self {
+        Self::with_state(None)
+    }
+
+    /// With the folder that `XDG_STATE_HOME` gives, as this folder in the home.
+    fn with_state(state: Option<&str>) -> Self {
         // The usual place is too long for a socket under `Library`.
         let home = tempfile::Builder::new().prefix("skylog").tempdir_in("/tmp");
         let home = home.expect("make a home folder");
@@ -115,7 +140,15 @@ impl Other {
         for name in ["a.log", "sub/b.log", "-x.log"] {
             fs::write(work.join(name), "one line\n").unwrap();
         }
-        let folder = home.path().join("Library/Application Support/skylog");
+        let state = state.map(|name| home.path().join(name));
+        let folder = match &state {
+            Some(state) => state.join("skylog"),
+            None => {
+                let vars = vars(&[("HOME", home.path().to_str().unwrap())]);
+                let folder = app::instance_folder(&Options::default(), Os::HERE, &vars);
+                folder.expect("a folder for this home")
+            }
+        };
         let Claim::First(listener) = claim(&folder, &no_files(), GUARD) else {
             panic!("the test does not get the folder");
         };
@@ -126,6 +159,7 @@ impl Other {
         Self {
             home,
             work,
+            state,
             folder,
             taken,
             _listening: listening,
@@ -135,10 +169,13 @@ impl Other {
     /// Runs the real binary in `work` to its end. One that does not end is
     /// killed: it has opened a window.
     fn run(&self, args: &[&str]) -> Output {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_skylog"))
+        let mut command = command(env!("CARGO_BIN_EXE_skylog"), self.home.path());
+        if let Some(state) = &self.state {
+            command.env("XDG_STATE_HOME", state);
+        }
+        let mut child = command
             .args(args)
             .current_dir(&self.work)
-            .env("HOME", self.home.path())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -175,7 +212,11 @@ impl Other {
 /// begin at the root in the folder it was started in, and says nothing.
 #[track_caller]
 fn assert_hands_over(args: &[&str], files: &[&str]) {
-    let other = Other::new();
+    assert_hands_over_to(&Other::new(), args, files);
+}
+
+#[track_caller]
+fn assert_hands_over_to(other: &Other, args: &[&str], files: &[&str]) {
     let output = other.run(args);
     let expected: Vec<PathBuf> = files.iter().map(|file| other.work.join(file)).collect();
     assert!(expected.iter().all(|path| Path::is_absolute(path)));
@@ -218,4 +259,13 @@ fn m7_4_ac24_help_and_a_mistake_send_nothing() {
         assert!(!output.stderr.is_empty(), "{args:?}: no message");
     }
     assert_eq!(other.all_taken(), []);
+}
+
+// Spec M9-1, AC-9. The tests of AC-23 above are for the folder in the home.
+
+#[cfg(target_os = "linux")]
+#[test]
+fn m9_1_ac9_a_start_with_a_state_folder_of_its_own() {
+    let files = ["a.log", "sub/b.log"];
+    assert_hands_over_to(&Other::with_state(Some("state")), &files, &files);
 }

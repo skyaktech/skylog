@@ -104,7 +104,8 @@ pub fn open_in_tab(ui: &Ui, path: &Path) -> impl FnOnce(&mut Window, &mut App) +
 
 /// Presses a key, without a frame.
 pub fn key(key: &'static str, window: &mut Window, cx: &mut App) {
-    window.dispatch_keystroke(Keystroke::parse(key).expect("a keystroke"), cx);
+    let key = Keystroke::parse_with_os(key, cx.platform_info().os);
+    window.dispatch_keystroke(key.expect("a keystroke"), cx);
 }
 
 /// What the tests of spec M7-3 do and read.

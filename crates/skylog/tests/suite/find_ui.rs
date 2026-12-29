@@ -150,7 +150,7 @@ impl Find for Ui {
 
     #[track_caller]
     fn open_find(&mut self) {
-        self.press("cmd-f");
+        self.press("secondary-f");
         assert!(self.bar_open(), "Cmd-F shows no find bar");
         assert!(self.find_focused(), "Cmd-F gave the find field no keys");
     }
@@ -199,7 +199,7 @@ impl Find for Ui {
         if !self.find_focused() {
             self.open_find();
         }
-        self.press("cmd-a");
+        self.press("secondary-a");
         for key in text.chars() {
             self.type_text(&key.to_string());
         }
@@ -213,8 +213,8 @@ impl Find for Ui {
         }
         self.cx
             .write_to_clipboard(ClipboardItem::new_string(text.to_string()));
-        self.press("cmd-a");
-        self.press("cmd-v");
+        self.press("secondary-a");
+        self.press("secondary-v");
         assert_eq!(self.find_text(), text, "pasted into the find field");
     }
 
@@ -223,7 +223,7 @@ impl Find for Ui {
         if !self.find_focused() {
             self.open_find();
         }
-        self.press("cmd-a");
+        self.press("secondary-a");
         self.press("backspace");
         assert_eq!(self.find_text(), "", "the find field was not emptied");
     }

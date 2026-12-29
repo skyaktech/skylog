@@ -147,7 +147,7 @@ async fn an_app_that_quits_takes_no_more_requests(cx: &mut TestAppContext) {
     listen(folder.path(), cx);
     let files = request(&paths[..1]);
     send(&mut ui, folder.path(), files.clone(), "before").await;
-    ui.press("cmd-q");
+    ui.press("secondary-q");
     assert_takes_no_more(folder.path(), &files, cx);
 }
 
@@ -218,12 +218,12 @@ async fn files_taken_right_before_the_app_quits_come_with_the_next_start(cx: &mu
 #[gpui_kit::test]
 async fn files_that_wait_for_a_dialog_come_with_the_next_start(cx: &mut TestAppContext) {
     let (_dir, paths, kept, mut ui) = one_of_four(cx).await;
-    ui.press("cmd-l");
+    ui.press("secondary-l");
     ui.settle();
     send(&mut ui, kept.dir.path(), request(&paths[1..3]), "a dialog").await;
     ui.idle(LATER).await;
     ui.assert_tabs(&["a.log"], 0, "a dialog is open");
-    ui.press("cmd-q");
+    ui.press("secondary-q");
     assert_come_with_the_next_start(&paths[..3], 2, &kept, cx).await;
 }
 

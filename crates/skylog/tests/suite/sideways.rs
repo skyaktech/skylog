@@ -621,7 +621,7 @@ fn ac6_a_frame_asks_once_for_each_visible_line_and_never_for_a_whole_line(cx: &m
     }
     pane.press("end");
     pane.wheel(-100.0, 0.0);
-    pane.press("cmd-right");
+    pane.press("secondary-right");
     assert_eq!(*whole.borrow(), Vec::<u64>::new(), "whole lines were read");
 }
 
@@ -658,7 +658,7 @@ fn ac7_line_numbers_stay_and_the_text_keeps_clear_of_them_and_the_scrollbar(
     pane.wheel(-300.0, 0.0);
     assert_ne!(pane.column(), ColumnPosition::default());
     assert_eq!(layout(&pane), before, "after scrolling sideways");
-    pane.press("cmd-right");
+    pane.press("secondary-right");
     assert_eq!(layout(&pane), before, "at the end of the lines");
     pane.frame(|frame| {
         let widest = frame
@@ -826,13 +826,13 @@ fn ac10_keys_move_sideways_and_keep_the_limits(cx: &mut TestAppContext) {
         ("alt-right", 10.0 * width + page),
         ("alt-left", 10.0 * width),
         ("alt-left", 0.0),
-        ("cmd-right", end),
+        ("secondary-right", end),
         ("right", end),
         ("alt-right", end),
-        ("cmd-right", end),
+        ("secondary-right", end),
         ("left", end - 10.0 * width),
-        ("cmd-left", 0.0),
-        ("cmd-left", 0.0),
+        ("secondary-left", 0.0),
+        ("secondary-left", 0.0),
     ] {
         pane.press(key);
         pane.assert_column(pane.at(pixels), &format!("after {key}"));
@@ -857,7 +857,7 @@ fn ac10_keys_move_sideways_and_keep_the_limits(cx: &mut TestAppContext) {
         pane.assert_column(pane.at(pixels), &format!("from the middle, after {key}"));
     }
     pane.scroll_to_column(middle.column, middle.offset);
-    pane.press("cmd-left");
+    pane.press("secondary-left");
     pane.assert_column(ColumnPosition::default(), "after cmd-left from the middle");
 
     // Close to both ends.
@@ -880,15 +880,15 @@ fn ac10_keys_move_sideways_and_keep_the_limits(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn ac10_cmd_right_goes_to_the_end_of_the_longest_visible_line(cx: &mut TestAppContext) {
     let mut pane = Pane::lines(three_lengths(), cx);
-    pane.press("cmd-right");
+    pane.press("secondary-right");
     pane.assert_column(pane.end_of(1_000), "with lines of 1,000 columns");
     // Lines 25 to 34 have 200 columns: the log is further right than their end.
     pane.scroll_to(25, 0.0);
-    pane.press("cmd-right");
+    pane.press("secondary-right");
     pane.assert_column(pane.end_of(200), "with lines of 200 columns");
     // Lines 8 to 17 have 20 columns, and fit.
     pane.scroll_to(8, 0.0);
-    pane.press("cmd-right");
+    pane.press("secondary-right");
     pane.assert_column(ColumnPosition::default(), "with lines that fit");
 }
 
@@ -896,7 +896,7 @@ fn ac10_cmd_right_goes_to_the_end_of_the_longest_visible_line(cx: &mut TestAppCo
 fn ac10_left_and_right_are_stopped_beyond_the_end(cx: &mut TestAppContext) {
     let mut pane = Pane::lines(three_lengths(), cx);
     let width = pane.column_width();
-    pane.press("cmd-right");
+    pane.press("secondary-right");
     let end = pane.end_of(1_000);
     // Lines 10 to 19 have 20 columns.
     pane.scroll_to(10, 0.0);
@@ -917,7 +917,7 @@ fn ac10_option_moves_at_least_one_column(cx: &mut TestAppContext) {
     // Text of 9 pixels is 1 whole column, of 15 pixels 2 whole columns.
     for text_width in [9.0, 15.0] {
         pane.resize(gutter + text_width + scrollbar, HEIGHT + BOTTOM);
-        pane.press("cmd-left");
+        pane.press("secondary-left");
         assert_eq!(pane.text_width(), f64::from(text_width));
         pane.press("alt-right");
         pane.assert_column(pane.at(width), &format!("{text_width} pixels, one step"));
@@ -946,7 +946,14 @@ fn ac11_moving_vertically_does_not_move_sideways(cx: &mut TestAppContext) {
     assert_eq!(pane.position(), (2, 10.0));
     pane.assert_column(at, "after the wheel");
     for key in [
-        "down", "pagedown", "end", "up", "pageup", "home", "cmd-down", "cmd-up",
+        "down",
+        "pagedown",
+        "end",
+        "up",
+        "pageup",
+        "home",
+        "secondary-down",
+        "secondary-up",
     ] {
         pane.press(key);
         pane.assert_column(at, &format!("after {key}"));
@@ -1109,7 +1116,7 @@ fn ac13_the_thumb_is_at_least_24_pixels_long(cx: &mut TestAppContext) {
     let mut pane = Pane::new(Wide::new(3, 100_000_000), cx);
     let track = pane.bottom_track_width();
     pane.assert_bottom_thumb(0.0, MIN_THUMB, "at column 0");
-    pane.press("cmd-right");
+    pane.press("secondary-right");
     pane.assert_bottom_thumb(track - MIN_THUMB, track, "at the end");
 }
 

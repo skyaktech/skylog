@@ -305,7 +305,8 @@ async fn ac12_a_chip_that_is_done_stays_as_it_is(cx: &mut TestAppContext) {
 /// before it has looked at every line. Another try with another chip if the
 /// scan was faster. Returns the number on it.
 async fn stopped(ui: &mut Ui) -> u64 {
-    let key = Keystroke::parse("cmd-.").expect("a keystroke");
+    let os = ui.read(|_, cx| cx.platform_info().os);
+    let key = Keystroke::parse_with_os("secondary-.", os).expect("a keystroke");
     for attempt in 0..20 {
         // Every line has it.
         ui.add_now(&Chip::include(["line", "line line"][attempt % 2]));

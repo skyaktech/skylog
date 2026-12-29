@@ -1,6 +1,8 @@
 //! The icon, the licenses and the signature of the bundle. Spec M8-2, AC-10
 //! to AC-12.
 
+#![cfg(target_os = "macos")]
+
 use std::{ffi::OsStr, fs};
 
 use crate::bundle_app::{Made, files_under, repository, tool};

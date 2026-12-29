@@ -274,7 +274,7 @@ impl Ui {
             main,
         };
         ui.act(|_, _| {});
-        ui.press("cmd-alt-s");
+        ui.press("secondary-alt-s");
         let main = ui.main.clone();
         assert!(
             ui.read(|_, cx| main.read(cx).is_in_place()),
@@ -524,14 +524,14 @@ impl Ui {
     /// Gives the keys to the field with Cmd-Option-F.
     #[track_caller]
     pub fn focus_field(&mut self) {
-        self.press("cmd-alt-f");
+        self.press("secondary-alt-f");
         assert!(self.field_focused(), "Cmd-Option-F did not focus the field");
     }
 
     /// Empties the field, which has the keys.
     pub fn clear(&mut self) {
         if !self.field().is_empty() {
-            self.press("cmd-a");
+            self.press("secondary-a");
             self.press("backspace");
         }
         assert_eq!(self.field(), "", "the field was not emptied");
@@ -883,7 +883,7 @@ impl Ui {
     pub async fn copy(&mut self) -> String {
         self.cx
             .write_to_clipboard(ClipboardItem::new_string(SENTINEL.to_string()));
-        self.press("cmd-c");
+        self.press("secondary-c");
         self.wait(|_, cx| {
             cx.read_from_clipboard()
                 .and_then(|item| item.text())
@@ -906,7 +906,7 @@ impl Ui {
 
     /// Shows the file dialog with Cmd-Shift-O and answers it with `path`.
     pub fn choose(&mut self, path: &Path) {
-        self.press("cmd-shift-o");
+        self.press("secondary-shift-o");
         if !self.cx.did_prompt_for_paths() {
             self.cx.run_until_parked();
         }

@@ -25,7 +25,15 @@ cargo clippy --workspace --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
-`.skymill/gates.sh` runs all four, one after the other, and stops at the first that fails. CI does not run them, so run it on your Mac before you open a pull request. The tests open no window.
+`.skymill/gates.sh` runs all four, one after the other, and stops at the first that fails. Run it before you open a pull request: CI does not. The tests open no window.
+
+On Linux, building takes a C compiler and a few packages. On Ubuntu:
+
+```sh
+sudo apt-get install pkg-config libfontconfig-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
+```
+
+The tests on Linux need `TMPDIR` on a file system that holds a file of 16 TiB, as tmpfs does and ext4 does not. Run them as a user that is not root: root may read and write files that tests expect to be closed to them.
 
 [AGENTS.md](AGENTS.md) has the rest: how tests are written, the benches with their limits, and how to look at the running app without a hand on it.
 
@@ -36,6 +44,14 @@ cargo test --workspace --locked
 3. Make the change, and run `.skymill/gates.sh`.
 4. If a user sees the change, bring [README.md](README.md) up to date. It has the command as `skylog` and the app as `Skylog`.
 5. Open a pull request that says what changed and why. Changes reach `main` only through pull requests.
+
+Before a merge, maintainers confirm that the gates pass on macOS and on Linux. Run this on a Mac and on a Linux machine, in a clone with nothing changed:
+
+```sh
+git fetch && git switch --detach origin/BRANCH && scripts/confirm-gates.sh
+```
+
+It runs `.skymill/gates.sh` for the newest commit of the branch and tells GitHub the result, in the name of whoever is logged in with [gh](https://cli.github.com). The pull request then shows the check `gates/macos` from the Mac and `gates/linux` from the Linux machine. A new commit needs both again. Nothing on GitHub asks for them: whoever merges looks whether they are there.
 
 Bigger changes start from a spec in the folder `specs`, which says what is wanted and how it is tested. Maintainers build them with [skymill](https://github.com/skyaktech/skymill). You don't need it for a pull request.
 
@@ -59,7 +75,7 @@ By contributing, you agree that your work is under the [MIT license](LICENSE).
 | `crates/*/tests`, `crates/*/benches` | The tests and the benches |
 | `assets` | The icon, `Skylog.icon`, which opens in Icon Composer, and `Info.plist` |
 | `docs` | The pictures of the README |
-| `scripts` | Making the app, the licenses and a release |
+| `scripts` | Making the app, the licenses and a release, and confirming the gates |
 | `specs` | What was built, change by change |
 | [PLAN.md](PLAN.md) | The decisions, the milestones, and what was measured |
 | [AGENTS.md](AGENTS.md) | The commands and rules in full, for people and for coding agents |

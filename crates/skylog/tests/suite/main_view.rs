@@ -127,7 +127,7 @@ impl Ui {
 
     fn ask(&mut self, way: Ask) {
         match way {
-            Ask::Keys => self.press("cmd-shift-o"),
+            Ask::Keys => self.press("secondary-shift-o"),
             Ask::Button => self.act(|window, cx| window.click(OPEN_BUTTON, cx)),
             Ask::Menu => {
                 let action = self.cx.update(open_menu_item);
@@ -831,7 +831,7 @@ async fn ac11_a_newly_opened_file_starts_at_column_0(cx: &mut TestAppContext) {
     let second = write_file(&dir, "second.log", &wide(60));
     let mut ui = Ui::start(file(&first), cx).await;
     ui.wait_until_indexed("50 lines", &first).await;
-    ui.press("cmd-right");
+    ui.press("secondary-right");
     assert_ne!(ui.columns().0, ColumnPosition::default());
 
     ui.choose(&second);
@@ -894,7 +894,7 @@ async fn ac15_a_line_of_10_mb_between_two_short_ones(cx: &mut TestAppContext) {
     assert_shows_from(&rows[1].2, &long, 0, visible);
 
     // Cmd-Right shows the last characters.
-    ui.press("cmd-right");
+    ui.press("secondary-right");
     let (position, _) = ui.columns();
     let start = position.column as usize;
     assert!(start > 0 && start < long.len(), "at {position:?}");

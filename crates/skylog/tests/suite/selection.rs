@@ -499,7 +499,7 @@ impl<'a> Pane<'a> {
     #[track_caller]
     fn copy(&mut self) -> String {
         self.set_clipboard(SENTINEL);
-        self.press("cmd-c");
+        self.press("secondary-c");
         self.wait_until("Cmd-C to fill the clipboard", |pane| {
             pane.clipboard().as_deref() != Some(SENTINEL)
         });
@@ -715,10 +715,10 @@ fn ac2_nothing_can_be_selected_in_an_empty_log(cx: &mut TestAppContext) {
     assert_eq!(pane.selection(), None, "after a drag");
     pane.click(pane.in_pane(30.0, 1.0), 2);
     assert_eq!(pane.selection(), None, "after a double-click");
-    pane.press("cmd-a");
+    pane.press("secondary-a");
     assert_eq!(pane.selection(), None, "after Cmd-A");
     pane.set_clipboard(SENTINEL);
-    pane.press("cmd-c");
+    pane.press("secondary-c");
     pane.frames(30);
     assert_eq!(pane.clipboard().as_deref(), Some(SENTINEL));
 }
@@ -1013,7 +1013,7 @@ fn ac7_ac8_a_shift_click_after_cmd_a_moves_the_end(cx: &mut TestAppContext) {
     // More lines than fit, so that all of them differ from those on screen.
     let lines = numbered_lines(30);
     let mut pane = Pane::owned(lines.clone(), cx);
-    pane.press("cmd-a");
+    pane.press("secondary-a");
     pane.assert_selected(pane.whole(0, 29), "after Cmd-A");
     pane.shift_click(pane.at(3, 2.4));
     pane.assert_selected(pane.whole(0, 3), "after the shift-click");
@@ -1028,7 +1028,7 @@ fn ac7_ac8_a_shift_click_after_cmd_a_moves_the_end(cx: &mut TestAppContext) {
 fn ac8_cmd_a_selects_all_lines_found_so_far(cx: &mut TestAppContext) {
     let lines = numbered_lines(8);
     let mut pane = Pane::owned(lines[..5].to_vec(), cx);
-    pane.press("cmd-a");
+    pane.press("secondary-a");
     pane.assert_selected(pane.whole(0, 4), "after Cmd-A");
 
     pane.set_source(Lines::new(lines.clone()));
@@ -1242,14 +1242,14 @@ fn ac11_scrolling_does_not_change_the_selection(cx: &mut TestAppContext) {
         "up",
         "pageup",
         "home",
-        "cmd-down",
-        "cmd-up",
+        "secondary-down",
+        "secondary-up",
         "right",
         "alt-right",
-        "cmd-right",
+        "secondary-right",
         "left",
         "alt-left",
-        "cmd-left",
+        "secondary-left",
     ] {
         pane.press(key);
         pane.assert_selected(selected, &format!("after {key}"));
@@ -1393,7 +1393,7 @@ fn ac12_whole_lines_go_to_the_right_edge(cx: &mut TestAppContext) {
         pane.assert_color(line, None, "a triple-click");
     }
 
-    pane.press("cmd-a");
+    pane.press("secondary-a");
     for line in 0..4 {
         pane.assert_color(line, Some((left, right)), "Cmd-A");
     }
@@ -1427,7 +1427,7 @@ fn ac13_cmd_c_copies_the_text_as_it_is_in_the_file(cx: &mut TestAppContext) {
     let log = FileLog::open(&path).expect("open the test file");
     let mut pane = Pane::new(log, cx);
 
-    pane.press("cmd-a");
+    pane.press("secondary-a");
     let selected = pane.selected();
     assert_eq!(pane.copy(), "a\tb\x01c\nd\u{FFFD}e\n\nlast");
     assert_eq!(pane.selected(), selected, "the selection did not stay");
@@ -1448,7 +1448,7 @@ fn ac14_without_a_selection_cmd_c_leaves_the_clipboard(cx: &mut TestAppContext) 
     assert_eq!(pane.selection(), None);
 
     pane.set_clipboard(SENTINEL);
-    pane.press("cmd-c");
+    pane.press("secondary-c");
     pane.frames(30);
     assert_eq!(pane.clipboard().as_deref(), Some(SENTINEL));
 }
@@ -1460,7 +1460,7 @@ fn ac17_what_is_copied_is_what_was_selected_at_cmd_c(cx: &mut TestAppContext) {
     let mut pane = Pane::lines(&WORDS, cx);
     pane.drag(pane.at(0, 1.4), pane.at(1, 2.6));
     pane.set_clipboard(SENTINEL);
-    pane.press("cmd-c");
+    pane.press("secondary-c");
     pane.drag(pane.at(2, 0.4), pane.at(2, 5.6));
     pane.wait_until("Cmd-C to fill the clipboard", |pane| {
         pane.clipboard().as_deref() != Some(SENTINEL)
@@ -1476,10 +1476,10 @@ fn ac17_what_is_copied_is_what_was_selected_at_cmd_c(cx: &mut TestAppContext) {
 fn ac17_only_the_later_of_two_cmd_c_counts(cx: &mut TestAppContext) {
     let mut pane = Pane::new(SyntheticLog::new(100_000), cx);
     pane.set_clipboard(SENTINEL);
-    pane.press("cmd-a");
-    pane.press("cmd-c");
+    pane.press("secondary-a");
+    pane.press("secondary-c");
     pane.drag(pane.at(1, 0.4), pane.at(1, 10.6));
-    pane.press("cmd-c");
+    pane.press("secondary-c");
     let expected = SyntheticLog::new(100_000).line(1).unwrap()[..11].to_string();
     pane.wait_until("the later Cmd-C to fill the clipboard", |pane| {
         pane.clipboard().as_deref() == Some(expected.as_str())
@@ -1546,7 +1546,7 @@ fn ac19_at_the_end_of_a_line_of_10_mb(cx: &mut TestAppContext) {
     );
     let log = FileLog::open(&path).expect("open the test file");
     let mut pane = Pane::new(log, cx);
-    pane.press("cmd-right");
+    pane.press("secondary-right");
     assert!(pane.column().column > 0, "the log is not at the end");
 
     let end = len as f64;
@@ -1673,7 +1673,7 @@ impl Ui {
     /// Shows the file dialog with Cmd-Shift-O and answers it with `path`, or
     /// cancels it.
     fn choose(&mut self, path: Option<&Path>) {
-        self.press("cmd-shift-o");
+        self.press("secondary-shift-o");
         assert!(self.dialog_pending(), "no file dialog was shown");
         let path = path.map(Path::to_path_buf);
         self.cx
@@ -1787,7 +1787,7 @@ fn numbered_text(prefix: &str, count: u64) -> String {
 async fn ac11_cancelling_the_file_dialog_does_not_change_the_selection(cx: &mut TestAppContext) {
     let mut ui = Ui::start(generated(1_000), cx).await;
     ui.wait_for_status("1,000 lines").await;
-    ui.press("cmd-a");
+    ui.press("secondary-a");
     let selection = ui.selection();
     assert!(selection.is_some(), "Cmd-A selected nothing");
     ui.choose(None);
@@ -1800,7 +1800,7 @@ async fn ac11_a_file_that_cannot_be_opened_does_not_change_the_selection(cx: &mu
     let missing = dir.path().join("missing.log");
     let mut ui = Ui::start(generated(1_000), cx).await;
     ui.wait_for_status("1,000 lines").await;
-    ui.press("cmd-a");
+    ui.press("secondary-a");
     let selection = ui.selection();
     assert!(selection.is_some(), "Cmd-A selected nothing");
     ui.choose(Some(&missing));
@@ -1818,7 +1818,7 @@ async fn ac11_a_newly_opened_file_starts_without_a_selection(cx: &mut TestAppCon
     let second = write_file(&dir, "second.log", &numbered("second", 60));
     let mut ui = Ui::start(file(&first), cx).await;
     ui.wait_until_indexed("50 lines", &first).await;
-    ui.press("cmd-a");
+    ui.press("secondary-a");
     assert!(ui.selection().is_some(), "Cmd-A selected nothing");
     ui.choose(Some(&second));
     ui.wait_until_indexed("60 lines", &second).await;
@@ -1830,8 +1830,8 @@ async fn ac15_a_selection_larger_than_100_mb_is_not_copied(cx: &mut TestAppConte
     let mut ui = Ui::start(generated(2_000_000), cx).await;
     ui.wait_for_status("2,000,000 lines").await;
     ui.set_clipboard(SENTINEL);
-    ui.press("cmd-a");
-    ui.press("cmd-c");
+    ui.press("secondary-a");
+    ui.press("secondary-c");
     let (title, text) = ui.wait_for_alert().await;
     assert_eq!(title, "Cannot copy");
     assert_eq!(text, "The selection is larger than 100 MB.");
@@ -1858,8 +1858,8 @@ async fn ac16_lines_that_can_no_longer_be_read_are_not_copied(cx: &mut TestAppCo
         .expect("cut the test file");
 
     ui.set_clipboard(SENTINEL);
-    ui.press("cmd-a");
-    ui.press("cmd-c");
+    ui.press("secondary-a");
+    ui.press("secondary-c");
     let (title, text) = ui.wait_for_alert().await;
     assert_eq!(title, "Cannot copy");
     assert_eq!(text, "Some of the lines can no longer be read.");
@@ -1892,8 +1892,8 @@ async fn ac15_ac17_a_copy_that_fails_after_another_file_was_opened(cx: &mut Test
     drop(first);
 
     ui.set_clipboard(SENTINEL);
-    ui.press("cmd-a");
-    ui.press("cmd-c");
+    ui.press("secondary-a");
+    ui.press("secondary-c");
     // Nothing has run since Cmd-C: copying has only just started.
     ui.choose(Some(&second));
     ui.wait_until_indexed("10 lines", &second).await;
@@ -1925,8 +1925,8 @@ async fn ac17_opening_another_file_after_cmd_c(cx: &mut TestAppContext) {
     let mut ui = Ui::start(file(&first), cx).await;
     ui.wait_until_indexed("20,000 lines", &first).await;
     ui.set_clipboard(SENTINEL);
-    ui.press("cmd-a");
-    ui.press("cmd-c");
+    ui.press("secondary-a");
+    ui.press("secondary-c");
     ui.choose(Some(&second));
     ui.wait_until_indexed("10 lines", &second).await;
     let copied = ui.wait_for_clipboard_change().await;

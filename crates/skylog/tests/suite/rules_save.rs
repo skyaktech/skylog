@@ -8,12 +8,16 @@ use std::{
 };
 
 use gpui_kit::TestAppContext;
-use skylog::{app, args::Options};
+use skylog::{
+    app::{self, Os},
+    args::Options,
+};
 use skylog_core::rules::{Rule, RuleColor, from_json, to_json};
 
 use crate::files::{temp_dir, write_file};
 use crate::filter_ui::Ui;
 use crate::follow_ui::{WATCH, init_unwatched, window};
+use crate::linux_paths::vars;
 use crate::match_ui::split_table;
 use crate::rules_ui::{Rules as _, alerts, case, close_alert, off, regex, rule, whole};
 use crate::scan_ui::Mode;
@@ -473,8 +477,10 @@ async fn ac20_a_folder_that_cannot_be_written(cx: &mut TestAppContext) {
 
 #[test]
 fn ac21_the_path_for_a_home_folder() {
+    let home = vars(&[("HOME", "/Users/someone")]);
+    let path = "/Users/someone/Library/Application Support/skylog/highlighters.json";
     assert_eq!(
-        app::highlighters_path(Path::new("/Users/someone")),
-        Path::new("/Users/someone/Library/Application Support/skylog/highlighters.json")
+        app::highlighters_path(Os::MacOs, &home),
+        Some(PathBuf::from(path))
     );
 }

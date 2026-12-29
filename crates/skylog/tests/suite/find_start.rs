@@ -130,9 +130,9 @@ async fn ac12_the_example_in_each_way(cx: &mut TestAppContext) {
         ),
         (
             "Cmd-G",
-            |ui| ui.press("cmd-g"),
+            |ui| ui.press("secondary-g"),
             |ui| {
-                ui.press("cmd-shift-g");
+                ui.press("secondary-shift-g");
             },
         ),
         ("the buttons", |ui| ui.click(NEXT), |ui| ui.click(PREVIOUS)),
@@ -161,10 +161,10 @@ async fn ac13_from_a_selected_line(cx: &mut TestAppContext) {
     ui.type_find("error");
     ui.wait_hit(Pane::Upper, 2, 0..5, "typed").await;
     for (number, key, hit, columns) in [
-        (3, "cmd-g", 4, 10..15),
-        (4, "cmd-g", 4, 10..15),
-        (4, "cmd-shift-g", 2, 0..5),
-        (5, "cmd-shift-g", 4, 10..15),
+        (3, "secondary-g", 4, 10..15),
+        (4, "secondary-g", 4, 10..15),
+        (4, "secondary-shift-g", 2, 0..5),
+        (5, "secondary-shift-g", 4, 10..15),
     ] {
         ui.click_number(number);
         ui.press(key);
@@ -178,7 +178,7 @@ async fn ac13_from_a_click_in_the_middle_of_a_hit(cx: &mut TestAppContext) {
     let (_dir, mut ui) = table(Mode::Split, cx).await;
     ui.type_find("error");
     ui.wait_hit(Pane::Upper, 2, 0..5, "typed").await;
-    for (key, number, columns) in [("cmd-g", 5, 5..10), ("cmd-shift-g", 2, 0..5)] {
+    for (key, number, columns) in [("secondary-g", 5, 5..10), ("secondary-shift-g", 2, 0..5)] {
         let at = ui.on_text(4, 12);
         ui.click_at(at, 1, Modifiers::default());
         assert_eq!(ui.selection(), None, "the click selected something");
@@ -193,15 +193,15 @@ async fn ac13_after_scrolling_from_the_top_line(cx: &mut TestAppContext) {
     ui.type_find("line");
     ui.wait_hit(Pane::Upper, 1, 0..4, "typed").await;
     ui.scroll_in(Pane::Upper, 50_000, 0.0);
-    ui.press("cmd-g");
+    ui.press("secondary-g");
     ui.wait_hit(Pane::Upper, 50_001, 0..4, "Cmd-G in the middle")
         .await;
     ui.scroll_in(Pane::Upper, 70_000, 9.0);
-    ui.press("cmd-g");
+    ui.press("secondary-g");
     ui.wait_hit(Pane::Upper, 70_001, 0..4, "a top line partly visible")
         .await;
     ui.scroll_in(Pane::Upper, 30_000, 0.0);
-    ui.press("cmd-shift-g");
+    ui.press("secondary-shift-g");
     ui.wait_hit(Pane::Upper, 30_000, 0..4, "Cmd-Shift-G").await;
 }
 
@@ -214,7 +214,7 @@ async fn ac13_a_click_that_is_off_screen_does_not_count(cx: &mut TestAppContext)
     ui.click_at(at, 1, Modifiers::default());
     assert_eq!(ui.selection(), None, "the click selected something");
     ui.scroll_in(Pane::Upper, 500, 0.0);
-    ui.press("cmd-g");
+    ui.press("secondary-g");
     ui.wait_hit(Pane::Upper, 501, 0..4, "Cmd-G").await;
 }
 

@@ -9,12 +9,16 @@ use std::{
 };
 
 use gpui_kit::{AppContext as _, TestAppContext};
-use skylog::{app, args::Options};
+use skylog::{
+    app::{self, Os},
+    args::Options,
+};
 use skylog_core::session::{Session, TabSession};
 
 use crate::files::{numbered, write_file};
 use crate::filter_ui::{Chip, Ui};
 use crate::follow_ui::on;
+use crate::linux_paths::vars;
 use crate::marks_ui::Marks as _;
 use crate::outside_ui::{
     FOLDER, MISSING, Outside as _, assert_lines, files, folder, missing, open_in_tab, submit,
@@ -161,15 +165,15 @@ async fn ac8_none_of_the_files_can_be_opened(cx: &mut TestAppContext) {
 /// As spec M7-2 has it for one file.
 #[test]
 fn ac8_a_start_with_files_keeps_its_session() {
-    let home = Path::new("/Users/someone");
+    let home = vars(&[("HOME", "/Users/someone")]);
     let options = files(&["a.log", "b.log"]);
-    let path = home.join("Library/Application Support/skylog/session.json");
-    assert_eq!(app::session_path(&options, Some(home)), Some(path));
+    let path = PathBuf::from("/Users/someone/Library/Application Support/skylog/session.json");
+    assert_eq!(app::session_path(&options, Os::MacOs, &home), Some(path));
     let without = Options {
         session: false,
         ..options
     };
-    assert_eq!(app::session_path(&without, Some(home)), None);
+    assert_eq!(app::session_path(&without, Os::MacOs, &home), None);
 }
 
 // AC-16

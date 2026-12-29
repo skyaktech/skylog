@@ -221,7 +221,7 @@ async fn after_a_switch(
     ui.idle(pace).await;
     assert_eq!(ui.chip(0).on, !on, "the first click");
     let in_place = ui.is_in_place();
-    ui.press("cmd-alt-s");
+    ui.press("secondary-alt-s");
     ui.idle(pace).await;
     assert_ne!(ui.is_in_place(), in_place, "Cmd-Option-S");
     click_on_chip(&mut ui, 0, last);

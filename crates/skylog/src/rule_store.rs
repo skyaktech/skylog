@@ -2,12 +2,7 @@
 //! they are kept in. The file is read once, and written in the background
 //! after each change.
 
-use std::{
-    fs, io, mem,
-    path::{Path, PathBuf},
-    rc::Rc,
-    sync::Arc,
-};
+use std::{ffi::OsString, fs, io, mem, path::PathBuf, rc::Rc, sync::Arc};
 
 use gpui_kit::{App, AppContext as _, Global, Subscription, Task, Window};
 use skylog_core::{
@@ -20,6 +15,7 @@ use crate::{
     kept_file::{KeptFile, When, run_last},
     log_view::{Highlight, RuleColors},
     main_view::alert,
+    places::{self, Os},
 };
 
 const CANNOT_READ: &str = "Cannot read the highlighters";
@@ -170,9 +166,10 @@ pub fn keep_highlighters(path: PathBuf, cx: &mut App) {
     });
 }
 
-/// Where the app keeps them, for a home folder.
-pub fn highlighters_path(home: &Path) -> PathBuf {
-    home.join("Library/Application Support/skylog/highlighters.json")
+/// Where the app keeps them. `var` gives the value of a variable of the
+/// environment, or `None`.
+pub fn highlighters_path(os: Os, var: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    Some(places::config_folder(os, var)?.join("highlighters.json"))
 }
 
 /// Shows in a window that just opened what could not be told before.

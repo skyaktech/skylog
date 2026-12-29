@@ -2,6 +2,7 @@
 //! macOS asks it to open: the window that gets the files, and the ways they come.
 
 use std::{
+    ffi::OsString,
     mem,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
@@ -13,7 +14,7 @@ use skylog_core::{
     url::file_of_url,
 };
 
-use crate::{args::Options, main_view::MainView, news::News, session_store};
+use crate::{args::Options, main_view::MainView, news::News, places::Os, session_store};
 
 /// Where requests go.
 #[derive(Default)]
@@ -87,9 +88,14 @@ struct TakingUrls {
 
 impl Global for TakingUrls {}
 
-/// The folder a start claims, if it does.
-pub fn instance_folder(options: &Options, home: Option<&Path>) -> Option<PathBuf> {
-    let session = session_store::session_path(options, home)?;
+/// The folder a start claims, if it does. `var` gives the value of a variable
+/// of the environment, or `None`.
+pub fn instance_folder(
+    options: &Options,
+    os: Os,
+    var: &dyn Fn(&str) -> Option<OsString>,
+) -> Option<PathBuf> {
+    let session = session_store::session_path(options, os, var)?;
     session.parent().map(Path::to_path_buf)
 }
 

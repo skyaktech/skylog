@@ -13,7 +13,7 @@ use crate::follow_ui::{
     assert_stays_at_ends, drawn_status, follow, init, off_end, on, wait_until_shown, watched,
     window, window_on,
 };
-use crate::scan_ui::{Mode, endless};
+use crate::scan_ui::{Mode, endless_with};
 use crate::split_ui::{Pane, Split as _};
 
 // AC-18
@@ -82,8 +82,10 @@ async fn ac18_after_the_window_or_the_panes_changed(cx: &mut TestAppContext) {
             }),
             ("the find bar came", |ui| ui.open_find()),
             ("the find bar went", |ui| ui.press("escape")),
-            ("the mode was switched", |ui| ui.press("cmd-alt-s")),
-            ("the mode was switched back", |ui| ui.press("cmd-alt-s")),
+            ("the mode was switched", |ui| ui.press("secondary-alt-s")),
+            ("the mode was switched back", |ui| {
+                ui.press("secondary-alt-s")
+            }),
             ("the window as at first", |ui| {
                 resize(ui, size(px(1100.), px(760.)));
             }),
@@ -197,11 +199,24 @@ async fn ac18_after_other_chips_are_on(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 async fn ac21_a_generated_log_with_a_chip_that_scans(cx: &mut TestAppContext) {
-    let mut ui = endless(Mode::Split, cx).await;
-    ui.wait_for_lower_at_least(1).await;
+    // One line in 256 has it. More would take ever longer with many threads.
+    let mut ui = endless_with("request 00", Mode::Split, cx).await;
+    let main = ui.main.clone();
+    // One task of the app between two frames: until it has none left may be
+    // never while the scan runs.
+    ui.wait_in_scan(|_, cx| {
+        let lower = main.read(cx).matches_view();
+        lower.is_some_and(|view| view.read(cx).viewport().line_count > 0)
+    });
     follow(&mut ui);
     let before = ui.count_in(Pane::Lower);
-    assert_stays_at_ends(&mut ui, 300, "the endless scan").await;
+    let mut frame = 0;
+    ui.wait_in_scan(|_, cx| {
+        let off = off_end(&main, cx);
+        assert!(off.is_empty(), "the endless scan, frame {frame}: {off:?}");
+        frame += 1;
+        frame == 300
+    });
     assert!(
         ui.count_in(Pane::Lower) > before,
         "no lines were found meanwhile"

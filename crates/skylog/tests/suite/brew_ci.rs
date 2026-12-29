@@ -1,13 +1,17 @@
 //! The clean Mac of CI that installs Skylog with Homebrew, read as files: only
 //! a run of the workflow shows that it works. Spec M8-5, AC-11 to AC-13.
 
+#[cfg(target_os = "macos")]
 use std::process::{Command, Stdio};
 
 use crate::{
     bundle_app::repository,
-    files::temp_dir,
     readme_parts::readme,
     release_files::{below, entries, lines, read, trimmed, unquoted},
+};
+#[cfg(target_os = "macos")]
+use crate::{
+    files::temp_dir,
     release_stand_ins::{StandIns, is},
 };
 
@@ -48,6 +52,7 @@ fn value(job: &[&str], key: &str) -> String {
 
 // AC-11
 
+#[cfg(target_os = "macos")]
 #[test]
 fn m8_5_ac11_the_script_for_ci_does_nothing_on_another_mac() {
     for value in [None, Some("false")] {

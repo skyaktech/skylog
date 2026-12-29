@@ -326,8 +326,8 @@ fn keys_move_by_line_page_and_to_both_ends(cx: &mut TestAppContext) {
         ("down", end),
         ("pagedown", end),
         ("home", (0, 0.0)),
-        ("cmd-down", end),
-        ("cmd-up", (0, 0.0)),
+        ("secondary-down", end),
+        ("secondary-up", (0, 0.0)),
     ] {
         pane.press(key);
         assert_eq!(pane.position(), position, "after {key}");

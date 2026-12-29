@@ -45,7 +45,7 @@ use crate::scan_ui::Mode;
 use crate::split_ui::{Pane, Split as _, State};
 
 /// The key of `Follow`.
-pub const FOLLOW_KEY: &str = "cmd-shift-f";
+pub const FOLLOW_KEY: &str = "secondary-shift-f";
 /// What the status bar shows while `Follow` is on.
 pub const FOLLOWING: &str = "Following";
 pub const GONE: &str = "File is gone";
@@ -95,7 +95,7 @@ pub async fn window(mode: Mode, options: Options, cx: &mut TestAppContext) -> Ui
     };
     ui.act(|_, _| {});
     if mode == Mode::InPlace {
-        ui.press("cmd-alt-s");
+        ui.press("secondary-alt-s");
     }
     assert_eq!(ui.is_in_place(), mode == Mode::InPlace, "the mode");
     ui

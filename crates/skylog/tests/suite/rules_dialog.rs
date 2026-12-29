@@ -114,7 +114,7 @@ async fn ac22_without_a_log(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn ac22_nothing_while_a_dialog_is_open(cx: &mut TestAppContext) {
     let (dir, mut ui) = split_table(cx).await;
-    ui.press("cmd-l");
+    ui.press("secondary-l");
     ui.settle();
     assert_eq!(ui.dialogs(), 1, "Go to Line is not open");
     ui.press(KEY);

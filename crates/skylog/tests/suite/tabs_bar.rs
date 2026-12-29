@@ -238,9 +238,9 @@ async fn ac26_thirty_tabs_in_the_smallest_window(cx: &mut TestAppContext) {
     assert!(tops.iter().all(|top| *top == tops[0]), "rows: {tops:?}");
 
     assert_front_inside(&mut ui, MANY - 1, "opened").await;
-    ui.press("cmd-1");
+    ui.press("secondary-1");
     assert_front_inside(&mut ui, 0, "Cmd-1").await;
-    ui.press("cmd-9");
+    ui.press("secondary-9");
     assert_front_inside(&mut ui, MANY - 1, "Cmd-9").await;
     // Round the end, and then each tab.
     for n in 0..MANY {
@@ -277,7 +277,7 @@ async fn cut_off(cx: &mut TestAppContext) -> (tempfile::TempDir, Ui, usize) {
     init_unwatched(cx);
     let mut ui = window_on(Mode::Split, &paths[0], &[], cx).await;
     ui.open_tabs(&paths[1..]).await;
-    ui.press("cmd-1");
+    ui.press("secondary-1");
     ui.idle(100).await;
     let width = close_button(&mut ui, CUT).left();
     ui.cx

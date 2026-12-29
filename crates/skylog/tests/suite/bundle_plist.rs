@@ -1,5 +1,7 @@
 //! What `Info.plist` of the bundle says. Spec M8-2, AC-8 and AC-9.
 
+#![cfg(target_os = "macos")]
+
 use std::ffi::OsStr;
 
 use crate::bundle_app::{Made, tool};

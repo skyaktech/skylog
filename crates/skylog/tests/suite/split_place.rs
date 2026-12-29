@@ -80,7 +80,7 @@ async fn ac22_a_selected_word_below_stays(cx: &mut TestAppContext) {
         .filter(|index| !keep_drop_line(*index).contains('5'))
         .count() as u64;
     assert_eq!(ui.selection_in(Pane::Lower), Some(word(rank)));
-    ui.press("cmd-alt-down");
+    ui.press("secondary-alt-down");
     assert_eq!(ui.copy().await, "300");
 }
 

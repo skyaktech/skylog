@@ -288,7 +288,10 @@ async fn load_three_lines(ui: &mut Ui, log: &Log) {
 #[gpui_kit::test]
 async fn ac25_the_keys_stay_in_a_pane(cx: &mut TestAppContext) {
     init(cx);
-    for (pane, key) in [(Pane::Upper, "cmd-alt-up"), (Pane::Lower, "cmd-alt-down")] {
+    for (pane, key) in [
+        (Pane::Upper, "secondary-alt-up"),
+        (Pane::Lower, "secondary-alt-down"),
+    ] {
         let log = Log::new("keep.log", &keep_drop(LINES));
         let mut ui = window_on(Mode::Split, &log.path, &two_chips(), cx).await;
         ui.press(key);
@@ -339,7 +342,7 @@ async fn ac25_the_keys_stay_in_the_find_field_and_the_notice_goes(cx: &mut TestA
 async fn ac25_go_to_line_stays_open(cx: &mut TestAppContext) {
     let log = Log::new("keep.log", &keep_drop(LINES));
     let mut ui = watched(Mode::Split, &log.path, &two_chips(), cx).await;
-    ui.press("cmd-l");
+    ui.press("secondary-l");
     ui.settle();
     ui.type_text("3");
     load_three_lines(&mut ui, &log).await;

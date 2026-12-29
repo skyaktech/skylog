@@ -31,11 +31,11 @@ use crate::marks_ui::Marks as _;
 use crate::scan_ui::Mode;
 use crate::split_ui::{Pane, Split as _, State};
 
-pub const OPEN_KEY: &str = "cmd-o";
-pub const OPEN_HERE_KEY: &str = "cmd-shift-o";
-pub const CLOSE_KEY: &str = "cmd-w";
-pub const NEXT_KEYS: [&str; 2] = ["cmd-shift-]", "ctrl-tab"];
-pub const PREVIOUS_KEYS: [&str; 2] = ["cmd-shift-[", "ctrl-shift-tab"];
+pub const OPEN_KEY: &str = "secondary-o";
+pub const OPEN_HERE_KEY: &str = "secondary-shift-o";
+pub const CLOSE_KEY: &str = "secondary-w";
+pub const NEXT_KEYS: [&str; 2] = ["secondary-shift-]", "ctrl-tab"];
+pub const PREVIOUS_KEYS: [&str; 2] = ["secondary-shift-[", "ctrl-shift-tab"];
 
 /// The items of the menu `File`.
 pub const FILE: &str = "File";
@@ -285,7 +285,7 @@ impl Tabs for Ui {
 
     #[track_caller]
     fn go_to_tab(&mut self, n: usize) {
-        self.press(&format!("cmd-{}", n + 1));
+        self.press(&format!("secondary-{}", n + 1));
         assert_eq!(self.front_tab(), n, "Cmd-{} brought another tab", n + 1);
     }
 
@@ -296,13 +296,13 @@ impl Tabs for Ui {
         read: impl Fn(&mut Window, &mut gpui_kit::App) -> R,
     ) -> R {
         assert_ne!(self.front_tab(), n, "the tab is in front already");
-        const KEYS: [&str; 3] = ["cmd-1", "cmd-2", "cmd-3"];
-        let key = Keystroke::parse(KEYS[n]).expect("a keystroke");
+        const KEYS: [&str; 3] = ["secondary-1", "secondary-2", "secondary-3"];
         let main = self.main.clone();
         let found = self
             .cx
             .update_window(self.window, |_, window, cx| {
-                window.dispatch_keystroke(key, cx);
+                let key = Keystroke::parse_with_os(KEYS[n], cx.platform_info().os);
+                window.dispatch_keystroke(key.expect("a keystroke"), cx);
                 window.render_frame(cx);
                 (main.read(cx).front_tab() == n).then(|| read(window, cx))
             })

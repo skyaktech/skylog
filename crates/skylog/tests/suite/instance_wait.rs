@@ -83,7 +83,7 @@ async fn assert_come_now(ui: &mut Ui, paths: &[PathBuf], what: &str) {
 #[gpui_kit::test]
 async fn ac14_while_go_to_line_is_open(cx: &mut TestAppContext) {
     let (_dir, paths, mut ui) = two_of_five(cx).await;
-    ui.press("cmd-l");
+    ui.press("secondary-l");
     ui.settle();
     ui.type_text("12");
     let field = |ui: &mut Ui| ui.read(|window, _| text_field(window, go_to_line::FIELD));
@@ -414,7 +414,7 @@ async fn ac21_while_a_request_waits_for_a_dialog(cx: &mut TestAppContext) {
     let (_dir, paths) = log_files(2);
     init_unwatched(cx);
     let mut ui = window_on(Mode::Split, &paths[0], &[], cx).await;
-    ui.press("cmd-l");
+    ui.press("secondary-l");
     ui.settle();
     take(&[&paths[1]], cx);
     ui.idle(LATER).await;

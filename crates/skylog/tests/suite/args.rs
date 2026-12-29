@@ -1,14 +1,11 @@
-use std::{
-    ffi::OsString,
-    os::unix::ffi::OsStringExt as _,
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::{ffi::OsString, os::unix::ffi::OsStringExt as _, path::PathBuf, time::Duration};
 
 use skylog::{
-    app,
+    app::{self, Os},
     args::{Command, Options, Start, USAGE, parse},
 };
+
+use crate::linux_paths::vars;
 
 fn parse_line(line: &str) -> Result<Command, String> {
     parse(line.split_whitespace().map(String::from))
@@ -359,20 +356,20 @@ fn options(line: &str) -> Options {
 
 #[test]
 fn m7_4_ac22_a_start_claims_the_folder_of_the_session() {
-    let home = Path::new("/Users/someone");
-    let folder = home.join("Library/Application Support/skylog");
+    let home = vars(&[("HOME", "/Users/someone")]);
+    let folder = PathBuf::from("/Users/someone/Library/Application Support/skylog");
     for line in ["", "a.log", "a.log b.log", "-- -x.log"] {
         let options = options(line);
-        let found = app::instance_folder(&options, Some(home));
+        let found = app::instance_folder(&options, Os::MacOs, &home);
         assert_eq!(found.as_ref(), Some(&folder), "for '{line}'");
-        let session = app::session_path(&options, Some(home)).expect("a session");
+        let session = app::session_path(&options, Os::MacOs, &home).expect("a session");
         assert_eq!(found.as_deref(), session.parent(), "for '{line}'");
     }
 }
 
 #[test]
 fn m7_4_ac22_a_start_that_claims_nothing() {
-    let home = Path::new("/Users/someone");
+    let home = vars(&[("HOME", "/Users/someone")]);
     for line in [
         "--no-session",
         "--no-session a.log",
@@ -381,16 +378,16 @@ fn m7_4_ac22_a_start_that_claims_nothing() {
         "--bench 3",
         "--lines 42 --bench 3",
     ] {
-        let found = app::instance_folder(&options(line), Some(home));
+        let found = app::instance_folder(&options(line), Os::MacOs, &home);
         assert_eq!(found, None, "for '{line}'");
     }
     let bench = Options {
         bench: Some(Duration::from_secs(3)),
         ..Options::default()
     };
-    assert_eq!(app::instance_folder(&bench, Some(home)), None);
+    assert_eq!(app::instance_folder(&bench, Os::MacOs, &home), None);
     for line in ["", "a.log", "a.log b.log"] {
-        let found = app::instance_folder(&options(line), None);
+        let found = app::instance_folder(&options(line), Os::MacOs, &vars(&[]));
         assert_eq!(found, None, "for '{line}' without a home folder");
     }
 }

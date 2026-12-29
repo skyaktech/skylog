@@ -45,7 +45,7 @@ async fn ac33_another_file_with_the_bar_open(cx: &mut TestAppContext) {
         "the colors"
     );
 
-    ui.press("cmd-g");
+    ui.press("secondary-g");
     ui.wait_hit(Pane::Upper, 2, 3..8, "Cmd-G").await;
 }
 
