@@ -75,6 +75,10 @@ pub(crate) enum ShowTab {
     Last,
 }
 
+/// What a desktop on Linux knows a window of Skylog by: its `.desktop` file and
+/// its icon have this name.
+pub const APP_ID: &str = "tech.skyak.skylog";
+
 /// The window cannot get smaller than this, in pixels.
 pub const MIN_WINDOW_WIDTH: f32 = 480.;
 /// The smallest height of a window, for the system this was built for. On Linux
@@ -415,6 +419,7 @@ pub fn open(options: Options, cx: &mut App) -> Task<Result<(AnyWindowHandle, Ent
             title: Some(SharedString::from("Skylog")),
             ..Default::default()
         }),
+        app_id: Some(APP_ID.to_owned()),
         ..Default::default()
     };
     gpui_kit::open_window(window_options, cx, move |window, cx| {

@@ -1,0 +1,89 @@
+name: Linux downloads
+
+# Builds the downloads for Linux on a machine of each architecture, and tries
+# them on systems that have never had Skylog. Nothing here is signed or
+# published: the files are kept with the run.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Three numbers, such as 1.2.3. Without it, that of Cargo.toml
+        required: false
+  pull_request:
+    paths:
+      - .github/workflows/linux-downloads.yml
+      - assets/linux/**
+      - scripts/get-appimage-tools.sh
+      - scripts/make-linux.sh
+      - scripts/try/**
+      - scripts/try-linux.sh
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }} # The oldest Linux that Skylog is for: a build needs the glibc of its system.
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libfontconfig-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
+      - run: scripts/get-appimage-tools.sh "$RUNNER_TEMP/tools"
+      - run: |
+          version=${VERSION:-$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)}
+          PATH="$RUNNER_TEMP/tools:$PATH" APPIMAGE_RUNTIME="$RUNNER_TEMP/tools/runtime" \
+            scripts/make-linux.sh "$version"
+        env:
+          VERSION: ${{ inputs.version }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-${{ matrix.arch }}
+          path: target/linux/Skylog-*
+          if-no-files-found: error
+          retention-days: 7
+
+  try:
+    needs: build
+    strategy:
+      fail-fast: false # Each system tells something of its own.
+      matrix:
+        arch: [x86_64, aarch64]
+        image: ["ubuntu:24.04", "ubuntu:26.04", "debian:13", "fedora:latest"]
+        include:
+          - arch: x86_64
+            image: archlinux:latest # There is none for aarch64.
+    runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-${{ matrix.arch }}
+          path: download
+      - run: scripts/try-linux.sh "$IMAGE" screenshots download/Skylog-*
+        env:
+          IMAGE: ${{ matrix.image }}
+      - id: name # The name of an artifact has no colon.
+        if: always()
+        run: echo "system=${IMAGE/:/-}" >>"$GITHUB_OUTPUT"
+        env:
+          IMAGE: ${{ matrix.image }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: screenshots-${{ steps.name.outputs.system }}-${{ matrix.arch }}
+          path: screenshots
+          retention-days: 7

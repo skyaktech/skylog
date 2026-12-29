@@ -89,6 +89,14 @@ printf 'wait 500\nclick label:Go\nscreenshot target/tmp/go.png\nquit\n' |
 - `THIRD-PARTY-LICENSES.txt` is written by `scripts/licenses.sh`, never by hand. Run it when the test of AC-14 in `bundle_licenses.rs` fails, which it does after a dependency has changed. Its settings are `scripts/about.toml`, its template `scripts/about.hbs`.
 - macOS remembers a bundle it has opened. Take one out with `lsregister -u`, so that it is not mixed up with the app in `/Applications`.
 
+## The downloads for Linux
+
+- `scripts/get-appimage-tools.sh FOLDER` gets `appimagetool` and the runtime of an AppImage, at fixed versions with their SHA-256. `scripts/make-linux.sh VERSION [FOLDER]` makes the `.tar.gz` and the AppImage for the architecture it runs on, in `target/linux` without a folder: `appimagetool` has to be in `PATH`, and `APPIMAGE_RUNTIME` names the runtime. `scripts/try-linux.sh IMAGE FOLDER_FOR_SCREENSHOTS FILE...` tries them in new containers, with `scripts/try/run.sh`. An agent may run all three.
+- `make-linux.sh` builds skylog only on Ubuntu 24.04, or in a container of it: a build needs the glibc of its system, and the licenses of the libraries come from `dpkg-query`. With `SKYLOG_BINARY` it takes a built one.
+- It has the list of the libraries that come along. A new one is a decision.
+- `try-linux.sh` needs a machine with Docker. What Skylog itself needs of each system is `skylog_needs` in `scripts/try/run.sh`.
+- Only a run of `linux-downloads.yml` in `.github/workflows` shows the trial for `aarch64`.
+
 ## Releases
 
 - [CONTRIBUTING.md](CONTRIBUTING.md) says how a release is made, and what a Mac needs for it.
