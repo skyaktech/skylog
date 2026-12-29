@@ -1,8 +1,6 @@
 //! Stand-ins for the tools that sign, and that talk to Apple and GitHub. Each
 //! notes how it was called. Spec M8-3.
 
-#![cfg(target_os = "macos")]
-
 use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf};
 
 use tempfile::TempDir;

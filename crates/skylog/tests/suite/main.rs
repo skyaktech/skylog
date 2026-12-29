@@ -52,6 +52,7 @@ mod instance_take;
 mod instance_ui;
 mod instance_wait;
 mod linux_ci;
+mod linux_confirm;
 mod linux_keys;
 mod linux_paths;
 mod linux_words;
