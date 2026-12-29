@@ -1,7 +1,7 @@
 ---
 id: M9-1
-title: The gates pass on Linux, and CI runs them on Linux and macOS
-status: implemented     # draft | approved | implemented
+title: The gates pass on Linux, and a script confirms them on each machine
+status: approved     # draft | approved | implemented
 ui: false            # true = user-facing change, QA step runs
 risk: medium         # low | medium | high (informs who merges, and how carefully)
 source: PLAN.md, milestone M9
@@ -9,13 +9,13 @@ source: PLAN.md, milestone M9
 
 ## Problem
 
-Skylog builds on Linux, but its gates do not pass there. Of the 1,431 tests of the app, 149 fail on Arch Linux: 113 UI tests, because the app has its keys on Cmd while the text fields of gpui-kit have theirs on Ctrl on Linux, and 36 that run scripts and tools of macOS. One more test does not end on a machine with 20 threads. The app keeps its files under `~/Library`, which Linux does not have. No workflow runs the gates, on any system.
+Skylog builds on Linux, but its gates do not pass there. Of the 1,431 tests of the app, 149 fail on Arch Linux: 113 UI tests, because the app has its keys on Cmd while the text fields of gpui-kit have theirs on Ctrl on Linux, and 36 that run scripts and tools of macOS. One more test does not end on a machine with 20 threads. The app keeps its files under `~/Library`, which Linux does not have. Nothing tells a pull request whether the gates pass on the other system: a run of skymill has them on one machine only.
 
 ## Goal
 
-`.skymill/gates.sh` passes on Linux as it does on macOS, and CI runs it on both for every pull request. On Linux the app has Ctrl where the Mac has Cmd, and keeps its files in the XDG folders.
+`.skymill/gates.sh` passes on Linux as it does on macOS. One script runs it on a machine and tells GitHub the result for the commit, so that a pull request shows a check for Linux and one for macOS. On Linux the app has Ctrl where the Mac has Cmd, and keeps its files in the XDG folders.
 
-This is the first of four specs for milestone M9.
+This is the first of four specs for milestone M9. It was revised on 2026-12-29, after its first run: see `The revision` in the test plan.
 
 ## Non-goals
 
@@ -26,8 +26,12 @@ This is the first of four specs for milestone M9.
 - Any change to a key or a path on macOS.
 - Making the scripts for macOS run on Linux.
 - Moving files from `~/Library` on Linux: Skylog was never released there.
-- CI on Linux for arm64: spec M9-3. Benches on Linux: spec M9-4.
-- Any change to `.skymill/gates.sh`, and CI on a push to `main`.
+- Benches on Linux: spec M9-4.
+- Any change to `.skymill/gates.sh`.
+- Running the gates on GitHub, on its machines or on machines of the user that take jobs from it. The repository is public: a pull request from a fork would run its code there.
+- Making the two checks required for a merge. They tell, and the one who merges decides.
+- A second clone on a machine, and ssh between the machines. The user sets those up.
+- The gates on Ubuntu. They were seen to build there, and no more.
 - Windows.
 
 ## Acceptance criteria
@@ -53,33 +57,67 @@ The tests on both systems:
 
 - **AC-10**: On Linux, no test runs a script made for macOS or a tool that only macOS has, and all others run. The scripts are `clean-mac.sh`, `draft-release.sh`, `licenses.sh`, `make-app.sh`, `make-cask.sh`, `make-download.sh`, `try-download.sh`, `try-homebrew.sh` and `update-tap.sh` of `scripts/`. The tools are `sips`, `codesign`, `plutil`, `ruby`, `shasum` and `cp -X`. The same holds for the two tests of `bundle_licenses.rs` that ask cargo for the crates of `aarch64-apple-darwin` with `--offline`: a Linux machine has not downloaded them. Tests that only read a file of the repository as text, and the tests of the menus in `bundle_menu.rs`, run on both. On macOS every test runs that ran before, with what it asserted.
 - **AC-11**: `follow_end::ac21_a_generated_log_with_a_chip_that_scans` ends on a machine with 20 threads. Today it takes longer the more threads scan, and did not end within 20 minutes there, with 17 GB held.
-- **AC-12**: `.skymill/gates.sh` passes on Ubuntu 24.04 with 4 threads, by a user that is not root, with `TMPDIR` on a tmpfs. It still passes on macOS.
+- **AC-12**: `.skymill/gates.sh` passes on Arch Linux with 20 threads, by a user that is not root, with `TMPDIR` on a tmpfs. It passes on macOS at the same commit.
 
-CI, in `.github/workflows/gates.yml`:
+No workflow:
 
-- **AC-13**: The workflow has the name `Gates`. It starts on `pull_request`, with no filter by path or branch, and on nothing else.
-- **AC-14**: It has two jobs: `linux` on `ubuntu-24.04` and `macos` on `xcode-27`. Each checks the repository out with `persist-credentials: false` and then runs `.skymill/gates.sh`, without an argument. Each has `timeout-minutes: 60`. No job and no step has `continue-on-error` or an `if:`.
-- **AC-15**: Before the gates, the job `linux` installs `pkg-config`, `libfontconfig-dev`, `libxcb1-dev`, `libxkbcommon-dev` and `libxkbcommon-x11-dev`, and mounts a tmpfs with `mount -t tmpfs`. The gates run with `TMPDIR` as that folder.
-- **AC-16**: Both jobs keep `~/.cargo/registry`, `~/.cargo/git` and `target` between runs, with `actions/cache`. The key has `runner.os` and the hash of `Cargo.lock` and `rust-toolchain.toml`.
-- **AC-17**: A newer commit of a pull request cancels the run of an older one: the workflow has a `concurrency` group with the number of the pull request, and `cancel-in-progress: true`.
-- **AC-18**: The workflow has `permissions` with `contents: read` and nothing else, for all jobs, and no job has permissions of its own. AC-15 of spec M8-3 holds for it: no `secrets.`, and every `uses:` names a commit of 40 hex digits.
+- **AC-13**: `.github/workflows` has no `gates.yml`, and no workflow there has `gates.sh` in it.
+- **AC-14** to **AC-18** are gone with the revision. They were about the workflow.
 
 The words:
 
-- **AC-19**: `Tests` of AGENTS.md says that a test presses `secondary-` for the key of the system and never `cmd-`, and that a test which runs a script or a tool for macOS has `#[cfg(target_os = "macos")]`. CONTRIBUTING.md names the five packages of AC-15 as what Ubuntu needs to build, and says that the tests on Linux need `TMPDIR` on a file system that holds a file of 16 TiB, as tmpfs does and ext4 does not, and a user that is not root.
+- **AC-19**: `Tests` of AGENTS.md says that a test presses `secondary-` for the key of the system and never `cmd-`, and that a test which runs a script or a tool for macOS has `#[cfg(target_os = "macos")]`. CONTRIBUTING.md names `pkg-config`, `libfontconfig-dev`, `libxcb1-dev`, `libxkbcommon-dev` and `libxkbcommon-x11-dev` as what Ubuntu needs to build, and says that the tests on Linux need `TMPDIR` on a file system that holds a file of 16 TiB, as tmpfs does and ext4 does not, and a user that is not root. It says how a pull request is confirmed: `scripts/confirm-gates.sh` on a Mac and on a Linux machine, which gives the checks `gates/macos` and `gates/linux`, and that nothing on GitHub asks for them. `Checks` of AGENTS.md names the script, and says that an agent may run it on the machine it is on. Neither file has `gates.yml` in it.
+
+The script, `scripts/confirm-gates.sh`, without arguments. The **repository** is the one it is run in, which need not be the one the script is in. The **commit** is `HEAD` there when the script starts. The **status** is the call `gh api --method POST repos/{owner}/{repo}/statuses/COMMIT` with the full hash of the commit, and the fields `state`, `context` and `description`, each given with `-f`. `{owner}` and `{repo}` are written so: `gh` fills them in.
+
+- **AC-20**: It refuses, with an exit code that is not 0, a message on stderr that has the text of the table, without running the gates and without a status:
+
+  | When | The message has |
+  | --- | --- |
+  | A file of the repository is changed, or a new one is there that git does not ignore | `commit` |
+  | After `git fetch origin`, the commit is the newest of no branch of `origin` | `push` |
+  | `gh auth status` fails | `gh auth login` |
+  | On Linux, `id -u` gives `0` | `root` |
+  | On Linux, `truncate -s 17T` fails for a new file in `TMPDIR`, or in `/tmp` without that variable | `TMPDIR` |
+
+  The file of the last row is gone afterwards. On macOS the last two are not looked at.
+- **AC-21**: Otherwise it runs `.skymill/gates.sh` of the repository, without an argument, and shows what that prints. If the gates pass, it gives the status with `state=success`, with `context=gates/linux` on Linux and `context=gates/macos` on macOS, and with `description=passed on ARCH in N min`. ARCH is what `uname -m` gives, N the whole minutes the gates took. It then ends with exit code 0, and its last line on stdout has the context, `success` and the first 7 characters of the commit.
+- **AC-22**: If the gates fail, it gives the status with `state=failure`, the same context and `description=failed on ARCH in N min`, and ends with an exit code that is not 0.
+- **AC-23**: If, after the gates, `HEAD` is another commit, or a file is changed or new, it gives no status and ends with an exit code that is not 0 and a message that has `changed`.
+- **AC-24**: If the status cannot be given, it ends with an exit code that is not 0 and a message that has `not posted` and tells whether the gates passed.
+- **AC-25**: It commits nothing, pushes nothing and changes no file and no branch of the repository. After it, `HEAD`, the branch and `git status` are as before.
 
 ## Test plan
 
 New tests are in new modules of the one binary `crates/skylog/tests/suite`, with names that start with `linux_`. Their tests have `m9_1_ac` and the number in the name.
 
-The run of skymill is on Linux, on the machine with 20 threads, where the code can be tried. The user decided so, against the rule of the run: the gates fail on `main` there, and a run stops on a base that fails. Here the failures of the base are what this spec is about. So:
+The first run of skymill was on Linux, on the machine with 20 threads, where the code can be tried. The user decided so, against the rule of the run: the gates fail on `main` there, and a run stops on a base that fails. Here the failures of the base are what this spec is about. So, for that run:
 
 - **The baseline is not run.** It is red by the 149 tests of Problem, at commit 9d9de2b. It would also never end: the test of AC-11 takes memory without limit until its chip is changed. For the same reason nobody runs the whole `test` stage on that machine before the commit of the tests, but with `RAYON_NUM_THREADS=4` in the environment.
 - **The red check proves little.** The suite is red before the tests are written. The test writer shows for each new test that it fails without the code.
-- **Red on Linux** before the code: AC-1 (once the tests press `secondary-`, every key of the app fails, as Ctrl has none yet), AC-3 (`cmd-l` still shows Go to Line), AC-4 to AC-9, AC-13 to AC-19.
+- **Red on Linux** before the code: AC-1 (once the tests press `secondary-`, every key of the app fails, as Ctrl has none yet), AC-3 (`cmd-l` still shows Go to Line), AC-4 to AC-9, and the words of AC-19.
 - **Green before and after**: AC-2.
-- **Not seen on Linux**: what is only for macOS. The tests of AC-10 are not compiled there, nor is the half of AC-3 for macOS. The job `macos` of the pull request proves that they compile and pass, and with them the last sentence of AC-12. Nobody can try that job before.
-- **Proven by the run itself**: AC-11, and AC-12 for Arch, by the gates at its end. The job `linux` of the pull request proves AC-12 for Ubuntu.
+- **Not seen on Linux**: what is only for macOS. The tests of AC-10 are not compiled there, nor is the half of AC-3 for macOS. The user proves that they compile and pass, and with them the last sentence of AC-12, with `scripts/confirm-gates.sh` on the Mac, for the commit of the pull request, before it is merged.
+- **Proven by the run itself**: AC-11, and AC-12 for Arch, by the gates at its end.
+
+### The revision
+
+The first run made `.github/workflows/gates.yml`, for a pull request, and the tests of AC-13 to AC-18 as they were then, in `linux_ci.rs`. That workflow did not work out, as Constraints and notes tells. The revision takes it away and brings the script. It runs on Linux again, on the branch `skymill/M9-1`. What it changes:
+
+- `linux_ci.rs`: the tests of AC-13 to AC-18 go. One test of the new AC-13 comes.
+- `linux_words.rs`: the tests of AC-19 are brought in line with it.
+- `linux_confirm.rs`, new: the tests of AC-20 to AC-25.
+- Every other test stays as it is. So does the code of AC-1 to AC-11.
+
+Red before the code of the revision: AC-13 (the workflow is there), the new words of AC-19, and AC-20 to AC-25 (there is no script).
+
+How the tests of the script work. They run on Linux and on macOS, and never talk to GitHub:
+
+- **The repository of a test**: a new one in a `TempDir`, with one commit, and a bare one beside it as `origin`, to which its branch is pushed. Its `.skymill/gates.sh` is a stand-in of the test that notes that it ran and ends with the code the test wants. The real script is run by its full path, from that repository.
+- **`gh`**: a stand-in first in `PATH`, as in `release_draft.rs`, that notes its arguments in a file. It fails for `auth status`, or for `api`, when the test wants that.
+- **`id` and `truncate`**: for the last two rows of AC-20, stand-ins first in `PATH`, in tests with `#[cfg(target_os = "linux")]`. No test needs root or a disk with ext4.
+- **The environment**: `HOME` is a `TempDir` with a `.gitconfig` that has a name and an address. `PATH` is the folder of the stand-ins and then what the test binary has.
+- **The minutes**: a test does not wait. It looks for `passed on `, what `uname -m` gives, and ` in 0 min`.
 
 Changes to tests that are there, made with the tests, before any code. Change these things and nothing else in them:
 
@@ -100,16 +138,17 @@ Changes to tests that are there, made with the tests, before any code. Change th
 | AC-7 | unit | Each variable as an empty text, `state`, `./state` and `~/state`: the path under `HOME`. The same without `HOME`: none. An absolute path without `HOME`: that path. `XDG_CONFIG_HOME` alone moves only the highlighters, `XDG_STATE_HOME` alone only the session |
 | AC-8 | unit | For both systems: the lines of arguments that the tests of `args.rs` and `session_start.rs` have today |
 | AC-9 | e2e | In `cli.rs`. The tests of AC-23 of spec M7-4, with the folder for `Os::HERE`. One more with `#[cfg(target_os = "linux")]` for `XDG_STATE_HOME`, in a short folder under `/tmp`, as the others |
-| AC-10 | review | No test of its own. Linux: the gates of the run. macOS: the job `macos`, and the reviewer checks that no test is gone and none lost an assertion |
+| AC-10 | review | No test of its own. Linux: the gates of the run. macOS: the user, with the script on the Mac. The reviewer checks that no test is gone and none lost an assertion |
 | AC-11 | the run | The `test` stage of the gates ends on the machine of the run. The reviewer checks that only the text of the chip changed |
-| AC-12 | the run, CI | The gates at the end of the run, for Arch. The two jobs of the pull request, for Ubuntu and macOS |
-| AC-13 | unit | The name. `on:` has `pull_request` and no other key, and `pull_request` has nothing below it |
-| AC-14 | unit | The two jobs by name and `runs-on`. In each: the checkout, a step that runs `.skymill/gates.sh` and nothing after it on that line, the timeout. No `continue-on-error`, no `if:` in the file |
-| AC-15 | unit | In `linux`: each of the five names, `mount -t tmpfs`, and `TMPDIR` in the `env` of the step that runs the gates. Not in `macos` |
-| AC-16 | unit | In each job: a step with `actions/cache`, the three paths, and a `key` with `runner.os`, `Cargo.lock` and `rust-toolchain.toml` |
-| AC-17 | unit | `concurrency` with `github.event.pull_request.number` in its `group`, and `cancel-in-progress: true` |
-| AC-18 | unit | `permissions` at the top with the one line. No `permissions` below `jobs`. The tests of AC-15 of spec M8-3 read every workflow already |
-| AC-19 | unit | AGENTS.md, in `Tests`: `secondary-`, `cmd-`, `target_os = "macos"`. CONTRIBUTING.md: the five names, `TMPDIR`, `16 TiB`, `tmpfs`, `ext4`, `root` |
+| AC-12 | the run, by hand | The gates at the end of the run, for Arch. The user with the script on the Mac, for macOS: both checks on the commit of the pull request |
+| AC-13 | unit | No file of that name. `gates.sh` in no file of `.github/workflows` |
+| AC-19 | unit | AGENTS.md, in `Tests`: `secondary-`, `cmd-`, `target_os = "macos"`. In `Checks`: `scripts/confirm-gates.sh`. CONTRIBUTING.md: the five names, `TMPDIR`, `16 TiB`, `tmpfs`, `ext4`, `root`, `scripts/confirm-gates.sh`, `gates/macos`, `gates/linux`. `gates.yml` in neither |
+| AC-20 | integration | Each row: the code, the text, that the stand-in of the gates did not run, and that nothing was noted for `gh api`. Row 1 twice: a changed file, and a new one. Row 2 twice: a commit that is not pushed, and an older commit of a branch that `origin` has gone on from. Rows 4 and 5 on Linux only. After row 5 the folder is empty |
+| AC-21 | integration | Gates that pass: the arguments noted, with the path that has the full hash, `--method POST` and the three fields. The context for the system here. The code, and the last line. Once from a branch, once with `HEAD` detached at `origin/BRANCH` |
+| AC-22 | integration | Gates that end with 1: `state=failure`, the same context, `failed on `, and the code |
+| AC-23 | integration | Gates that write a new file. Gates that make a commit. Each: the code, the text, nothing noted for `gh api` |
+| AC-24 | integration | A `gh` that fails for `api`, with gates that pass and with gates that fail: the code, `not posted`, and `passed` or `failed` |
+| AC-25 | integration | After AC-21 and after AC-22: the hash of `HEAD`, the name of the branch and what `git status --porcelain` prints, as before |
 
 No test has a timing limit. No new test writes more than 1 MB.
 
@@ -150,25 +189,34 @@ What was found for this spec, on Arch Linux and in a container of Ubuntu 24.04, 
 
 - `KeyBinding::new` panics on `secondary-`: it parses without a system. `KeyBinding::load` takes the system from `cx`. With the keys of the app bound to Ctrl, all 113 UI tests that fail on Linux pass, once they press `secondary-`.
 - The text fields of gpui-kit have select all, copy, cut and paste on the key of the system already. On Linux they bind none of the other keys of AC-1 but `ctrl-]` and `ctrl-[`, which the app has only in a pane, as on macOS.
-- Ubuntu 24.04 builds and links with the five packages of AC-15, next to a C compiler and `git`.
-- 24 test files of the app, and tests of `skylog-core`, make a file with a gap of 16 TiB. ext4 holds no file that long: the `seek` fails with `Invalid argument`. The runners of GitHub have `/tmp` on ext4, so the job mounts a tmpfs. `/dev/shm` will not do everywhere: a container has it without the right to run programs, and tests write stand-ins they run.
-- As root, the tests of files that cannot be read or written fail: root may read and write them. The runners are not root.
+- Ubuntu 24.04 builds and links with the five packages of AC-19, next to a C compiler and `git`.
+- 24 test files of the app, and tests of `skylog-core`, make a file with a gap of 16 TiB. ext4 holds no file that long: the `seek` fails with `Invalid argument`. Arch has `/tmp` on a tmpfs, Ubuntu on ext4. On tmpfs `truncate -s 17T` makes such a file at once, on ext4 it fails with `File too large`: that is how the script tells. `/dev/shm` will not do everywhere: a container has it without the right to run programs, and tests write stand-ins they run.
+- As root, the tests of files that cannot be read or written fail: root may read and write them.
 - AC-11: in a test, gpui runs what the app gives to the background on the one thread of the test. So that thread combines, in a debug build, what all threads of the scan find. With `INFO` and more than about four threads it falls behind, each frame takes longer than the one before, and the test does not end. With 4 threads the test took 12 s, with 8 over 200 s. The app is not slow for it: there `combine` has a thread of its own, and the benches measure it.
-- `session_busy::ac24_another_tab_works_while_one_is_indexed_and_filtered` failed once in the container, on 4 threads under load, and passes on Arch. If the job `linux` shows it again, that is a finding for the user, not a test to leave out.
+- `session_busy::ac24_another_tab_works_while_one_is_indexed_and_filtered` failed once in the container, on 4 threads under load, and passes on Arch. If it fails again, that is a finding for the user, not a test to leave out.
 
-CI:
+Why no workflow runs the gates. The first run of this spec made one, for every pull request, with a job on `ubuntu-24.04` and one on `xcode-27`, each with 60 minutes. For pull request #60 the job on Linux built, linted and ran clippy in 22 minutes, and was about halfway through the tests when its time was up: about two hours for one run. The job on macOS was stopped by the user after 15 minutes. So the gates are run where they are fast, on the machines of the user, and the script tells GitHub.
 
-- Only the two jobs of the pull request show that the gates pass on the runners. Nobody can try them before. If a test fails only there, say so in the pull request. Do not leave a test out, and do not change `.skymill/gates.sh`.
-- The cache of a pull request is found again only by later runs of the same pull request: nothing runs on `main` that could fill one for all. The first run of each pull request builds everything.
-- `actions/cache` v6.1.0 is commit `55cc8345863c7cc4c66a329aec7e433d2d1c52a9`. `actions/checkout` is pinned as in the other two workflows.
-- The runners install the toolchain of `rust-toolchain.toml` by themselves at the first `cargo`.
+The script:
+
+```text
+scripts/confirm-gates.sh
+
+  In a clone of the repository, at a commit that origin has as the newest
+  of a branch, with nothing changed. Needs gh, logged in.
+```
+
+- It is for a clone kept for it as much as for the one a person works in. On the other machine: `git fetch && git switch --detach origin/BRANCH && scripts/confirm-gates.sh`.
+- A status is all it sends. GitHub shows the two contexts as checks of the pull request. Nothing asks for them.
+- It posts in the name of whoever is logged in with `gh`. An agent may run it, on the machine it is on: it tells only what the gates gave, for a commit that is pushed. This is unlike the scripts of `Releases` in AGENTS.md.
+- The stand-in of the gates in a test must not be the gates of this repository: a test that ran them would run itself.
 
 No new dependency, in any `Cargo.toml`.
 
 When the code is finished, the coder updates the docs:
 
-- AGENTS.md and CONTRIBUTING.md: as AC-19 tells. `Checks` of AGENTS.md says that CI runs the gates on Linux and macOS for every pull request.
-- PLAN.md: the row of M9: that the gates on Linux and CI are done with this spec. Under `Linux before M9`: that the one test did not end with 20 threads, and why. The decisions: config and state folders of XDG, the socket with the session, and tests of the scripts for macOS only there.
+- AGENTS.md and CONTRIBUTING.md: as AC-19 tells. Both said that CI runs the gates: that goes.
+- PLAN.md: the row `CI`: that no workflow runs the gates, why, and that `scripts/confirm-gates.sh` tells GitHub from each machine. The row of M9: that the gates on Linux and the script are done with this spec, in place of what it says of CI. Under `Linux before M9`: that the one test did not end with 20 threads, and why. The decisions: config and state folders of XDG, the socket with the session, and tests of the scripts for macOS only there.
 
 ## Open questions
 
