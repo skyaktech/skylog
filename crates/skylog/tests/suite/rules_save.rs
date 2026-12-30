@@ -257,6 +257,26 @@ async fn the_last_change_is_in_the_file_before_the_app_ends(cx: &mut TestAppCont
 }
 
 #[gpui_kit::test]
+async fn what_could_not_be_written_is_written_when_the_app_quits(cx: &mut TestAppContext) {
+    let dir = temp_dir();
+    let path = dir.path().join(FILE);
+    let mut ui = start(&path, cx).await;
+    let rules = [rule("disk", Blue)];
+    block(&path);
+    ui.set_rules(&rules);
+    let (title, _) = ui.wait_for_alert().await;
+    assert_eq!(title, CANNOT_SAVE);
+    close_alert(&mut ui).await;
+    unblock(&path);
+    ui.settle();
+    assert_eq!(names_in(dir.path()), [""; 0], "before the app quits");
+    end_at_once(cx);
+    let text = fs::read_to_string(&path).expect("read the rules");
+    assert_eq!(from_json(&text).expect("the rules"), rules);
+    assert_eq!(names_in(dir.path()), [FILE], "what is there");
+}
+
+#[gpui_kit::test]
 async fn what_an_earlier_app_left_behind_is_removed(cx: &mut TestAppContext) {
     let dir = temp_dir();
     let path = write_file(&dir, FILE, to_json(&[]).as_bytes());
