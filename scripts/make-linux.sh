@@ -48,6 +48,12 @@ command -v appimagetool >/dev/null ||
 runtime="${APPIMAGE_RUNTIME:-}"
 [ -f "$runtime" ] ||
   fail "APPIMAGE_RUNTIME names no file: \"$runtime\". Get the runtime with scripts/get-appimage-tools.sh FOLDER, and set it to FOLDER/runtime."
+need_dpkg_query() {
+  command -v dpkg-query >/dev/null ||
+    fail "there is no dpkg-query, which tells the licenses of the libraries. Run this on Ubuntu 24.04."
+}
+# What is built here always has libraries.
+[ -n "$binary" ] || need_dpkg_query
 
 if [ -z "$binary" ]; then
   # In the repository, for its rust-toolchain.toml. The folder of cargo's
@@ -103,8 +109,7 @@ add "$root/THIRD-PARTY-LICENSES.txt" "$licenses/THIRD-PARTY-LICENSES.txt"
 add "$root/assets/fonts/LICENSE" "$licenses/FONTS-LICENSE.txt"
 
 if [ ${#libraries[@]} -gt 0 ]; then
-  command -v dpkg-query >/dev/null ||
-    fail "there is no dpkg-query, which tells the licenses of the libraries. Run this on Ubuntu 24.04."
+  need_dpkg_query
   for path in "${libraries[@]}"; do
     # The file itself, as the libraries are links.
     file="$(realpath "$path")"

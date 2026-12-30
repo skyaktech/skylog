@@ -24,6 +24,7 @@ permissions:
 jobs:
   build:
     strategy:
+      fail-fast: false # What one architecture builds is tried also if the other fails.
       matrix:
         include:
           - arch: x86_64
