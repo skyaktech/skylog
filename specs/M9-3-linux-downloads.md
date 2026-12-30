@@ -94,7 +94,7 @@ The trial, `scripts/try-linux.sh IMAGE FOLDER_FOR_SCREENSHOTS FILE...`:
 - **AC-15**: It refuses, with a message on stderr and without starting a container: fewer than three arguments, and a file whose name ends in neither `.tar.gz` nor `.AppImage`, with exit code 2 and how it is called. A file that is not there, with exit code 1 and its path. A machine without `docker` in `PATH`, with a message that has `docker` and an exit code that is not 0.
 - **AC-16**: For each file it starts a container of the image that has never had Skylog, Rust or a font, and ends with exit code 0 only if all of this holds there. Only a run shows it:
   - A `.tar.gz` is unpacked into `~/.local` as AC-9 tells. `desktop-file-validate` passes for the `.desktop` file there. After `update-desktop-database`, `xdg-mime query default text/x-log` tells `tech.skyak.skylog.desktop`.
-  - An `.AppImage` is run as it is, with `--appimage-extract-and-run`, as a container has no FUSE. What `--appimage-extract` gives has the five things of AC-12 in its folder.
+  - An `.AppImage` is run as it is, with `--appimage-extract-and-run`, as a container has no FUSE. What `--appimage-extract` gives has the five things of AC-12 in its folder. Its `tech.skyak.skylog.desktop` has one line more than that of the repository, `X-AppImage-Version=` and the version, which the tool writes: the script gives it the version as `VERSION`.
   - `skylog --help` prints the usage text and ends with exit code 0.
   - `ldd` of skylog tells every library of AC-10 with a path in what was unpacked, and none as not found.
   - Started with a file `hello.log` on a display of X11 that no screen shows, skylog runs, and the display has a window with the title `hello.log` whose class is `tech.skyak.skylog`.

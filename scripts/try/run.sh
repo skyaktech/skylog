@@ -83,7 +83,11 @@ case "$file" in
 
     [ -d "$tree" ] || fail "it has no usr"
     [ "$(readlink "$root/AppRun")" = usr/bin/skylog ] || fail "AppRun is no link to usr/bin/skylog"
-    same "$root/$id.desktop" "$tree/share/applications/$id.desktop" || fail "$id.desktop is another one"
+    # appimagetool adds the version to the entry at the top, and nothing else.
+    told="$(grep '^X-AppImage-Version=' "$root/$id.desktop")" || fail "$id.desktop tells no version"
+    [[ "$told" =~ ^X-AppImage-Version=[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "$id.desktop tells \"$told\""
+    grep -v '^X-AppImage-Version=' "$root/$id.desktop" | same /dev/stdin "$tree/share/applications/$id.desktop" ||
+      fail "$id.desktop is another one"
     icon="$tree/share/icons/hicolor/256x256/apps/$id.png"
     same "$root/$id.png" "$icon" || fail "$id.png is another one"
     same "$root/.DirIcon" "$icon" || fail ".DirIcon is another one"

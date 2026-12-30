@@ -125,8 +125,10 @@ ln -s usr/bin/skylog "$work/AppDir/AppRun"
 cp "$root/assets/linux/$id.desktop" "$work/AppDir/$id.desktop"
 cp "$root/assets/linux/icon-256.png" "$work/AppDir/$id.png"
 cp "$root/assets/linux/icon-256.png" "$work/AppDir/.DirIcon"
-# The tool is an AppImage itself. Unpacked first, it needs no FUSE.
-ARCH="$arch" APPIMAGE_EXTRACT_AND_RUN=1 appimagetool --runtime-file "$runtime" \
+# The tool is an AppImage itself. Unpacked first, it needs no FUSE. It writes
+# VERSION into the entry of the AppDir, as X-AppImage-Version. Without it, it
+# takes what the environment has, or a commit of git.
+ARCH="$arch" VERSION="$version" APPIMAGE_EXTRACT_AND_RUN=1 appimagetool --runtime-file "$runtime" \
   "$work/AppDir" "$work/$name.AppImage" >&2 && [ -f "$work/$name.AppImage" ] ||
   fail "appimagetool made no AppImage. It says why above."
 chmod 755 "$work/$name.AppImage"
