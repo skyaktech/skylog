@@ -1,7 +1,7 @@
 ---
 id: M9-4
 title: The release for Linux, its files in the draft, the README and the benches
-status: approved      # draft | approved | implemented
+status: implemented      # draft | approved | implemented
 ui: false            # true = user-facing change, QA step runs
 risk: medium         # low | medium | high (informs who merges, and how carefully)
 source: PLAN.md, milestone M9
