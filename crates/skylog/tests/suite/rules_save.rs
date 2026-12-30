@@ -325,6 +325,66 @@ async fn a_link_at_the_path_stays_and_the_file_it_leads_to_is_written(cx: &mut T
     let names = ["full.json", "none.json", "rel.json"];
     assert_eq!(names_in(&real), names, "beside the files");
 }
+
+/// Asserts who may read and write the file, or that which a link leads to.
+#[track_caller]
+fn assert_mode(path: &Path, mode: u32, when: &str) {
+    let permissions = fs::metadata(path).expect("stat the rules").permissions();
+    let found = permissions.mode() & 0o7777;
+    assert_eq!(format!("{found:o}"), format!("{mode:o}"), "{when}");
+}
+
+#[gpui_kit::test]
+async fn the_file_keeps_its_mode(cx: &mut TestAppContext) {
+    let dir = temp_dir();
+    init_unwatched(cx);
+    for mode in [0o600, 0o640, 0o606, 0o666, 0o400] {
+        let name = format!("{mode:o}.json");
+        let path = write_file(&dir, &name, to_json(&[whole("error", Red)]).as_bytes());
+        fs::set_permissions(&path, Permissions::from_mode(mode)).unwrap();
+        keep(&path, cx);
+        let mut ui = empty_window(cx).await;
+        // The second save finds the file of the first one.
+        for text in ["one", "two"] {
+            let when = format!("{mode:o}, {text}");
+            ui.set_rules(&[rule(text, Blue)]);
+            assert_eq!(saved(&mut ui, &path), [rule(text, Blue)], "{when}");
+            assert_mode(&path, mode, &when);
+        }
+        assert_no_alert(&mut [&mut ui], &name).await;
+    }
+}
+
+#[gpui_kit::test]
+async fn the_file_that_a_link_leads_to_keeps_its_mode(cx: &mut TestAppContext) {
+    let dir = temp_dir();
+    let real = write_file(&dir, "real.json", to_json(&[]).as_bytes());
+    fs::set_permissions(&real, Permissions::from_mode(0o600)).unwrap();
+    let path = dir.path().join(FILE);
+    symlink("real.json", &path).unwrap();
+    let mut ui = start(&path, cx).await;
+    ui.set_rules(&[rule("disk", Blue)]);
+    assert_eq!(saved(&mut ui, &real), [rule("disk", Blue)]);
+    assert_mode(&real, 0o600, "the file");
+    assert!(fs::read_link(&path).is_ok(), "the link");
+}
+
+/// With its old mode the next start could not read the rules either.
+#[gpui_kit::test]
+async fn a_file_that_nobody_may_read_can_be_read_by_its_user_after_a_change(
+    cx: &mut TestAppContext,
+) {
+    let dir = temp_dir();
+    let path = write_file(&dir, FILE, to_json(&[]).as_bytes());
+    fs::set_permissions(&path, Permissions::from_mode(0o000)).unwrap();
+    let mut ui = start(&path, cx).await;
+    let (title, _) = ui.wait_for_alert().await;
+    assert_eq!(title, CANNOT_READ);
+    close_alert(&mut ui).await;
+    ui.set_rules(&[rule("disk", Blue)]);
+    assert_eq!(saved(&mut ui, &path), [rule("disk", Blue)]);
+}
+
 // AC-19
 
 /// What is at the path, and what the reason has to tell, if a test can know.
