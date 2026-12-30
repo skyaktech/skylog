@@ -373,6 +373,23 @@ fn ac3_a_match_of_only_a_zero_width_space_gives_nothing() {
     }
 }
 
+/// 30 KB at column 0, in a long line, of which not every column is kept.
+#[test]
+fn ac3_a_match_from_characters_without_a_width_at_the_start_of_a_long_line() {
+    let line = format!("{}|text", "\u{200B}".repeat(10_000));
+    let lines = Lines::new(&[&line]);
+    let dir = temp_dir();
+    let (_, file) = file_log(&dir, "start.log", &joined(&[&line]));
+    for source in [&file as &dyn LineSource, &lines] {
+        let start = regex("^\u{200B}+.te");
+        assert_eq!(matched(source, 0, &start, 0..400), set(&[(0, 3)]));
+        let first = source.first_match(0, &[&start], 0..400);
+        assert_eq!(first, Some(0), "whether it matches");
+        let after = text("text", Case::Sensitive);
+        assert_eq!(matched(source, 0, &after, 0..400), set(&[(1, 5)]));
+    }
+}
+
 #[test]
 fn ac3_bytes_that_are_not_utf8() {
     let dir = temp_dir();
