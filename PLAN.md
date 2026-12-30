@@ -259,7 +259,7 @@ Linux before M9 (commit cf2d945, 2026-12-28, Arch Linux on x86_64, a machine wit
 - gpui keeps the menus on Linux and shows none.
 - Not measured: any bench, and the app on a screen.
 
-Linux (M9-4, 2026-12-30, benches of commit 30cc5a6), on an Intel Core Ultra 7 265 with 20 cores, its Intel Graphics and 62 GB of memory, under Arch Linux with kernel 6.18.57. Run with `scripts/bench-linux.sh -p skylog` and `scripts/bench-linux.sh -p skylog-core`, one after the other, in a container of Debian 13 with Mesa 25.0.7. Vulkan calls the device `Intel(R) Graphics (ARL)`. The files were in the cache. Median, as criterion reports it:
+Linux (M9-4, 2026-12-30, the benches of `skylog-core` at commit 30cc5a6, that of `skylog` at 1f0bc30 with the font below), on an Intel Core Ultra 7 265 with 20 cores, its Intel Graphics and 62 GB of memory, under Arch Linux with kernel 6.18.57. Run with `scripts/bench-linux.sh -p skylog` and `scripts/bench-linux.sh -p skylog-core`, one after the other, in a container of Debian 13 with Mesa 25.0.7. Vulkan calls the device `Intel(R) Graphics (ARL)`. The files were in the cache. Median, as criterion reports it:
 
 | Bench of `skylog-core` | Time | Limit |
 |---|---|---|
@@ -292,30 +292,45 @@ Linux (M9-4, 2026-12-30, benches of commit 30cc5a6), on an Intel Core Ultra 7 26
 
 The first `part` of the line of 100 MB is over its limit by 2 ms.
 
-`cargo bench -p skylog`, median per frame: the CPU is `window draw`, the GPU `GPU frame time`. 8.3 ms is the limit for both added:
+`cargo bench -p skylog`, median per frame: the CPU is `window draw`, the GPU `GPU frame time`. 8.3 ms is the limit for both added. The font is `DejaVu Sans Mono`:
 
 | Group, at 2560x1440 but for the first two | CPU | GPU |
 |---|---|---|
-| `scroll`, 1100x760, 3.5 px | 1.87 ms | 1.21 ms |
-| `scroll`, 1100x760, full page | 2.65 ms | 1.22 ms |
-| `scroll`, 3.5 px | 3.88 ms | 2.93 ms |
-| `scroll`, full page | 5.29 ms | 3.74 ms |
-| `sideways`, generated lines of 2,000 bytes | 16.91 ms | 5.66 ms |
-| `sideways`, the line of 100 MB | 0.18 ms | 1.28 ms |
-| `colored`, 3.5 px | 4.25 ms | 2.98 ms |
-| `colored`, full page | 5.65 ms | 4.04 ms |
-| `colored`, a file of 2 KB lines, 3.5 px | 15.18 ms | 8.12 ms |
-| `colored`, a file of 2 KB lines, full page | 19.37 ms | 7.88 ms |
-| `colored`, the line of 100 MB | 0.23 ms | 1.29 ms |
-| `rules`, 3.5 px | 4.37 ms | 3.56 ms |
-| `rules`, full page | 5.72 ms | 4.44 ms |
-| `minimap`, 3.5 px | 3.94 ms | 2.63 ms |
-| `minimap`, full page | 5.30 ms | 3.76 ms |
-| `minimap`, 3.5 px, with new strips before each frame | 4.15 ms | 3.08 ms |
-| `minimap`, full page, with new strips before each frame | 5.60 ms | 4.04 ms |
+| `scroll`, 1100x760, 3.5 px | 0.28 ms | 0.45 ms |
+| `scroll`, 1100x760, full page | 0.89 ms | 0.64 ms |
+| `scroll`, 3.5 px | 0.52 ms | 1.56 ms |
+| `scroll`, full page | 1.69 ms | 1.55 ms |
+| `sideways`, generated lines of 2,000 bytes | 4.83 ms | 2.55 ms |
+| `sideways`, the line of 100 MB | 0.08 ms | 1.28 ms |
+| `colored`, 3.5 px | 0.76 ms | 1.89 ms |
+| `colored`, full page | 1.97 ms | 1.86 ms |
+| `colored`, a file of 2 KB lines, 3.5 px | 2.86 ms | 3.45 ms |
+| `colored`, a file of 2 KB lines, full page | 6.36 ms | 4.74 ms |
+| `colored`, the line of 100 MB | 0.12 ms | 1.29 ms |
+| `rules`, 3.5 px | 0.79 ms | 3.36 ms |
+| `rules`, full page | 2.00 ms | 3.22 ms |
+| `minimap`, 3.5 px | 0.52 ms | 1.57 ms |
+| `minimap`, full page | 1.69 ms | 1.55 ms |
+| `minimap`, 3.5 px, with new strips before each frame | 0.63 ms | 1.57 ms |
+| `minimap`, full page, with new strips before each frame | 1.81 ms | 1.55 ms |
 
-- `scroll` by a page takes 9.0 ms, and 8.8 ms when it was run once more: over the limit. So the README has no table for Linux yet.
-- These frames are not those of the app. The bench asks for the font `Menlo`, which only macOS has. gpui then takes `DejaVu Sans`, which has no fixed width, and `LogView` is made for a font that has one. The app takes a font with a fixed width. With `DejaVu Sans Mono` put into the bench by hand, once, for this group only, a page takes 1.68 ms of the CPU and 1.55 ms of the GPU, 3.2 ms in all. The bench is as it was.
+- `colored` down the file of 2 KB lines by a page takes 11.1 ms, over the limit. All others are within it.
+- The bench asked for `Menlo` at first, which only macOS has. gpui then takes `DejaVu Sans`, which has no fixed width. The font of the app always has one. `scroll` by a page took 9.0 ms with it, and 8.8 ms when it was run once more. So the bench asks for `DejaVu Sans Mono` on Linux.
+
+The numbers of the README on another machine of the user, as a second look: 2026-12-30, commit a555119, with `cargo bench` and `DejaVu Sans Mono` in place of `Menlo`. An AMD Ryzen 9 7900X and an NVIDIA GeForce RTX 3090 Ti, Ubuntu 24.04 in a container of Docker:
+
+| What | Time | Limit |
+|---|---|---|
+| `open_in_background` until the first 100 lines are read | 19 ms | 100 ms |
+| `open_in_background`, then `wait` | 0.34 s | 0.5 s |
+| New scan of `INFO` to its end | 0.82 s | 1 s |
+| The same, regex `worker-0\d.*user=7` | 0.40 s | 1 s |
+| The next `INFO` from a random place, forward | 0.052 ms | 8 ms |
+| A text that no line has, forward | 0.16 s | 1 s |
+| `scroll`, 2560x1440, full page: 1.79 ms of the CPU and 0.59 ms of the GPU | 2.4 ms | 8.3 ms |
+| 100 lines appended, `check()` until they are indexed | 0.020 ms | 5 ms |
+
+Two others are over their limit there: `colored` down the file of 2 KB lines by a page, 10.0 ms against 8.3 ms, and the first `part` of the line of 100 MB in a newly opened log, 62 ms against 50 ms.
 
 ## Targets (8 GB file, M4 Max, cached)
 
@@ -363,7 +378,7 @@ Riskiest first. Each ends in something runnable. From M1 on, built with skymill,
 | M6 | Highlighters, marks, minimap. Done: marks with M6-1, highlighters with M6-2, the minimap with M6-3 | Rules saved and reloaded |
 | M7 | Tabs, session restore, CLI args, drag and drop. Done: tabs with M7-1, and with them the menus tell of the tab in front of the window in front (finding 23 of #23), and session restore with M7-2. Several files on the command line, and files dropped on the window, with M7-3. A second `skylog` hands its files to the one that runs with M7-4, and with it M7 | Restart restores files, filters, marks, position |
 | M8 | `.app` in a zip, `.log` association, README, licenses. Done: files that macOS hands to skylog, as at a double click in Finder, get tabs with M8-1. The bundle, which macOS needs for that, with its icon, its file types and the licenses, with M8-2. The signed download, its draft release and the workflow that tries it on a clean Mac with M8-3. The README for users, and `Skylog` as the name wherever the app shows it, with M8-4. Homebrew, from the tap of Skyak Tech, with M8-5, and with it the specs of M8. Released as 0.1.0 on 2026-12-27, from a repository that is public since then: the zip is on GitHub Releases, and the tap has the cask. For that version, CI opened the download on a Mac that never had Skylog, and installed it on another with Homebrew, from the tap | Clean Mac installs and runs it |
-| M9 | Linux, as 0.2.0. The gates pass on Linux and macOS, with M9-1: Ctrl where the Mac has Cmd, the tests of the scripts for macOS only there, the files of the app in the XDG folders. The gates on Linux, and the script that confirms them on each machine, are done with M9-1. The window is done with M9-2: a menu bar in it, a title bar where the desktop draws none, a message where the desktop has no dialog to open files, fonts for a system without, F6 between the panes, and `scripts/look-linux.sh` to look at the app in Docker without a screen. The user still looks in the VM: that the window is drawn there, the title bar under the mouse, drops from the file manager, the size of a window that comes back, and which keys the desktop takes. The downloads are done with M9-3: built by CI for both architectures, with a `.desktop` file that offers Skylog for `.log`, icons, licenses and the libraries skylog links, and tried in containers of five systems that never had Skylog. The user still looks in the VM: that the AppImage starts by a double click, that the `.tar.gz` in `~/.local` puts Skylog among the apps, that the dock has its icon and name, and that `Open With` offers it for a `.log`. The release with M9-4, without the AUR: the Linux files in the draft, the README for both systems, the notice for a file of KDE, and `scripts/bench-linux.sh`. Open in M9-4: the table for Linux in the README, as the bench of a frame misses its limit there, see "Evidence". Left for the user, on the day of 0.2.0: the version in `Cargo.toml`, `scripts/draft-release.sh 0.2.0`, a Linux file of the draft tried in the VM, publishing the draft, and `scripts/update-tap.sh 0.2.0` | A clean Linux installs and runs it, on both architectures |
+| M9 | Linux, as 0.2.0. The gates pass on Linux and macOS, with M9-1: Ctrl where the Mac has Cmd, the tests of the scripts for macOS only there, the files of the app in the XDG folders. The gates on Linux, and the script that confirms them on each machine, are done with M9-1. The window is done with M9-2: a menu bar in it, a title bar where the desktop draws none, a message where the desktop has no dialog to open files, fonts for a system without, F6 between the panes, and `scripts/look-linux.sh` to look at the app in Docker without a screen. The user still looks in the VM: that the window is drawn there, the title bar under the mouse, drops from the file manager, the size of a window that comes back, and which keys the desktop takes. The downloads are done with M9-3: built by CI for both architectures, with a `.desktop` file that offers Skylog for `.log`, icons, licenses and the libraries skylog links, and tried in containers of five systems that never had Skylog. The user still looks in the VM: that the AppImage starts by a double click, that the `.tar.gz` in `~/.local` puts Skylog among the apps, that the dock has its icon and name, and that `Open With` offers it for a `.log`. The release with M9-4, without the AUR: the Linux files in the draft, the README for both systems, the notice for a file of KDE, and `scripts/bench-linux.sh`, with the numbers it measured in the README. With it the specs of M9 are done. Left for the user, on the day of 0.2.0: the version in `Cargo.toml`, `scripts/draft-release.sh 0.2.0`, a Linux file of the draft tried in the VM, publishing the draft, and `scripts/update-tap.sh 0.2.0` | A clean Linux installs and runs it, on both architectures |
 
 ## After v0.1 (proposed order)
 

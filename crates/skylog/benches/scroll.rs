@@ -64,9 +64,17 @@ fn scrolls() -> [Scroll; 4] {
     })
 }
 
+/// A font with a fixed width, as the app has it. Linux has no `Menlo`, and
+/// gpui would take one without a fixed width in its place.
+const FONT: &str = if cfg!(target_os = "linux") {
+    "DejaVu Sans Mono"
+} else {
+    "Menlo"
+};
+
 fn style() -> LogStyle {
     LogStyle {
-        font: font("Menlo"),
+        font: font(FONT),
         font_size: px(12.),
         line_height: px(18.),
         background: gpui::white(),

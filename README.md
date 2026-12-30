@@ -32,6 +32,19 @@ Measured on 27 December 2026 with an M4 Max and macOS 27.0.1:
 | Draw one frame while scrolling, in a window of 2560 by 1440 | 1.1 ms | 8.3 ms |
 | Take in 100 lines that were added to a file of a million lines | 0.026 ms | 5 ms |
 
+Measured on 30 December 2026 with an Intel Core Ultra 7 265, its Intel Graphics and Arch Linux, in a container:
+
+| What | Skylog | Limit |
+|---|---|---|
+| Open a log of 8 GB with 64 million lines, until its first 100 lines are read | 6.4 ms | 100 ms |
+| The same, until all of its lines are found | 0.24 s | 0.5 s |
+| Filter it for a word that 24 million lines have | 0.68 s | 1 s |
+| Filter it with a regular expression | 0.32 s | 1 s |
+| Find the next match from any place in it | 0.036 ms | 8 ms |
+| Search all of it for what no line has | 0.18 s | 1 s |
+| Draw one frame while scrolling, in a window of 2560 by 1440 | 3.2 ms | 8.3 ms |
+| Take in 100 lines that were added to a file of a million lines | 0.012 ms | 5 ms |
+
 The limits are Skylog's own. Each number is the median of many runs of a benchmark, without a window on screen. The frame is one of a generated log that scrolls by a page, with the time of the processor and that of the graphics added.
 
 The files were in the cache of the system, that is, in memory. The first time a file is read, the speed of the disk decides.
