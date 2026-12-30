@@ -2,7 +2,7 @@
 
 # Skylog
 
-Skylog is a fast viewer for huge log files on the Mac.
+Skylog is a fast viewer for huge log files on the Mac and on Linux.
 
 - **Opens files of any size**, and you can use them while they are still being read
 - **Filters** with chips that include or exclude lines, and shows the lines that pass in a pane of their own
@@ -34,9 +34,11 @@ Measured on 27 December 2026 with an M4 Max and macOS 27.0.1:
 
 The limits are Skylog's own. Each number is the median of many runs of a benchmark, without a window on screen. The frame is one of a generated log that scrolls by a page, with the time of the processor and that of the graphics added.
 
-The files were in the cache of macOS, that is, in memory. The first time a file is read, the speed of the disk decides.
+The files were in the cache of the system, that is, in memory. The first time a file is read, the speed of the disk decides.
 
 ## Download it
+
+### On a Mac
 
 You need a Mac with Apple silicon and macOS 14 or newer. Get Skylog with [Homebrew](https://brew.sh), or as a zip from [Releases](https://github.com/skyaktech/skylog/releases).
 
@@ -61,13 +63,43 @@ The `skylog` command opens Skylog without a question. Opened in another way, mac
    sudo ln -sf /Applications/Skylog.app/Contents/MacOS/skylog /usr/local/bin/skylog
    ```
 
+### On Linux
+
+You need:
+
+- A processor of the kind `x86_64` or `aarch64`. `uname -m` tells which one you have.
+- glibc 2.39 or newer, as Ubuntu 24.04 has it. `ldd --version` tells yours.
+- Vulkan: a driver for your graphics, and the loader, which is the package `libvulkan1` on Ubuntu and Debian, `vulkan-loader` on Fedora and `vulkan-icd-loader` on Arch Linux. A desktop mostly has both.
+
+Get Skylog from [Releases](https://github.com/skyaktech/skylog/releases) in one of two ways. The commands are for version 0.2.0 on `x86_64`, so put in the name of your file.
+
+**The `.tar.gz`** puts Skylog among your apps and gives you the `skylog` command:
+
+```sh
+mkdir -p ~/.local
+tar -xzf Skylog-0.2.0-linux-x86_64.tar.gz -C ~/.local --strip-components=1
+```
+
+Skylog is among the apps after your next login: the desktop finds it only if `~/.local/bin` is in `PATH`, and Ubuntu, for one, puts it there at a login, once the folder exists. If your system does not, add it to `PATH` yourself.
+
+**The AppImage** is one file that runs from any folder:
+
+```sh
+chmod +x Skylog-0.2.0-linux-x86_64.AppImage
+./Skylog-0.2.0-linux-x86_64.AppImage
+```
+
+A desktop shows no icon of Skylog for it, unless a tool installs the AppImage. On a system without FUSE, start it with `--appimage-extract-and-run` after its name.
+
 ## Open your logs
 
 **From Finder:** select a log, and choose `Open With` and then Skylog in the File menu. To open every `.log` with Skylog from then on, select one, choose `Get Info` in the File menu, pick Skylog under `Open with`, and click `Change All`. A double click then does it.
 
 **From the Dock:** drop logs on the icon of Skylog.
 
-**From a terminal**, with the [command](#download-it):
+**From the file manager on Linux:** select a log, and choose Skylog under `Open With`. That takes the [`.tar.gz`](#on-linux), or a tool that installs the AppImage.
+
+**From a terminal**, on both systems, with the [command](#download-it):
 
 ```sh
 skylog a.log b.log
@@ -109,6 +141,8 @@ The window has the [tabs of last time](#session), and the files you open, [each 
 | Cmd-Left, Cmd-Right | Left end, end of the longest line on screen |
 | Cmd-A | Select all lines found so far |
 | Cmd-C | Copy the selection as it is in the file, up to 100 MB |
+
+On Linux, `Ctrl` is where the table has `Cmd`, and `Alt` where it has `Option`. `F6` also goes to the other pane. The menus are in the window, at its top, and are opened by the mouse.
 
 The wheel, the trackpad and the scrollbars work too.
 
@@ -152,7 +186,7 @@ Not kept are selections, the sideways place, the find bar, what is typed in the 
 - A file that is gone, or cannot be opened, is left out, and a dialog names it. It does not come back by itself later.
 - A file that only got more lines is as it was. One that was cut, written anew or replaced comes back with its chips, but without marks and from its first line. Skylog tells by the size and the first 1,024 bytes.
 
-The session is in `~/Library/Application Support/skylog/session.json`, and is saved a moment after each change. It has the paths of the files and the texts of the chips, but no text of a log. One Skylog runs for it, see below. A file that Skylog cannot read counts as none. `--no-session` starts without the tabs of last time, and keeps none:
+The session is in `~/Library/Application Support/skylog/session.json` on a Mac. On Linux it is in `~/.local/state/skylog/session.json`, or in the folder `skylog` of `XDG_STATE_HOME` if that is set. It is saved a moment after each change. It has the paths of the files and the texts of the chips, but no text of a log. One Skylog runs for it, see below. A file that Skylog cannot read counts as none. `--no-session` starts without the tabs of last time, and keeps none:
 
 ```sh
 skylog --no-session server.log
@@ -206,7 +240,7 @@ A rule has a text and one of eight colors, and colors what it matches. `Regex` a
 
 Where two rules match the same text, or the same line with `Whole line`, the one higher up in the list wins. The arrows move a rule. Matches show on the color of a whole line, and the colors of chips and of the find bar win over those of rules.
 
-The rules are saved after each change, in `~/Library/Application Support/skylog/highlighters.json`, and read when Skylog starts:
+The rules are saved after each change, and read when Skylog starts. They are in `~/Library/Application Support/skylog/highlighters.json` on a Mac. On Linux they are in `~/.config/skylog/highlighters.json`, or in the folder `skylog` of `XDG_CONFIG_HOME` if that is set:
 
 ```json
 {
@@ -238,8 +272,11 @@ The window follows the light and dark mode of macOS, also when it changes while 
 - There can be 32 highlighter rules, in eight colors.
 - Watching a file cannot be switched off, and how often it is checked cannot be set.
 - A followed file that is rewritten in place is loaded again only if it gets shorter, or if its first 1,024 bytes or the last 1,024 of what was read change.
+- No key opens the menus on Linux. The mouse does.
 
 ## Build it
+
+### On a Mac
 
 You need:
 
@@ -268,6 +305,29 @@ cp -R target/app/Skylog.app /Applications/
 The `skylog` command is made as for the [download](#download-it).
 
 To update later, quit Skylog and move it from Applications to the Trash. Then run `git pull`, `scripts/make-app.sh` and the `cp` line again.
+
+### On Linux
+
+You need:
+
+- A C compiler and the packages `pkg-config`, `libfontconfig-dev`, `libxcb1-dev`, `libxkbcommon-dev` and `libxkbcommon-x11-dev`. These are their names on Ubuntu, and other systems have them under names of their own.
+- Rust, with [rustup](https://rustup.rs), which gets the right version of it by itself
+
+On Ubuntu, this gets all but Rust:
+
+```sh
+sudo apt-get install build-essential git pkg-config libfontconfig-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
+```
+
+Then:
+
+```sh
+git clone https://github.com/skyaktech/skylog.git
+cd skylog
+cargo build --release
+```
+
+This makes `target/release/skylog`, which you can start from there. The first time takes some minutes.
 
 ## Contributing
 

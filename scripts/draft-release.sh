@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Builds and signs a version, such as 1.2.3, uploads it to GitHub as a draft,
-# which only maintainers see, and has CI try it. A person publishes it.
+# Builds and signs a version, such as 1.2.3, has CI build and try the files for
+# Linux, uploads all of them to GitHub as a draft, which only maintainers see,
+# and has CI try the download for the Mac. A person publishes it.
 # The version 0.0.0 is a trial, from any commit that is pushed. Never publish it.
 set -euo pipefail
 unset CDPATH
@@ -55,8 +56,15 @@ changes="$(git status --porcelain)"
 [ -z "$changes" ] && [ "$(git rev-parse HEAD)" = "$commit" ] ||
   fail "something changed during the build, so the download may not be what the commit has. Start again."
 
+scripts/get-linux-downloads.sh "$version" "$commit" target/download ||
+  fail "the files for Linux could not be got. What went wrong is above. Nothing was uploaded."
+
 # GitHub makes the tag when the draft is published.
-gh release create "$tag" "target/download/Skylog-$version.zip" --draft --target "$commit" \
+files=("target/download/Skylog-$version.zip")
+for arch in x86_64 aarch64; do
+  files+=("target/download/Skylog-$version-linux-$arch".{tar.gz,AppImage})
+done
+gh release create "$tag" "${files[@]}" --draft --target "$commit" \
   --title "Skylog $version" --notes-file .github/release-notes.md --generate-notes ||
   fail "the upload failed. If GitHub shows a draft $tag, delete it, and start again."
 gh workflow run try-download.yml --ref main -f "tag=$tag" ||

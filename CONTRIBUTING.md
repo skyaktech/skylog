@@ -4,7 +4,7 @@ Bug reports and small fixes are welcome. For anything bigger, open an issue firs
 
 ## Report a bug
 
-[Open an issue](https://github.com/skyaktech/skylog/issues). Say what you did, what you saw and what you expected, with the version of Skylog, which `Get Info` in Finder tells, and that of macOS. Add the log that shows it if you can share it, or a few lines like those in it. Look through it first for names, addresses and keys that are not for everyone.
+[Open an issue](https://github.com/skyaktech/skylog/issues). Say what you did, what you saw and what you expected, with the version of Skylog, which `Get Info` in Finder tells on a Mac and the name of the download on Linux, and that of macOS, or your Linux and its desktop. Add the log that shows it if you can share it, or a few lines like those in it. Look through it first for names, addresses and keys that are not for everyone.
 
 ## Build and check
 
@@ -79,6 +79,8 @@ By contributing, you agree that your work is under the [MIT license](LICENSE).
 | `scripts/get-appimage-tools.sh` | Gets the tools that make an AppImage |
 | `scripts/make-linux.sh` | Makes the downloads for Linux, a `.tar.gz` and an AppImage |
 | `scripts/try-linux.sh` | Tries them in a container of a Linux that has never had Skylog |
+| `scripts/get-linux-downloads.sh` | Has CI make and try them for a release, and gets them |
+| `scripts/bench-linux.sh` | Runs the benches in a container, with the GPU of a machine with Linux |
 | `specs` | What was built, change by change |
 | [PLAN.md](PLAN.md) | The decisions, the milestones, and what was measured |
 | [AGENTS.md](AGENTS.md) | The commands and rules in full, for people and for coding agents |
@@ -102,7 +104,7 @@ For maintainers. A version is three numbers, such as 1.2.3.
 
 1. Set the version in `Cargo.toml`, under `[workspace.package]`, run `cargo build --workspace` so that `Cargo.lock` has it too, and bring both to `main` with a pull request.
 2. On an up-to-date `main` with nothing uncommitted, run all gates: `.skymill/gates.sh`.
-3. Run `scripts/draft-release.sh 1.2.3`. It builds and signs the app, waits until Apple has checked it, which mostly takes a few minutes, and uploads `Skylog-1.2.3.zip` as a draft to the [releases](https://github.com/skyaktech/skylog/releases). Only maintainers see a draft.
+3. Run `scripts/draft-release.sh 1.2.3`. It builds and signs the app, waits until Apple has checked it, which mostly takes a few minutes, and then waits for CI to build the files for Linux from the same commit and to try them, which takes longer. It uploads `Skylog-1.2.3.zip` and the four files for Linux, a `.tar.gz` and an AppImage for each architecture, as a draft to the [releases](https://github.com/skyaktech/skylog/releases). Only maintainers see a draft.
 4. The script then starts CI, which opens the download on a Mac that has never had Skylog, and installs it with Homebrew on another. Wait until that [passes](https://github.com/skyaktech/skylog/actions/workflows/try-download.yml).
 5. Check the draft, see below, and publish it on GitHub, which then makes the tag `v1.2.3`. If something is wrong, delete the draft and start again.
 6. Right after that, run `scripts/update-tap.sh 1.2.3`. It puts the version into the [tap](https://github.com/skyaktech/homebrew-tap), where Homebrew finds it, and starts CI, which installs it with the command of the README. Wait until that [passes](https://github.com/skyaktech/skylog/actions/workflows/try-homebrew.yml) too.
@@ -114,11 +116,12 @@ If a script stops, it says why and what to do. If `draft-release.sh` stops becau
 - The run of CI for this tag has passed. Its screenshots, kept with the run, show a window with `hello.log`: for the download after the usual question of macOS, whether to open an app from the Internet, and for Homebrew, there also after an update.
 - Download the zip from the draft with a browser, open it, and move Skylog to Applications. macOS asks only once, and `Get Info` in Finder tells the right version.
 - Open a log of your own with it, scroll, filter and find.
+- Download a file for Linux from the draft, and try it on a Linux in the same way, as the README tells.
 - The notes say what is new. GitHub writes the list of pull requests, which may need a hand.
 
 ### Try it out
 
-The version `0.0.0` is a trial: `scripts/draft-release.sh 0.0.0` takes any commit that is pushed, on any branch, whatever version `Cargo.toml` has. Delete its draft afterwards. Never publish it.
+The version `0.0.0` is a trial: `scripts/draft-release.sh 0.0.0` takes any commit that is pushed, on any branch, whatever version `Cargo.toml` has. CI builds the files for Linux from that commit, with the workflow as `main` has it. Delete its draft afterwards. Never publish it.
 
 `scripts/make-download.sh 0.0.0` makes only the zip, in `target/download`. Without `SIGN_AS` it is not signed with a certificate and needs nothing of the list below, but macOS blocks it on other Macs.
 

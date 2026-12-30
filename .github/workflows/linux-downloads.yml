@@ -1,4 +1,6 @@
 name: Linux downloads
+# scripts/get-linux-downloads.sh finds the run that it started by this title.
+run-name: Linux downloads ${{ inputs.version }} ${{ inputs.commit }}
 
 # Builds the downloads for Linux on a machine of each architecture, and tries
 # them on systems that have never had Skylog. Nothing here is signed or
@@ -8,6 +10,9 @@ on:
     inputs:
       version:
         description: Three numbers, such as 1.2.3. Without it, that of Cargo.toml
+        required: false
+      commit:
+        description: The full hash of the commit to build. Without it, the newest of the branch
         required: false
   pull_request:
     paths:
@@ -36,6 +41,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.commit }}
           persist-credentials: false
       - run: |
           sudo apt-get update
@@ -69,6 +75,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.commit }}
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:

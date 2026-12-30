@@ -21,9 +21,9 @@ Fast viewer for huge log files. Rust + gpui. Successor in spirit to glogg/klogg 
 | Word wrap | Scroll model supports it from the start, feature ships later |
 | v0.2 | Linux, next to macOS: x86_64 and aarch64, Wayland and X11. Nothing else new |
 | Linux menus | A menu bar in the window, as gpui shows no menus on Linux. Seven menus: there is none named Skylog, and `Quit` is in `File`. They are opened by the mouse only |
-| Linux downloads | A `.tar.gz` and an AppImage for each architecture, and `skylog-bin` in the AUR. `.deb` and `.rpm` later. Built by CI, on a runner of each architecture: nothing in them is signed, so CI needs no secret. They bring the libraries that skylog links, eight on Ubuntu 24.04, with their licenses. Ubuntu 24.04, with glibc 2.39, is the oldest Linux they run on, and they are built there. The icons are those of the Mac, in six sizes, made on a Mac |
+| Linux downloads | A `.tar.gz` and an AppImage for each architecture. `scripts/draft-release.sh`, on the maintainer's Mac, puts them into the draft of a release: those that CI built from its commit and tried, in one run. `skylog-bin` in the AUR waits until the AUR takes new accounts again. `.deb` and `.rpm` later. Built by CI, on a runner of each architecture: nothing in them is signed, so CI needs no secret. They bring the libraries that skylog links, eight on Ubuntu 24.04, with their licenses. Ubuntu 24.04, with glibc 2.39, is the oldest Linux they run on, and they are built there. The icons are those of the Mac, in six sizes, made on a Mac |
 | Linux font | That of the system. DejaVu Sans and DejaVu Sans Mono come with the app, for a system that has none of the fonts that gpui falls back to, or none of those with a fixed width that gpui-kit looks for: gpui does not start without the first, and the log needs the second. Both are of version 2.37, unchanged. SHA-256 of `DejaVuSans.ttf`: `7da195a74c55bef988d0d48f9508bd5d849425c1770dba5d7bfc6ce9ed848954`, of `DejaVuSansMono.ttf`: `b4a6c3e4faab8773f4ff761d56451646409f29abedd68f05d38c2df667d3c582` |
-| Linux by hand | Looked at in a Linux VM of Parallels on the maintainer's Mac. The frame benches run on a real GPU: a rented machine, or that of a friend |
+| Linux by hand | Looked at in a Linux VM of Parallels on the maintainer's Mac. The frame benches ran on a real GPU, that of the maintainer's machine with Arch Linux, in a container of `scripts/bench-linux.sh` |
 | Linux files | In the folders of XDG: the highlighters in `~/.config/skylog`, the session in `~/.local/state/skylog`, or where `XDG_CONFIG_HOME` and `XDG_STATE_HOME` say. The socket for a second start is with the session, as on macOS |
 | Tests of macOS | Those that run a script or a tool for macOS are built and run only there |
 | CI | No workflow runs the gates. One was tried with M9-1: on GitHub's machine for Linux they take about two hours, and that for macOS was stopped after 15 minutes. Machines of the maintainer take no jobs from GitHub: the repository is public, and a pull request from a fork would run its code there. So `scripts/confirm-gates.sh` runs them on a Mac and on a Linux machine, and tells GitHub from each, as the checks `gates/macos` and `gates/linux`. Neither is required for a merge |
@@ -259,6 +259,64 @@ Linux before M9 (commit cf2d945, 2026-12-28, Arch Linux on x86_64, a machine wit
 - gpui keeps the menus on Linux and shows none.
 - Not measured: any bench, and the app on a screen.
 
+Linux (M9-4, 2026-12-30, benches of commit 30cc5a6), on an Intel Core Ultra 7 265 with 20 cores, its Intel Graphics and 62 GB of memory, under Arch Linux with kernel 6.18.57. Run with `scripts/bench-linux.sh -p skylog` and `scripts/bench-linux.sh -p skylog-core`, one after the other, in a container of Debian 13 with Mesa 25.0.7. Vulkan calls the device `Intel(R) Graphics (ARL)`. The files were in the cache. Median, as criterion reports it:
+
+| Bench of `skylog-core` | Time | Limit |
+|---|---|---|
+| `open`, the 8 GB file | 0.243 s | 0.5 s |
+| `open_in_background`, then `wait` | 0.244 s | 0.5 s |
+| `follow` until it has caught up | 0.245 s | 0.5 s |
+| `open_in_background` until the first 100 lines are read | 6.4 ms | 100 ms |
+| `follow` until the first 100 lines are read | 6.3 ms | 20 % more than `open_in_background` |
+| `snapshot()` of the complete index | 16 ns | |
+| 100 lines from a random place, the same again | 0.51 ms, 0.037 ms | |
+| Line of 100 MB: 400 columns, the first `part` of a newly opened log | 52 ms | 50 ms |
+| Line of 100 MB: 400 columns from a random place after that | 0.17 ms | 1 ms |
+| 100 lines appended, `check()` until they are indexed | 0.012 ms | 5 ms |
+| Events only: one line appended, until a snapshot in the callback has it | 5.1 ms | 100 ms |
+| New scan to its end: a text that one line has | 0.25 s | 1 s |
+| The same, `INFO`, and `info` in any case | 0.68 s, 0.68 s | 1 s |
+| The same, regex `worker-0\d.*user=7` | 0.32 s | 1 s |
+| The same, `request` in a generated log of 16M lines | 0.31 s | 1 s |
+| New scan of `INFO` until 100 matches, then those lines | 5.2 ms | 100 ms |
+| `Scan::file_after` of `INFO`, the last 1,000 lines | 0.053 ms | 10 ms |
+| `combine` of complete results: three chips, and `INFO` as the only exclude | 3.7 ms, 0.97 ms | 50 ms |
+| `combine` on snapshots of scans at half the lines, the same two | 275 ms, 116 ms | In the background |
+| `combine_after` for the three chips, 1M lines more | 6.2 ms | 50 ms |
+| A snapshot of the complete scan of `INFO` | 18 ns | |
+| 100 lines of `INFO` from a random place of `Filtered`, the same again | 0.59 ms, 0.10 ms | |
+| The next `INFO` from a random place, forward and back | 0.036 ms, 0.038 ms | 8 ms |
+| A text that no line has, from the middle, forward and back | 0.18 s, 0.18 s | 1 s |
+| The regex `worker-0\d.*user=x`, which no line has | 0.26 s | 1 s |
+| A text that no line has, among the lines of `INFO`, and among one line | 0.19 s, 0.032 ms | 1 s |
+
+The first `part` of the line of 100 MB is over its limit by 2 ms.
+
+`cargo bench -p skylog`, median per frame: the CPU is `window draw`, the GPU `GPU frame time`. 8.3 ms is the limit for both added:
+
+| Group, at 2560x1440 but for the first two | CPU | GPU |
+|---|---|---|
+| `scroll`, 1100x760, 3.5 px | 1.87 ms | 1.21 ms |
+| `scroll`, 1100x760, full page | 2.65 ms | 1.22 ms |
+| `scroll`, 3.5 px | 3.88 ms | 2.93 ms |
+| `scroll`, full page | 5.29 ms | 3.74 ms |
+| `sideways`, generated lines of 2,000 bytes | 16.91 ms | 5.66 ms |
+| `sideways`, the line of 100 MB | 0.18 ms | 1.28 ms |
+| `colored`, 3.5 px | 4.25 ms | 2.98 ms |
+| `colored`, full page | 5.65 ms | 4.04 ms |
+| `colored`, a file of 2 KB lines, 3.5 px | 15.18 ms | 8.12 ms |
+| `colored`, a file of 2 KB lines, full page | 19.37 ms | 7.88 ms |
+| `colored`, the line of 100 MB | 0.23 ms | 1.29 ms |
+| `rules`, 3.5 px | 4.37 ms | 3.56 ms |
+| `rules`, full page | 5.72 ms | 4.44 ms |
+| `minimap`, 3.5 px | 3.94 ms | 2.63 ms |
+| `minimap`, full page | 5.30 ms | 3.76 ms |
+| `minimap`, 3.5 px, with new strips before each frame | 4.15 ms | 3.08 ms |
+| `minimap`, full page, with new strips before each frame | 5.60 ms | 4.04 ms |
+
+- `scroll` by a page takes 9.0 ms, and 8.8 ms when it was run once more: over the limit. So the README has no table for Linux yet.
+- These frames are not those of the app. The bench asks for the font `Menlo`, which only macOS has. gpui then takes `DejaVu Sans`, which has no fixed width, and `LogView` is made for a font that has one. The app takes a font with a fixed width. With `DejaVu Sans Mono` put into the bench by hand, once, for this group only, a page takes 1.68 ms of the CPU and 1.55 ms of the GPU, 3.2 ms in all. The bench is as it was.
+
 ## Targets (8 GB file, M4 Max, cached)
 
 - First screen: < 100 ms, before indexing ends
@@ -305,7 +363,7 @@ Riskiest first. Each ends in something runnable. From M1 on, built with skymill,
 | M6 | Highlighters, marks, minimap. Done: marks with M6-1, highlighters with M6-2, the minimap with M6-3 | Rules saved and reloaded |
 | M7 | Tabs, session restore, CLI args, drag and drop. Done: tabs with M7-1, and with them the menus tell of the tab in front of the window in front (finding 23 of #23), and session restore with M7-2. Several files on the command line, and files dropped on the window, with M7-3. A second `skylog` hands its files to the one that runs with M7-4, and with it M7 | Restart restores files, filters, marks, position |
 | M8 | `.app` in a zip, `.log` association, README, licenses. Done: files that macOS hands to skylog, as at a double click in Finder, get tabs with M8-1. The bundle, which macOS needs for that, with its icon, its file types and the licenses, with M8-2. The signed download, its draft release and the workflow that tries it on a clean Mac with M8-3. The README for users, and `Skylog` as the name wherever the app shows it, with M8-4. Homebrew, from the tap of Skyak Tech, with M8-5, and with it the specs of M8. Released as 0.1.0 on 2026-12-27, from a repository that is public since then: the zip is on GitHub Releases, and the tap has the cask. For that version, CI opened the download on a Mac that never had Skylog, and installed it on another with Homebrew, from the tap | Clean Mac installs and runs it |
-| M9 | Linux, as 0.2.0. The gates pass on Linux and macOS, with M9-1: Ctrl where the Mac has Cmd, the tests of the scripts for macOS only there, the files of the app in the XDG folders. The gates on Linux, and the script that confirms them on each machine, are done with M9-1. The window is done with M9-2: a menu bar in it, a title bar where the desktop draws none, a message where the desktop has no dialog to open files, fonts for a system without, F6 between the panes, and `scripts/look-linux.sh` to look at the app in Docker without a screen. The user still looks in the VM: that the window is drawn there, the title bar under the mouse, drops from the file manager, the size of a window that comes back, and which keys the desktop takes. The downloads are done with M9-3: built by CI for both architectures, with a `.desktop` file that offers Skylog for `.log`, icons, licenses and the libraries skylog links, and tried in containers of five systems that never had Skylog. The user still looks in the VM: that the AppImage starts by a double click, that the `.tar.gz` in `~/.local` puts Skylog among the apps, that the dock has its icon and name, and that `Open With` offers it for a `.log`. The release with M9-4: the Linux files in the draft, the AUR, the README, and the benches on Linux in this plan | A clean Linux installs and runs it, on both architectures |
+| M9 | Linux, as 0.2.0. The gates pass on Linux and macOS, with M9-1: Ctrl where the Mac has Cmd, the tests of the scripts for macOS only there, the files of the app in the XDG folders. The gates on Linux, and the script that confirms them on each machine, are done with M9-1. The window is done with M9-2: a menu bar in it, a title bar where the desktop draws none, a message where the desktop has no dialog to open files, fonts for a system without, F6 between the panes, and `scripts/look-linux.sh` to look at the app in Docker without a screen. The user still looks in the VM: that the window is drawn there, the title bar under the mouse, drops from the file manager, the size of a window that comes back, and which keys the desktop takes. The downloads are done with M9-3: built by CI for both architectures, with a `.desktop` file that offers Skylog for `.log`, icons, licenses and the libraries skylog links, and tried in containers of five systems that never had Skylog. The user still looks in the VM: that the AppImage starts by a double click, that the `.tar.gz` in `~/.local` puts Skylog among the apps, that the dock has its icon and name, and that `Open With` offers it for a `.log`. The release with M9-4, without the AUR: the Linux files in the draft, the README for both systems, the notice for a file of KDE, and `scripts/bench-linux.sh`. Open in M9-4: the table for Linux in the README, as the bench of a frame misses its limit there, see "Evidence". Left for the user, on the day of 0.2.0: the version in `Cargo.toml`, `scripts/draft-release.sh 0.2.0`, a Linux file of the draft tried in the VM, publishing the draft, and `scripts/update-tap.sh 0.2.0` | A clean Linux installs and runs it, on both architectures |
 
 ## After v0.1 (proposed order)
 

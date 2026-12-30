@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Writes THIRD-PARTY-LICENSES.txt: the crates skylog is built from, with their
 # licenses. Run it when a dependency has changed. The settings are in
-# about.toml, the template is about.hbs, both beside this script.
+# about.toml, the template is about.hbs, both beside this script. At the end
+# comes the file of KDE that a crate has code from, with its license.
 set -euo pipefail
 unset CDPATH
 cd "$(dirname "$0")/.."
@@ -35,5 +36,22 @@ for crate in $gaps; do
   }
 done
 
-sed 's/^Copyright (c) <year> <.*/Copyright (c) the authors of these crates, see the end of this file/' \
-  "$new" >THIRD-PARTY-LICENSES.txt
+{
+  sed 's/^Copyright (c) <year> <.*/Copyright (c) the authors of these crates, see near the end of this file/' "$new"
+  # cargo-about does not know of it: the crate says that it is under MIT.
+  cat <<'END'
+
+================================================================================
+A file of KDE that the build for Linux has code from
+================================================================================
+
+The crate wayland-protocols-plasma has code made from the file blur.xml of
+Plasma Wayland Protocols, https://invent.kde.org/libraries/plasma-wayland-protocols:
+
+Copyright (c) 2015 Martin Gräßlin
+Copyright (c) 2015 Marco Martin
+License: LGPL-2.1-or-later
+
+END
+  cat scripts/LGPL-2.1.txt
+} >THIRD-PARTY-LICENSES.txt
