@@ -12,16 +12,15 @@ use std::{
 #[cfg(target_os = "macos")]
 use skylog::args::USAGE;
 
-use crate::readme_parts::{commands, readme};
+use crate::readme_parts::{commands, part, readme, section};
 #[cfg(target_os = "macos")]
 use crate::{
-    bundle_app::Made,
-    cli::command,
-    files::temp_dir,
-    readme_parts::{blocks, section},
+    bundle_app::Made, cli::command, files::temp_dir, readme_parts::blocks,
     release_stand_ins::StandIns,
 };
 
+/// The part of a section that is for the Mac.
+const MAC: &str = "On a Mac";
 const BIN: &str = "/usr/local/bin";
 #[cfg(target_os = "macos")]
 const APPLICATIONS: &str = "/Applications";
@@ -30,7 +29,7 @@ const APPLICATIONS: &str = "/Applications";
 #[test]
 fn m8_4_ac8_the_commands_of_the_download_give_skylog() {
     // Homebrew would install Skylog on this Mac.
-    let script: String = blocks(&section(&readme(), "Download it"))
+    let script: String = blocks(&part(&section(&readme(), "Download it"), MAC))
         .into_iter()
         .filter(|block| !block.contains("brew install"))
         .collect();
@@ -74,7 +73,9 @@ fn m8_4_ac8_the_commands_of_the_download_give_skylog() {
 
 #[test]
 fn m8_4_ac8_sudo_is_only_for_the_folder_of_the_command() {
-    let commands = commands(&readme());
+    let readme = readme();
+    let of_the_mac = |name| commands(&part(&section(&readme, name), MAC));
+    let commands = [of_the_mac("Download it"), of_the_mac("Build it")].concat();
     let mut count = 0;
     for command in &commands {
         let writes = command.contains(BIN);

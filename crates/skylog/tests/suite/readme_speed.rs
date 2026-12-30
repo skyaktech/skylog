@@ -1,7 +1,7 @@
 //! The table of measured numbers in README.md. They are read here, and not
-//! measured. Spec M8-4, AC-6.
+//! measured. Spec M8-4, AC-6: the first table, which is for the Mac.
 
-use crate::readme_parts::{one_line, prose, readme, rows, section};
+use crate::readme_parts::{one_line, readme, section, tables};
 
 /// What was measured, and its limit.
 const LIMITS: [(&str, &str); 8] = [
@@ -42,9 +42,17 @@ fn milliseconds(cell: &str) -> f64 {
     }
 }
 
-#[test]
-fn m8_4_ac6_the_eight_numbers_are_within_their_limits() {
-    let rows = rows(&section(&readme(), "How fast it is"));
+/// What stands before the first table, and its rows.
+#[track_caller]
+fn of_the_mac() -> (String, Vec<Vec<String>>) {
+    let tables = tables(&section(&readme(), "How fast it is"));
+    tables.into_iter().next().expect("no table")
+}
+
+/// Asserts that a table has the eight rows with their limits, and no number
+/// above its limit.
+#[track_caller]
+pub fn assert_within_limits(rows: &[Vec<String>]) {
     let (names, rows) = rows.split_first().expect("no table");
     assert_eq!(names, &["What", "Skylog", "Limit"]);
     let (line, rows) = rows.split_first().expect("no line below the names");
@@ -66,20 +74,24 @@ fn m8_4_ac6_the_eight_numbers_are_within_their_limits() {
 }
 
 #[test]
-fn m8_4_ac6_when_and_on_what_mac_it_was_measured() {
-    let section = prose(&section(&readme(), "How fast it is"));
-    let told: Vec<&str> = section
-        .lines()
-        .filter(|line| !line.trim_start().starts_with('|'))
-        .collect();
-    let told = one_line(&told.join("\n"));
-    assert!(told.contains("Measured on"), "{told}");
+fn m8_4_ac6_the_eight_numbers_are_within_their_limits() {
+    assert_within_limits(&of_the_mac().1);
+}
 
-    let words: Vec<&str> = told
-        .split(' ')
+/// The words of a line, without the punctuation around them.
+fn words(line: &str) -> Vec<&str> {
+    line.split(' ')
         .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric()))
-        .collect();
-    let is_number = |word: &str| !word.is_empty() && word.chars().all(|c| c.is_ascii_digit());
+        .collect()
+}
+
+fn is_number(word: &str) -> bool {
+    !word.is_empty() && word.chars().all(|c| c.is_ascii_digit())
+}
+
+/// Whether the line has a date with its year.
+pub fn has_date(line: &str) -> bool {
+    let words = words(line);
     let is_year = |word: &str| word.len() == 4 && word.starts_with("20") && is_number(word);
     let months = [
         "January",
@@ -96,16 +108,23 @@ fn m8_4_ac6_when_and_on_what_mac_it_was_measured() {
         "December",
     ];
     // `27 December 2026`, `December 27, 2026` or `2026-12-27`.
-    let has_date = words.windows(3).any(|three| {
+    words.windows(3).any(|three| {
         let has_day = three.iter().any(|word| word.len() <= 2 && is_number(word));
         let has_month = three.iter().any(|word| months.contains(word));
         has_day && has_month && is_year(three[2])
     }) || words.iter().any(|word| {
         let parts: Vec<&str> = word.split('-').collect();
         parts.len() == 3 && is_year(parts[0]) && parts.iter().all(|part| is_number(part))
-    });
-    assert!(has_date, "no date: {told}");
+    })
+}
 
+#[test]
+fn m8_4_ac6_when_and_on_what_mac_it_was_measured() {
+    let told = one_line(&of_the_mac().0);
+    assert!(told.contains("Measured on"), "{told}");
+    assert!(has_date(&told), "no date: {told}");
+
+    let words = words(&told);
     let is_chip = |word: &str| word.strip_prefix('M').is_some_and(is_number);
     let has_mac = words
         .iter()

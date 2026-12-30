@@ -1,4 +1,5 @@
-//! The script that uploads a draft. Spec M8-3, AC-9 to AC-12. It runs only in
+//! The script that uploads a draft. Spec M8-3, AC-9 to AC-12, and
+//! spec M9-4, AC-5 and AC-6. It runs only in
 //! a small repository of the test, never in this one, and only with stand-ins
 //! for `gh`, `xcrun` and the script that makes the download.
 
@@ -15,12 +16,15 @@ use tempfile::TempDir;
 use crate::{
     bundle_app::repository,
     files::temp_dir,
+    linux_release_gh::{self, answers, give_artifacts, inputs, linux_files, set},
     release_stand_ins::{Call, StandIns, has, is, only, option},
 };
 
 const CREATE: [&str; 3] = ["gh", "release", "create"];
 const START: [&str; 3] = ["gh", "workflow", "run"];
+const TRY: [&str; 4] = ["gh", "workflow", "run", "try-download.yml"];
 const BUILD: [&str; 1] = ["make-download"];
+const GET_LINUX: [&str; 1] = ["get-linux-downloads"];
 
 /// As `gh` does it: a release that is not there, and files that have to be.
 const GH: &str = r#"
@@ -28,7 +32,7 @@ case "$1 ${2:-}" in
   "release view") echo "release not found" >&2; exit 1 ;;
   "release create")
     for arg; do
-      case "$arg" in *.zip | *.md) [ -f "$arg" ] || { echo "no file $arg" >&2; exit 1; } ;; esac
+      case "$arg" in *.zip | *.md | *.tar.gz | *.AppImage) [ -f "$arg" ] || { echo "no file $arg" >&2; exit 1; } ;; esac
     done
     ;;
   "repo view") echo "https://github.com/skyaktech/skylog" ;;
@@ -69,7 +73,7 @@ impl Trial {
             home: temp_dir(),
             stand_ins: StandIns::new(),
         };
-        trial.stand_ins.add("gh", GH);
+        trial.gh("");
         trial.stand_ins.add("xcrun", "exit 0");
         let home = trial.home.path();
         let identity = "[user]\n\tname = Test\n\temail = test@example.com\n";
@@ -83,6 +87,15 @@ impl Trial {
         let make = trial.repo().join("scripts/make-download.sh");
         fs::copy(&script, &make).expect("a program of the same mode");
         fs::write(&make, trial.make_download("")).unwrap();
+        // The script for the Linux files is the real one. It is only noted.
+        let real = repository().join("scripts/get-linux-downloads.sh");
+        let itself = trial.repo().join("scripts/itself.sh");
+        fs::copy(&real, &itself).unwrap_or_else(|error| panic!("{real:?}: {error}"));
+        let get = trial.repo().join("scripts/get-linux-downloads.sh");
+        fs::copy(&script, &get).expect("a program of the same mode");
+        let body = r#"exec "$(dirname "$0")/itself.sh" "$@""#;
+        let noted = trial.stand_ins.script(GET_LINUX[0], "\"$@\"", body);
+        fs::write(&get, noted).unwrap();
         for (name, text) in [
             ("Cargo.toml", MANIFEST),
             (".gitignore", "/target/\n"),
@@ -104,6 +117,13 @@ impl Trial {
 
     fn repo(&self) -> PathBuf {
         self.home.path().join("repo")
+    }
+
+    /// Puts in a `gh` that does `first` before all else.
+    fn gh(&self, first: &str) {
+        let answers = answers(&self.stand_ins);
+        let body = format!("{first}\n{answers}\n{GH}");
+        self.stand_ins.add("gh", &body);
     }
 
     /// The stand-in for the script that makes the download, which does `then`
@@ -135,6 +155,7 @@ impl Trial {
                 format!("{}:/usr/bin:/bin", self.stand_ins.bin().display()),
             )
             .env("HOME", self.home.path())
+            .env("POLL_SECONDS", "0")
             .current_dir(folder)
             .stdin(Stdio::null());
         command
@@ -166,6 +187,7 @@ impl Trial {
     }
 
     fn draft_with(&self, version: &str, profile: Option<&str>) -> Output {
+        give_artifacts(&self.stand_ins, version, None);
         let mut command = self.command(
             self.repo().join("scripts/draft-release.sh"),
             self.home.path(),
@@ -207,14 +229,13 @@ impl Trial {
         let calls = self.stand_ins.calls();
         let build = only(&calls, &BUILD);
         let create = only(&calls, &CREATE);
-        let start = only(&calls, &START);
+        let start = only(&calls, &TRY);
         assert!(build < create && create < start, "{calls:#?}");
         let expected = ["make-download", "Developer ID Application", version];
         assert_eq!(calls[build], expected);
         self.assert_create(&calls[create], version);
 
         let start = &calls[start];
-        assert!(has(start, "try-download.yml"), "{start:?}");
         assert_eq!(option(start, "--ref"), Some("main"), "{start:?}");
         let tag = format!("tag=v{version}");
         assert_eq!(option(start, "-f"), Some(tag.as_str()), "{start:?}");
@@ -223,11 +244,15 @@ impl Trial {
     #[track_caller]
     fn assert_create(&self, call: &Call, version: &str) {
         assert!(has(call, &format!("v{version}")), "{call:?}");
-        let zip = format!("Skylog-{version}.zip");
-        let given = call
+        let mut files: Vec<&str> = call
             .iter()
-            .any(|arg| Path::new(arg).file_name().is_some_and(|name| *name == *zip));
-        assert!(given, "no {zip}: {call:?}");
+            .filter_map(|arg| Path::new(arg).file_name()?.to_str())
+            .filter(|name| name.starts_with("Skylog-"))
+            .collect();
+        files.sort_unstable();
+        let mut expected = linux_files(version);
+        expected.push(format!("Skylog-{version}.zip"));
+        assert_eq!(files, expected, "{call:?}");
         for flag in ["--draft", "--generate-notes"] {
             assert!(has(call, flag), "no {flag}: {call:?}");
         }
@@ -307,7 +332,7 @@ fn m8_3_ac9_a_version_that_is_not_that_of_the_manifest() {
 fn m8_3_ac9_github_without_a_login() {
     let trial = Trial::new();
     let no_login = r#"[ "$1 ${2:-}" != "auth status" ] || exit 1"#;
-    trial.stand_ins.add("gh", &format!("{no_login}\n{GH}"));
+    trial.gh(no_login);
     trial.assert_refused_at_once(&trial.draft("1.2.3"), "gh auth login");
 }
 
@@ -315,7 +340,7 @@ fn m8_3_ac9_github_without_a_login() {
 fn m8_3_ac9_a_release_that_is_on_github() {
     let trial = Trial::new();
     let there = r#"case "$*" in "release view"*v1.2.3*) echo v1.2.3; exit 0 ;; esac"#;
-    trial.stand_ins.add("gh", &format!("{there}\n{GH}"));
+    trial.gh(there);
     trial.assert_refused_at_once(&trial.draft("1.2.3"), "already");
 }
 
@@ -377,12 +402,12 @@ fn m8_3_ac10_a_draft_is_made_and_then_tried() {
     assert!(message.contains(place), "not told where: {message}");
 }
 
-/// A repository whose `gh` cannot start CI.
+/// A repository whose `gh` cannot start CI to try the draft.
 #[track_caller]
 fn without_ci() -> Trial {
     let trial = Trial::new();
-    let fails = r#"[ "$1 ${2:-}" != "workflow run" ] || { echo "HTTP 404" >&2; exit 1; }"#;
-    trial.stand_ins.add("gh", &format!("{fails}\n{GH}"));
+    let fails = r#"[ "$1 ${2:-} ${3:-}" != "workflow run try-download.yml" ] || { echo "HTTP 404" >&2; exit 1; }"#;
+    trial.gh(fails);
     trial
 }
 
@@ -395,7 +420,7 @@ fn m8_3_ac10_ci_that_does_not_start() {
     assert!(message.contains("draft"), "{message}");
     let calls = trial.stand_ins.calls();
     let create = only(&calls, &CREATE);
-    let start = only(&calls, &START);
+    let start = only(&calls, &TRY);
     assert!(create < start, "{calls:#?}");
     trial.assert_create(&calls[create], "1.2.3");
 }
@@ -440,4 +465,63 @@ fn m8_3_ac12_nothing_is_published() {
     branch.git(&["push", "-q", "origin", "trial"]);
     branch.draft("0.0.0");
     branch.assert_only_drafts();
+}
+
+// Spec M9-4, AC-5
+
+/// Asserts that the Linux files were got for `version` and `HEAD`, after the
+/// build and before the draft.
+#[track_caller]
+fn assert_got_linux(trial: &Trial, version: &str) {
+    let calls = trial.stand_ins.calls();
+    let head = trial.git(&["rev-parse", "HEAD"]);
+    let get = only(&calls, &GET_LINUX);
+    assert_eq!(calls[get].len(), 4, "{:?}", calls[get]);
+    assert_eq!(calls[get][1..3], [version, head.as_str()]);
+    let run = only(&calls, &linux_release_gh::START);
+    let expected = [format!("commit={head}"), format!("version={version}")];
+    assert_eq!(inputs(&calls[run]), expected);
+    let build = only(&calls, &BUILD);
+    let create = only(&calls, &CREATE);
+    assert!(build < get && get < run && run < create, "{calls:#?}");
+}
+
+#[test]
+fn m9_4_ac5_the_draft_has_the_linux_files_of_its_commit() {
+    let trial = Trial::new();
+    trial.assert_drafted(&trial.draft("1.2.3"), "1.2.3");
+    assert_got_linux(&trial, "1.2.3");
+}
+
+#[test]
+fn m9_4_ac5_a_trial_has_them_too() {
+    let trial = on_a_branch();
+    trial.git(&["push", "-q", "origin", "trial"]);
+    trial.assert_drafted(&trial.draft("0.0.0"), "0.0.0");
+    assert_got_linux(&trial, "0.0.0");
+}
+
+// Spec M9-4, AC-6
+
+#[test]
+fn m9_4_ac6_no_draft_without_the_linux_files() {
+    for (version, wrong) in [
+        ("1.2.3", "run-fails"),
+        ("1.2.3", "no-start"),
+        ("0.0.0", "no-download"),
+    ] {
+        let trial = Trial::new();
+        set(&trial.stand_ins, wrong, "");
+        let output = trial.draft(version);
+        assert!(!output.status.success(), "{wrong}: {output:?}");
+        let message = message(&output);
+        assert!(message.contains("Linux"), "{wrong}: {message}");
+        assert!(
+            trial.has_call(&GET_LINUX),
+            "{wrong}: they were not asked for"
+        );
+        for words in [&CREATE[..], &TRY] {
+            assert!(!trial.has_call(words), "{wrong}: {words:?}");
+        }
+    }
 }

@@ -89,6 +89,34 @@ pub fn section(text: &str, name: &str) -> String {
     found.unwrap_or_else(|| panic!("no section '{name}'")).1
 }
 
+/// Each heading that starts with `### `, with what follows it, up to the next
+/// heading of any level.
+pub fn parts(section: &str) -> Vec<(String, String)> {
+    let mut parts: Vec<(String, String)> = Vec::new();
+    let mut is_open = false;
+    for (line, is_code) in lines(section) {
+        if let Some(title) = line.strip_prefix("### ").filter(|_| !is_code) {
+            parts.push((title.trim().to_owned(), String::new()));
+            is_open = true;
+        } else if !is_code && !headings(line).is_empty() {
+            is_open = false;
+        } else if is_open {
+            let (_, body) = parts.last_mut().expect("a part");
+            body.push_str(line);
+            body.push('\n');
+        }
+    }
+    parts
+}
+
+/// What follows the heading `name` that starts with `### `.
+#[track_caller]
+pub fn part(section: &str, name: &str) -> String {
+    let mut parts = parts(section).into_iter();
+    let found = parts.find(|(title, _)| title == name);
+    found.unwrap_or_else(|| panic!("no part '{name}'")).1
+}
+
 fn starts_commands(line: &str) -> bool {
     line.trim() == "```sh"
 }
@@ -174,6 +202,29 @@ pub fn rows(text: &str) -> Vec<Vec<String>> {
         .filter_map(|line| line.trim().strip_prefix('|')?.strip_suffix('|'))
         .map(|line| line.split('|').map(|cell| cell.trim().to_owned()).collect())
         .collect()
+}
+
+/// Its tables, each with the text that stands before it, from the end of the
+/// table before.
+pub fn tables(text: &str) -> Vec<(String, Vec<Vec<String>>)> {
+    let mut tables: Vec<(String, Vec<Vec<String>>)> = Vec::new();
+    let mut before = String::new();
+    let mut goes_on = false;
+    for line in prose(text).lines() {
+        let row = rows(line);
+        if row.is_empty() {
+            before.push_str(line);
+            before.push('\n');
+            goes_on = false;
+            continue;
+        }
+        if !goes_on {
+            tables.push((std::mem::take(&mut before), Vec::new()));
+            goes_on = true;
+        }
+        tables.last_mut().expect("a table").1.extend(row);
+    }
+    tables
 }
 
 /// The values of the attribute `name` in the HTML of the text.

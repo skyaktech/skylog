@@ -2,13 +2,13 @@
 //! AC-9 to AC-13.
 
 use crate::readme_parts::{
-    attributes, before_commands, commands, head, items, links, one_line, prose, readme, section,
-    section_names, text_of,
+    attributes, before_commands, commands, head, items, links, one_line, part, prose, readme,
+    section, section_names, text_of,
 };
 
 /// Asserts that `text` has each of `words`.
 #[track_caller]
-fn assert_has(text: &str, words: &[&str]) {
+pub fn assert_has(text: &str, words: &[&str]) {
     for word in words {
         assert!(text.contains(word), "no '{word}' in: {text}");
     }
@@ -96,7 +96,7 @@ fn m8_4_ac4_a_screenshot_for_light_and_for_dark() {
 
 #[test]
 fn m8_4_ac7_what_mac_it_takes_and_where_the_download_is() {
-    let before = before_commands(&section(&readme(), "Download it"));
+    let before = before_commands(&part(&section(&readme(), "Download it"), "On a Mac"));
     let releases = "https://github.com/skyaktech/skylog/releases";
     assert_has(&before, &["Apple silicon", "macOS 14", releases]);
 }
@@ -153,15 +153,20 @@ fn m8_4_ac11_the_six_limits_of_the_plan() {
         "switched off",
         "1,024",
     ];
-    for (file, name) in [("PLAN.md", "Limits in v0.1"), ("README.md", "Limits")] {
+    for (file, name, more) in [
+        ("PLAN.md", "Limits in v0.1", &[][..]),
+        // And those of Linux, since spec M9-4.
+        ("README.md", "Limits", &["No key opens the menus"]),
+    ] {
+        let words = [&words, more].concat();
         let items = items(&section(&text_of(file), name));
         assert_eq!(items.len(), words.len(), "{file}: {items:#?}");
-        for word in words {
-            let has_word = items.iter().any(|item| item.contains(word));
+        for word in &words {
+            let has_word = items.iter().any(|item| item.contains(*word));
             assert!(has_word, "{file}: no '{word}' in {items:#?}");
         }
         for item in &items {
-            let has_word = words.iter().any(|word| item.contains(word));
+            let has_word = words.iter().any(|word| item.contains(*word));
             assert!(has_word, "{file}: another limit: {item}");
         }
     }
@@ -171,10 +176,10 @@ fn m8_4_ac11_the_six_limits_of_the_plan() {
 
 #[test]
 fn m8_4_ac12_what_a_build_needs_and_its_commands() {
-    let section = section(&readme(), "Build it");
-    let before = before_commands(&section);
+    let part = part(&section(&readme(), "Build it"), "On a Mac");
+    let before = before_commands(&part);
     assert_has(&before, &["Apple silicon", "Xcode", "rustup"]);
-    let commands = commands(&section);
+    let commands = commands(&part);
     for expected in [
         "git clone https://github.com/skyaktech/skylog.git",
         "scripts/make-app.sh",
