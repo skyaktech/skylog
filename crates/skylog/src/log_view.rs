@@ -420,7 +420,8 @@ pub struct Row {
 pub struct Piece {
     /// The column of its first character.
     pub column: u64,
-    /// Its left edge in window coordinates.
+    /// Where it is painted from, in window coordinates: its left edge, or
+    /// left of it where text goes from right to left.
     pub left: Pixels,
     pub text: ShapedLine,
 }
@@ -1758,8 +1759,10 @@ fn pieces(
         .flat_map(|run| run.glyphs.iter())
         .map(|glyph| (glyph.index, f32::from(glyph.position.x)))
         .collect();
-    if !glyphs.is_sorted_by_key(|glyph| glyph.0) {
-        // Right-to-left text. Where it is drawn is not specified.
+    let is_reordered = !glyphs.is_sorted_by_key(|glyph| glyph.0);
+    if is_reordered {
+        // Right-to-left text. Each character is drawn in its column, so it
+        // reads from left to right.
         glyphs.sort_by_key(|glyph| glyph.0);
     }
     let line_width = f32::from(line.width());
@@ -1823,6 +1826,17 @@ fn pieces(
                     left: left_of(piece.1),
                     text: cursor.take_until(text.len()),
                 });
+            }
+            if is_reordered {
+                // Such a piece starts where its first character was among
+                // those after it, not at 0. That is the glyph of its first
+                // byte: an accent can be left of it.
+                for piece in &mut pieces {
+                    let glyphs = piece.text.runs.iter().flat_map(|run| run.glyphs.iter());
+                    if let Some(first) = glyphs.min_by_key(|glyph| glyph.index) {
+                        piece.left -= first.position.x;
+                    }
+                }
             }
             pieces
         }
