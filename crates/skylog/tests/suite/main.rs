@@ -66,6 +66,13 @@ mod linux_look;
 #[cfg(target_os = "linux")]
 mod linux_menus;
 mod linux_paths;
+mod linux_release_bench;
+mod linux_release_ci;
+mod linux_release_downloads;
+mod linux_release_gh;
+mod linux_release_licenses;
+mod linux_release_speed;
+mod linux_release_words;
 #[cfg(target_os = "linux")]
 mod linux_title;
 mod linux_ui;
