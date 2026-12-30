@@ -192,7 +192,7 @@ A tab that is not in front goes on: its file is indexed and watched, its chips l
 
 ## Session
 
-Skylog starts with what the window had last time: its size and its place, the tabs with their files, in their order, and the one that was in front. Each tab has its chips again, which look at the whole file anew, `Filter in Place`, `Follow`, the marks and the top line of each pane. A pane goes there once that line is read, unless it was scrolled before. Files on the command line that the session does not have get tabs after those, and the last one given comes to the front.
+Skylog starts with what the window had last time: its size, on a Mac also its place, the tabs with their files, in their order, and the one that was in front. Each tab has its chips again, which look at the whole file anew, `Filter in Place`, `Follow`, the marks and the top line of each pane. A pane goes there once that line is read, unless it was scrolled before. Files on the command line that the session does not have get tabs after those, and the last one given comes to the front.
 
 Not kept are selections, the sideways place, the find bar, what is typed in the filter field and the border between the panes. Marks of more than 10,000 separate ranges are not kept either, nor are generated logs.
 
