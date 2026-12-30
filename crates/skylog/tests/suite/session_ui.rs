@@ -363,9 +363,15 @@ impl Sessions for Ui {
                 panic!("{when}: {error}, for {text}")
             })))
         };
+        // Until the save comes, there may be what is no session.
+        let is_saved = || {
+            let text = fs::read_to_string(&kept.path).ok();
+            let session = text.and_then(|text| from_json(&text).ok());
+            session.is_some_and(|session| observe(session) == expected)
+        };
         self.settle();
         for _ in 0..PATIENCE {
-            if read().as_ref() == Some(&expected) {
+            if is_saved() {
                 break;
             }
             self.idle(1).await;

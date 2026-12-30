@@ -649,9 +649,30 @@ impl Ui {
         self.settle();
     }
 
-    /// [`Self::remove_chip`] without [`Self::settle`].
+    /// [`Self::remove_chip`] without [`Self::settle`]. Presses and releases in
+    /// one frame: while the chip scans, its number may get wider in the next
+    /// one and move the × from under the click.
     pub fn remove_chip_now(&mut self, n: usize) {
-        self.act(|window, cx| window.within((CHIP, n)).click(REMOVE, cx));
+        let modifiers = Modifiers::default();
+        self.act(|window, cx| {
+            window.render_frame(cx);
+            let position = window.within((CHIP, n)).find(REMOVE).bounds().center();
+            let down = MouseDownEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers,
+                click_count: 1,
+                first_mouse: false,
+            };
+            let up = MouseUpEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers,
+                click_count: 1,
+            };
+            window.dispatch_event(down.to_platform_input(), cx);
+            window.dispatch_event(up.to_platform_input(), cx);
+        });
     }
 
     pub fn remove_all(&mut self) {

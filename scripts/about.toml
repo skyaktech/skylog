@@ -12,13 +12,18 @@ accepted = [
     "BSD-3-Clause",
     "BSL-1.0",
     "CC0-1.0",
+    "ISC",
     "MPL-2.0",
     "Unicode-3.0",
     "Unlicense",
     "Zlib",
 ]
 # What goes into the app: no tests, no build scripts, no other systems.
-targets = ["aarch64-apple-darwin"]
+targets = [
+    "aarch64-apple-darwin",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+]
 ignore-dev-dependencies = true
 ignore-build-dependencies = true
 # The crates of this repository.
@@ -36,3 +41,15 @@ license = "MIT"
 [[libm.clarify.files]]
 path = "LICENSE.txt"
 checksum = "3823dda7cf046602f4b4e77ec8e227863dc4736037cc85bb33d9f19febe16bb7"
+
+[sha1_smol.clarify]
+license = "BSD-3-Clause"
+[[sha1_smol.clarify.files]]
+path = "LICENSE"
+checksum = "282a21b0710441c364025461a447362daf18f5798a7b72ae2f801a2aa536da51"
+
+[wayland-protocols-plasma.clarify]
+license = "MIT"
+[[wayland-protocols-plasma.clarify.files]]
+path = "LICENSE.txt"
+checksum = "1cb6f4dee8c649f175736380495f0af0c753c87f22d50931692968bb24bf2161"

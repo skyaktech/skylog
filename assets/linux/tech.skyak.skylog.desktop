@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Skylog
+GenericName=Log Viewer
+Comment=Fast viewer for huge log files
+Exec=skylog %F
+Icon=tech.skyak.skylog
+Terminal=false
+Categories=Development;Utility;
+MimeType=text/x-log;text/plain;
+StartupWMClass=tech.skyak.skylog

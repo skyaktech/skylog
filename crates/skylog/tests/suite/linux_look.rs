@@ -72,14 +72,14 @@ fn m9_2_ac20_a_display_that_is_neither() {
     assert_wrong_use(&["--display", "mir"], "mir");
 }
 
-/// All programs of the system but `docker`, in one folder.
-fn programs_without_docker() -> TempDir {
+/// All programs of the system but `missing`, in one folder.
+pub fn programs_without(missing: &str) -> TempDir {
     let dir = temp_dir();
     for folder in ["/usr/bin", "/bin"] {
         for entry in fs::read_dir(folder).expect("list the programs") {
             let entry = entry.expect("a program");
             let place = dir.path().join(entry.file_name());
-            if entry.file_name() != "docker" && !place.is_symlink() {
+            if entry.file_name() != missing && !place.is_symlink() {
                 symlink(entry.path(), place).expect("make a link");
             }
         }
@@ -89,7 +89,7 @@ fn programs_without_docker() -> TempDir {
 
 #[test]
 fn m9_2_ac20_a_machine_without_docker() {
-    let programs = programs_without_docker();
+    let programs = programs_without("docker");
     let output = look(programs.path().as_os_str(), &[]);
     let code = output.status.code();
     assert!(code.is_some_and(|code| code != 0), "{output:?}");

@@ -73,19 +73,27 @@ By contributing, you agree that your work is under the [MIT license](LICENSE).
 | `crates/skylog-core` | Reading, following, filtering and searching files, marks, rules and the session: all that needs no window |
 | `crates/skylog` | The app: the window, tabs, the log view, the bars and the dialogs |
 | `crates/*/tests`, `crates/*/benches` | The tests and the benches |
-| `assets` | The icon, `Skylog.icon`, which opens in Icon Composer, and `Info.plist` |
+| `assets` | The icon, `Skylog.icon`, which opens in Icon Composer, and `Info.plist`. In `linux` the `.desktop` file and the icons for Linux |
 | `docs` | The pictures of the README |
 | `scripts` | Making the app, the licenses and a release, and confirming the gates |
+| `scripts/get-appimage-tools.sh` | Gets the tools that make an AppImage |
+| `scripts/make-linux.sh` | Makes the downloads for Linux, a `.tar.gz` and an AppImage |
+| `scripts/try-linux.sh` | Tries them in a container of a Linux that has never had Skylog |
 | `specs` | What was built, change by change |
 | [PLAN.md](PLAN.md) | The decisions, the milestones, and what was measured |
 | [AGENTS.md](AGENTS.md) | The commands and rules in full, for people and for coding agents |
 
-If you change the icon, make `docs/icon.png` again. The `ictool` it takes is the one within Icon Composer, which comes with Xcode:
+If you change the icon, make `docs/icon.png` and the icons for Linux again. The `ictool` it takes is the one within Icon Composer, which comes with Xcode:
 
 ```sh
 "$(xcode-select -p)/../Applications/Icon Composer.app/Contents/Executables/ictool" \
   assets/Skylog.icon --export-image --output-file docs/icon.png \
   --platform macOS --rendition Default --width 256 --height 256 --scale 1
+for s in 32 48 64 128 256 512; do
+  "$(xcode-select -p)/../Applications/Icon Composer.app/Contents/Executables/ictool" \
+    assets/Skylog.icon --export-image --output-file assets/linux/icon-$s.png \
+    --platform macOS --rendition Default --width $s --height $s --scale 1
+done
 ```
 
 ## Make a release
