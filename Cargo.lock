@@ -6701,7 +6701,7 @@ dependencies = [
 
 [[package]]
 name = "skylog"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "gpui",
  "gpui-kit",
@@ -6713,7 +6713,7 @@ dependencies = [
 
 [[package]]
 name = "skylog-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "criterion",
  "memchr",
