@@ -146,6 +146,9 @@ pub struct LogView {
     /// What the last frame tells about moving sideways.
     sideways: Sideways,
     frame: Option<Rc<Frame>>,
+    /// Where a press finds the log: where the last frame has it, also when
+    /// lines came since. Where it is now if it shows other lines since then.
+    on_screen: Corner,
     draw_time: Duration,
     /// Since the first click. Kept also while it selects nothing, so that a
     /// shift-click can start at the last click.
@@ -291,6 +294,13 @@ struct BottomGrab {
     /// Its left edge when it was pressed.
     left: Pixels,
     /// Where the log was when it was pressed.
+    column: ColumnPosition,
+}
+
+/// What is at the top left of the text.
+#[derive(Clone, Copy, Debug, Default)]
+struct Corner {
+    position: ScrollPosition,
     column: ColumnPosition,
 }
 
@@ -451,6 +461,7 @@ impl LogView {
             grabbed: None,
             sideways: Sideways::default(),
             frame: None,
+            on_screen: Corner::default(),
             draw_time: Duration::ZERO,
             selecting: None,
             selection_drag: None,
@@ -485,6 +496,7 @@ impl LogView {
         self.viewport.line_count = source.line_count();
         self.source = source;
         self.fit(position);
+        self.on_screen = self.corner();
         self.selecting = selecting;
         cx.notify();
     }
@@ -537,6 +549,7 @@ impl LogView {
         // The next frame fits it to the height it has then.
         self.viewport.height = place.height;
         self.fit(place.position);
+        self.on_screen = self.corner();
         self.selecting = place.selecting;
         cx.notify();
         true
@@ -1097,19 +1110,27 @@ impl LogView {
         self.selection_drag = None;
     }
 
-    /// The line and the column under the pointer, held within the rows and
-    /// the text. The column has parts, and counts from the left end of the
-    /// line. The line may be past the last one.
-    fn under(&self, at: Point<Pixels>) -> Option<(u64, f64)> {
+    /// Where the log is now. The next frame shows it there.
+    fn corner(&self) -> Corner {
+        Corner {
+            position: self.position,
+            column: self.column,
+        }
+    }
+
+    /// The line and the column under the pointer with the log at `corner`,
+    /// held within the rows and the text. The column has parts, and counts
+    /// from the left end of the line. The line may be past the last one.
+    fn under(&self, at: Point<Pixels>, corner: Corner) -> Option<(u64, f64)> {
         let frame = self.frame.as_ref()?;
         let rows = frame.bounds;
         let y = at.y.clamp(rows.top(), rows.bottom());
-        let below_top = f64::from(f32::from(y - rows.top())) + f64::from(self.position.offset);
+        let below_top = f64::from(f32::from(y - rows.top())) + f64::from(corner.position.offset);
         let lines = (below_top / f64::from(f32::from(self.style.line_height))).floor();
-        let line = self.position.line.saturating_add(lines.max(0.) as u64);
+        let line = corner.position.line.saturating_add(lines.max(0.) as u64);
         let text = frame.text;
         let x = at.x.clamp(text.left(), text.right().max(text.left()));
-        let pixels = self.pixels(self.column) + f64::from(f32::from(x - text.left()));
+        let pixels = self.pixels(corner.column) + f64::from(f32::from(x - text.left()));
         let width = self.sideways.column_width;
         let column = if width > 0. { pixels / width } else { 0. };
         Some((line, column))
@@ -1117,9 +1138,9 @@ impl LogView {
 
     /// The place nearest to the pointer. Below the last line, the end of
     /// the last line. `None` in an empty log.
-    fn place_at(&self, at: Point<Pixels>) -> Option<TextPosition> {
+    fn place_at(&self, at: Point<Pixels>, corner: Corner) -> Option<TextPosition> {
         let last = self.source.line_count().checked_sub(1)?;
-        let (line, column) = self.under(at)?;
+        let (line, column) = self.under(at, corner)?;
         let source = self.source.as_ref();
         Some(if line > last {
             selection::end_of_line(source, last)
@@ -1129,18 +1150,24 @@ impl LogView {
     }
 
     /// What the pointer selects, by `unit`.
-    fn unit_at(&self, unit: Unit, at: Point<Pixels>) -> Option<Range<TextPosition>> {
+    fn unit_at(
+        &self,
+        unit: Unit,
+        at: Point<Pixels>,
+        corner: Corner,
+    ) -> Option<Range<TextPosition>> {
         let last = self.source.line_count().checked_sub(1)?;
-        let (line, column) = self.under(at)?;
+        let (line, column) = self.under(at, corner)?;
         let word = || {
             let column = column.max(0.).floor() as u64;
             (line <= last)
                 .then(|| selection::word(self.source.as_ref(), line, column))
                 .flatten()
         };
+        let place = || self.place_at(at, corner).map(|place| place..place);
         match unit {
-            Unit::Characters => self.place_at(at).map(|place| place..place),
-            Unit::Words => word().or_else(|| self.place_at(at).map(|place| place..place)),
+            Unit::Characters => place(),
+            Unit::Words => word().or_else(place),
             Unit::Lines => Some(TextPosition::whole_line(line.min(last))),
         }
     }
@@ -1151,7 +1178,7 @@ impl LogView {
         if event.modifiers.shift
             && let Some(unit) = self.selecting.as_ref().map(|selecting| selecting.unit)
         {
-            let head = self.unit_at(unit, at);
+            let head = self.unit_at(unit, at, self.on_screen);
             if let (Some(selecting), Some(head)) = (&mut self.selecting, head) {
                 selecting.head = head;
                 selecting.hit = None;
@@ -1162,7 +1189,7 @@ impl LogView {
                 2 => Unit::Words,
                 _ => Unit::Lines,
             };
-            let Some(range) = self.unit_at(unit, at) else {
+            let Some(range) = self.unit_at(unit, at, self.on_screen) else {
                 return;
             };
             self.selecting = Some(Selecting::new(range, unit));
@@ -1172,7 +1199,7 @@ impl LogView {
             pointer: at,
             on_text: true,
         });
-        if let Some((line, _)) = self.under(at)
+        if let Some((line, _)) = self.under(at, self.on_screen)
             && line < self.source.line_count()
         {
             cx.emit(Pressed { line });
@@ -1183,7 +1210,7 @@ impl LogView {
     /// A press of the left button in the margin. Below the last line nothing
     /// happens.
     fn press_margin(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
-        if let Some((line, _)) = self.under(at)
+        if let Some((line, _)) = self.under(at, self.on_screen)
             && line < self.source.line_count()
         {
             cx.emit(MarginPressed { line });
@@ -1195,7 +1222,7 @@ impl LogView {
     fn press_number(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
         let at = event.position;
         let Some(line) = self
-            .under(at)
+            .under(at, self.on_screen)
             .filter(|&(line, _)| line < self.source.line_count())
             .map(|(line, _)| TextPosition::whole_line(line))
         else {
@@ -1238,7 +1265,7 @@ impl LogView {
         let (Some(drag), Some(selecting)) = (self.selection_drag, &self.selecting) else {
             return;
         };
-        let Some(head) = self.unit_at(selecting.unit, drag.pointer) else {
+        let Some(head) = self.unit_at(selecting.unit, drag.pointer, self.corner()) else {
             return;
         };
         if let Some(selecting) = &mut self.selecting
@@ -1571,6 +1598,7 @@ impl LogView {
             selection_is_hit: current.is_some(),
         });
         self.frame = Some(frame.clone());
+        self.on_screen = self.corner();
         frame
     }
 

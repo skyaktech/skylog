@@ -14,7 +14,7 @@
 //! and fail after `GUARD`: a guard against a hang, not a speed limit.
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     fmt::Write as _,
     fs::{self, OpenOptions},
     ops::Range,
@@ -36,7 +36,7 @@ use gpui_kit::{
 use skylog::{
     app,
     args::{Options, Start},
-    log_view::{self, Frame, LogStyle, LogView},
+    log_view::{self, Frame, LogStyle, LogView, MarginPressed, Pressed},
     main_view::{MainView, STATUS_LEFT, STATUS_RIGHT},
     status,
 };
@@ -668,6 +668,69 @@ fn ac1_dragging_in_a_log_scrolled_sideways(cx: &mut TestAppContext) {
     pane.drag(pane.at(4, 80.6), pane.at(4, 70.4));
     pane.assert_selected(Some(((4, 70), (4, 81))), "backward");
     assert_eq!(pane.copy(), &lines[4][70..81]);
+}
+
+/// Lines come while the end is kept, and the log moves sideways. The button is
+/// pressed after that, but before the next frame shows it.
+#[gpui_kit::test]
+fn ac1_a_press_before_the_next_frame_is_on_what_is_on_screen(cx: &mut TestAppContext) {
+    let mut pane = Pane::owned(long_lines(100, 300), cx);
+    let pressed = Rc::new(RefCell::new(Vec::new()));
+    let (on_line, in_margin) = (pressed.clone(), pressed.clone());
+    let view = pane.view.clone();
+    let _subscriptions = pane.cx.update(|cx| {
+        [
+            cx.subscribe(&view, move |_, event: &Pressed, _| {
+                on_line.borrow_mut().push(("line", event.line));
+            }),
+            cx.subscribe(&view, move |_, event: &MarginPressed, _| {
+                in_margin.borrow_mut().push(("margin", event.line));
+            }),
+        ]
+    });
+    pane.act(|_, cx| view.update(cx, |view, cx| view.keep_at_end(true, cx)));
+
+    // Line 93 is on screen, and 5 lines come each time.
+    let mut count = 100;
+    let mut press = |pane: &mut Pane, at: Point<Pixels>| {
+        count += 5;
+        let more: Rc<dyn LineSource> = Rc::new(Lines::new(long_lines(count, 300)));
+        pane.act(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.set_source(more, cx);
+                let column = view.column_position().column + 7;
+                view.scroll_to_column(ColumnPosition { column, offset: 0. }, cx);
+            });
+            let down = MouseDownEvent {
+                button: MouseButton::Left,
+                position: at,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            };
+            window.dispatch_event(down.to_platform_input(), cx);
+        });
+        pane.up(at, 1);
+    };
+
+    let at = pane.at(93, 4.2);
+    press(&mut pane, at);
+    // From where the click was to somewhere else.
+    pane.shift_click(pane.at(98, 14.0));
+    pane.assert_selected(Some(((93, 4), (98, 14))), "a press on the text");
+
+    let at = pane.on_number(98);
+    press(&mut pane, at);
+    assert_eq!(pane.selected(), pane.whole(98, 98), "a press on a number");
+
+    let at = pane.at(103, 14.0);
+    let margin = pane.frame(|frame| frame.marks.center().x);
+    press(&mut pane, point(margin, at.y));
+    assert_eq!(
+        *pressed.borrow(),
+        [("line", 93), ("line", 98), ("line", 98), ("margin", 103)],
+        "the lines that were pressed"
+    );
 }
 
 // AC-2
