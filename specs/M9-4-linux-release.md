@@ -23,7 +23,7 @@ This is the fourth and last spec for milestone M9. It comes after spec M9-3 is o
 - `.deb`, `.rpm`, Flatpak, Snap, and Arch's own list of packages.
 - Signing anything for Linux, and a file of checksums in the release.
 - Any change to the app, to `scripts/make-linux.sh`, to `scripts/try-linux.sh`, or to the downloads themselves.
-- Making anything faster, and a new bench. If a number misses its limit, stop and say so.
+- Making anything faster, and a new bench. The one change to a bench is the font of that of `skylog` on Linux, see Constraints and notes. If one of the eight numbers of AC-9 misses its limit, stop and say so. Another number that misses a limit goes into PLAN.md and stops nothing.
 - Publishing a release, and running `scripts/draft-release.sh`: the user does that.
 - Whether the notice of AC-7 is all that the LGPL asks: the user judges that before 0.2.0 is published.
 
@@ -143,7 +143,24 @@ What was found for this spec, at commit a555119, on 2026-12-30:
 - **The file of KDE.** gpui uses `wayland_protocols_plasma::blur` and no other part of that crate. Its code is made from `plasma-wayland-protocols/src/protocols/blur.xml`, which says `SPDX-FileCopyrightText: 2015 Martin Gräßlin`, `SPDX-FileCopyrightText: 2015 Marco Martin` and `SPDX-License-Identifier: LGPL-2.1-or-later`. The crate itself says MIT. Arch has the text of the license as `/usr/share/licenses/spdx/LGPL-2.1-or-later.txt`, in the package `licenses`. It goes into the repository as a file, so that `scripts/licenses.sh` needs no network for it and gives the same on a Mac.
 - **By hand, with spec M9-3**, on Ubuntu 26.04 on aarch64: unpacked into `~/.local`, Skylog was among the apps only after a login. An AppImage had the icon of any program in the dock. On Debian and Fedora, Skylog did not start in the trial without the loader of Vulkan and a driver. The trial passes on `archlinux:latest` with both files.
 
-Where the eight numbers of AC-9 come from: the table of spec M8-4, "Where the eight numbers come from", with `scripts/bench-linux.sh` in place of `cargo bench`. Each is the median that the bench prints, rounded to two digits that count. The files of the benches are written to `target/tmp/` on the first run: 8 GB, and a line of 100 MB.
+Where the eight numbers of AC-9 come from: the table of spec M8-4, "Where the eight numbers come from", with `scripts/bench-linux.sh` in place of `cargo bench`, on this machine. Each is the median that the bench prints, rounded to two digits that count. The files of the benches are written to `target/tmp/` on the first run: 8 GB, and a line of 100 MB.
+
+The font of the bench of `skylog`. `crates/skylog/benches/scroll.rs` asks for `Menlo`, which Linux does not have, so gpui draws with `DejaVu Sans`. That font is not of a fixed width, as the app's font always is, and row 7 then took 9.0 and 8.8 ms on this machine, against 8.3 ms. With `DejaVu Sans Mono` it took 3.2 ms, in one run. So on Linux the bench asks for `DejaVu Sans Mono`, in all its groups. On macOS it stays `Menlo`, and the numbers of the Mac hold. The image of `scripts/bench-linux.sh` has that font. This is the one change to a bench.
+
+Measured by the user on another machine, as a second look, and not for the README: on 2026-12-30, at commit a555119, with `cargo bench` and `DejaVu Sans Mono` in place of `Menlo`. AMD Ryzen 9 7900X, NVIDIA GeForce RTX 3090 Ti, Ubuntu 24.04 in a container of Docker.
+
+| Row | There | Limit |
+| --- | --- | --- |
+| 1 | 19 ms | 100 ms |
+| 2 | 0.34 s | 0.5 s |
+| 3 | 0.82 s | 1 s |
+| 4 | 0.40 s | 1 s |
+| 5 | 0.052 ms | 8 ms |
+| 6 | 0.16 s | 1 s |
+| 7 | 2.4 ms (CPU 1.79 ms and GPU 0.59 ms) | 8.3 ms |
+| 8 | 0.020 ms | 5 ms |
+
+Over a limit there, and no row of the README: `colored`, the file of 2 KB lines by a page, 10.0 ms against 8.3 ms, and the first 400 columns of the line of 100 MB in a newly opened log, 62 ms against 50 ms.
 
 Notes:
 
@@ -160,14 +177,14 @@ Checked in review and not by tests:
 
 When the code is finished, the coder does this, on this machine, and gives what was seen in the final answer:
 
-- **The numbers.** With nothing else busy on the machine: the three benches of `skylog-core` and that of `skylog`, through `scripts/bench-linux.sh`. Write the eight numbers into the second table, with the date, the processor, the graphics and the Linux. Give all eight beside their limits. If one is above its limit, or the bench of `skylog` cannot use the GPU, stop and say so: the README does not get a number that was not measured.
+- **The numbers.** With nothing else busy on the machine: the three benches of `skylog-core` and that of `skylog`, through `scripts/bench-linux.sh`. Those of `skylog-core` are done, and their numbers hold. That of `skylog` runs again, with the new font. Write the eight numbers into the second table, with the date, the processor, the graphics and the Linux. Give all eight beside their limits. If one of the eight is above its limit, or the bench of `skylog` cannot use the GPU, stop and say so: the README does not get a number that was not measured. A number that is no row of the README and is above its limit goes into PLAN.md and into the final answer, and stops nothing.
 - **The licenses.** `scripts/licenses.sh`, in a container if the Mac's tools are missing here, as for spec M9-3.
 - Never run `scripts/draft-release.sh`.
 
 Then update the docs:
 
 - README.md, `.github/release-notes.md`, CONTRIBUTING.md and AGENTS.md: as AC-9 to AC-18 tell. `Report a bug` of CONTRIBUTING.md asks for the Linux and its desktop too. `Where things are` names the new scripts.
-- PLAN.md: under "Evidence", what was measured on Linux: every median of the four benches, the machine, the commit, and how it was run. The row of M9: that the release is done with this spec, without the AUR, and what is left for the user, below. The decision `Linux by hand`: where the frame benches ran. The decision `Linux downloads`: that the Mac puts the Linux files into the draft, and that `skylog-bin` waits until the AUR takes accounts again.
+- PLAN.md: under "Evidence", what was measured on Linux: every median of the four benches, the machine, the commit, and how it was run. After it the eight numbers of the other machine, with the two that are over a limit there. `Speed` of AGENTS.md says which font the bench of `skylog` has on Linux. The row of M9: that the release is done with this spec, without the AUR, and what is left for the user, below. The decision `Linux by hand`: where the frame benches ran. The decision `Linux downloads`: that the Mac puts the Linux files into the draft, and that `skylog-bin` waits until the AUR takes accounts again.
 
 Left for the user, and the final answer says so. The day of the release of 0.2.0:
 
