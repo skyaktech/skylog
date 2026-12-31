@@ -1,5 +1,6 @@
 //! A followed file that gets shorter, and the numbers that start anew with
-//! each load. Spec M5-2, AC-1, AC-2, AC-17 and AC-18. By hand.
+//! each load. Spec M5-2, AC-1, AC-2, AC-17 and AC-18. By hand. Then a file
+//! that was empty only for a moment, as when a program saves it in place.
 
 mod follow_load_support;
 mod follow_support;
@@ -9,6 +10,8 @@ use std::fs;
 use follow_load_support::*;
 use follow_support::*;
 use skylog_core::file::{FileLog, Progress, Status};
+use skylog_core::filter::{Case, Pattern, Scan, ScanError};
+use skylog_core::source::LineSource;
 
 const SIZES: [Option<usize>; 3] = [Some(1), Some(3), None];
 
@@ -100,6 +103,77 @@ fn ac2_cut_and_written_again_before_the_look() {
             check_settled(&following, &writer, size, 1, Status::Followed, &what);
         }
     }
+}
+
+// A file that is emptied and written again: as long as before, or longer
+
+/// Line 0 is read while the file is empty. Afterwards it holds what it held
+/// before, and then `more`.
+#[track_caller]
+fn check_read_while_saved(size: Option<usize>, bytes: &[u8], more: &[u8]) {
+    let what = format!("{} bytes and {} more, {size:?}", bytes.len(), more.len());
+    let (_dir, path, mut writer) = new_file(bytes);
+    let following = follow(&path, by_hand(size));
+    settle(&following);
+    writer.cut(0);
+    assert_eq!(following.snapshot().line(0), None, "{what}: while empty");
+    writer.append(bytes);
+    writer.append(more);
+    // Not loaded again: nothing that it held has changed.
+    check_settled(&following, &writer, size, 0, Status::Followed, &what);
+}
+
+#[test]
+fn a_line_read_while_the_file_is_empty_comes_back() {
+    let bytes = varied_content(300);
+    for size in [Some(3), Some(64), None] {
+        check_read_while_saved(size, &bytes, b"");
+        check_read_while_saved(size, &bytes, b"one more\n");
+    }
+}
+
+#[test]
+fn a_line_read_while_a_file_of_two_blocks_is_empty_comes_back() {
+    let mut bytes = varied_content(300);
+    bytes.resize(bytes.len() + 5 * MIB as usize, b'x');
+    bytes.push(b'\n');
+    check_read_while_saved(None, &bytes, b"one more\n");
+}
+
+#[test]
+fn a_line_or_a_scan_that_failed_for_a_moment_is_told_of_once() {
+    guarded("a file that is saved", || {
+        let bytes = varied_content(300);
+        let (_dir, path, mut writer) = new_file(&bytes);
+        let (following, calls) = follow_noted(&path, by_hand(None));
+        settle(&following);
+        let log = following.snapshot();
+        let pattern = Pattern::text("line", Case::Sensitive).expect("a pattern");
+        let mut before = calls.wait_until_quiet();
+        for round in 1..=2 {
+            writer.cut(0);
+            if round == 1 {
+                assert_eq!(log.line(0), None, "read while the file is empty");
+            } else {
+                let failed = Scan::file(&log, &pattern).wait().err();
+                assert_eq!(failed, Some(ScanError::Unreadable));
+            }
+            writer.append(&bytes);
+            assert_eq!(log.mended(), round - 1, "before the look");
+            // The second look finds nothing new.
+            for _ in 0..2 {
+                assert_eq!(following.check().expect("look"), writer.len());
+                assert_eq!(log.mended(), round, "after the look");
+            }
+            poll_until("a call", || calls.count() > before);
+            let count = calls.wait_until_quiet();
+            assert_eq!(count, before + 1, "calls in round {round}");
+            before = count;
+        }
+        let matches = Scan::file(&log, &pattern).wait().expect("scan again");
+        assert_eq!(matches.scanned(), log.line_count());
+        check_settled(&following, &writer, None, 0, Status::Followed, "at the end");
+    });
 }
 
 // AC-17

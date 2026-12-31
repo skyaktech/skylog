@@ -13,6 +13,10 @@
 //! file shorter is not noticed. A load that runs is given up when another
 //! begins.
 //!
+//! A program that saves the file may empty it and write the same again. A look
+//! that comes only after that loads nothing, but tells of it if something
+//! could not be read meanwhile.
+//!
 //! The system tells of writes through a watcher, which only leaves a note
 //! for that thread, so that many events in a row cost one look. The folder of
 //! the path is watched for files that come and go, and the followed file
@@ -315,8 +319,9 @@ impl Follower {
             let again = Shared::load(file, self.chunk_size, generation)?;
             return Ok(self.begin(Load::new(again), status));
         }
+        let mended = shared.mend();
         let mut state = lock(&self.state);
-        let news = state.status != status;
+        let news = state.status != status || mended;
         state.status = status;
         state.news |= news;
         if shared.grow(len) || news {

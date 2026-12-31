@@ -1,4 +1,5 @@
-//! Watching, and the lines that come. Spec M5-3, AC-1 to AC-8.
+//! Watching, and the lines that come. Spec M5-3, AC-1 to AC-8. Then lines
+//! drawn while a program saves the file.
 
 use std::{
     cell::Cell,
@@ -15,8 +16,9 @@ use crate::files::{GUARD, huge_file};
 use crate::filter_ui::{Chip, Ui, cut, file, generated, keep_drop, keep_drop_line, status_text};
 use crate::find_ui::Find as _;
 use crate::follow_ui::{
-    A_SECOND, Log, MODES, WATCH, Writer, drawn_status, filtered_pane, init, init_unwatched, look,
-    on, texts_in, wait_for_text, wait_until_shown, watch, watched, window, window_on,
+    A_SECOND, Log, MODES, WATCH, Writer, drawn_status, filtered_pane, init, init_polled,
+    init_unwatched, look, on, texts_in, wait_for_text, wait_until_it_draws, wait_until_shown,
+    watch, watched, window, window_on,
 };
 use crate::scan_ui::{Mode, Scans as _, size_of};
 use crate::split_ui::{Pane, Split as _, wide, wide_line};
@@ -515,4 +517,36 @@ async fn ac8_the_window_works_while_lines_come(cx: &mut TestAppContext) {
         .await;
     writer.stop();
     wait_until_shown(&mut ui, &log.path, &[]).await;
+}
+
+// A file that is emptied and written again, with nothing changed
+
+#[gpui_kit::test]
+async fn lines_drawn_while_the_file_is_empty_come_back(cx: &mut TestAppContext) {
+    let mut bytes = keep_drop(2_000);
+    let mut log = Log::new("a.log", &bytes);
+    init_polled(cx);
+    let mut ui = window_on(Mode::Split, &log.path, &[], cx).await;
+    // It shows right after a look, so that the next one is far off.
+    log.append("drop late\n");
+    bytes.extend_from_slice(b"drop late\n");
+    ui.wait_for_status("2,001 lines").await;
+
+    // A place that was not read yet.
+    let middle = 1_000;
+    cut(&log.path, 0);
+    ui.scroll_to(middle, 0.);
+    let texts = texts_in(&mut ui, Pane::Upper);
+    assert_eq!(texts.get(&(middle + 1)).map(String::as_str), Some(""));
+    fs::write(&log.path, &bytes).expect("write the file again");
+
+    // Nothing was loaded again: the pane is where it was.
+    let (view, line) = (ui.view(), keep_drop_line(middle));
+    wait_until_it_draws(&mut ui, "the line", |_, cx| {
+        let rows = view.read(cx).frame().map_or(&[][..], |frame| &frame.rows);
+        rows.iter()
+            .any(|row| row.text.iter().any(|piece| *piece.text.text == *line))
+    });
+    assert_eq!(ui.position(), (middle, 0.));
+    assert_at_rest(&mut ui, "after the file was saved");
 }
