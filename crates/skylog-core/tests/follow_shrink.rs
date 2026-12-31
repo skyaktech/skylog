@@ -229,6 +229,37 @@ fn a_file_cut_after_the_look_and_written_longer_before_it_is_indexed_is_loaded()
     check_settled(&following, &writer, None, 1, Status::Missing, "after");
 }
 
+/// What the look found is cut before it is indexed, and written again as it was
+/// once the indexing has ended there. All that is indexed is right then, and
+/// only what comes after it is missing.
+#[test]
+fn a_file_whose_end_was_gone_only_while_it_was_indexed_is_loaded() {
+    let (first, more) = (varied_content(300), varied_content(100));
+    let (_dir, path, mut writer) = new_file(&first);
+    let gate = Arc::new(Gate::default());
+    let passed = Arc::clone(&gate);
+    let following = follow_with(&path, by_hand(None), move || passed.pass());
+    settle(&following);
+    let hold = gate.close();
+    writer.append(&more);
+    // Its status changes too, which is told before the lines are indexed.
+    fs::remove_file(&path).expect("delete the file");
+    assert_eq!(following.check().expect("look"), writer.len());
+    hold.wait_for_the_call();
+    let left = first.len() + 1_100;
+    writer.cut(left);
+    hold.go_on();
+    poll_until("the indexing to end at the cut", || {
+        following.progress().indexed == left as u64
+    });
+    writer.append(&more[1_100..]);
+    poll_until("another load", || {
+        following.check().expect("look");
+        following.snapshot().generation() == 1
+    });
+    check_settled(&following, &writer, None, 1, Status::Missing, "after");
+}
+
 /// Its length is 4,096, and it has some dozen bytes, which never change. macOS
 /// has no such file.
 #[cfg(target_os = "linux")]
