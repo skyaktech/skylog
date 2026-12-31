@@ -68,7 +68,7 @@ use crate::{
     highlighters, instance,
     log_view::{
         Highlight, Hits, LeftEnd, LogStyle, LogView, MarginPressed, Place, Pressed, Selecting,
-        Strips,
+        Strips, copy_limit,
     },
     news::News,
     rule_store::Rules,
@@ -3896,10 +3896,13 @@ fn subscribe_copy_failed(
 ) -> Subscription {
     cx.subscribe_in(view, window, |_, _, error: &CopyError, window, cx| {
         let reason = match error {
-            CopyError::TooLarge => "The selection is larger than 100 MB.",
-            CopyError::Unreadable => "Some of the lines can no longer be read.",
+            CopyError::TooLarge => {
+                let megabytes = copy_limit(cx.compositor_name()) / 1_000_000;
+                format!("The selection is larger than {megabytes} MB.")
+            }
+            CopyError::Unreadable => "Some of the lines can no longer be read.".into(),
         };
-        alert("Cannot copy".into(), reason.into(), window, cx);
+        alert("Cannot copy".into(), reason, window, cx);
     })
 }
 

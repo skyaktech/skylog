@@ -1839,6 +1839,16 @@ async fn ac15_a_selection_larger_than_100_mb_is_not_copied(cx: &mut TestAppConte
     assert_eq!(ui.clipboard().as_deref(), Some(SENTINEL));
 }
 
+/// gpui tells the name of the display. X11 takes a text of 16 MiB at most.
+#[test]
+fn ac15_on_x11_a_selection_larger_than_16_mb_is_not_copied() {
+    assert_eq!(log_view::copy_limit("X11"), 16_000_000);
+    // The last is macOS, and a window of a test.
+    for display in ["Wayland", ""] {
+        assert_eq!(log_view::copy_limit(display), 100_000_000, "{display:?}");
+    }
+}
+
 #[gpui_kit::test]
 async fn ac16_lines_that_can_no_longer_be_read_are_not_copied(cx: &mut TestAppContext) {
     // 600,000 lines of 12 bytes: more than the 4 MiB read at a time, so the

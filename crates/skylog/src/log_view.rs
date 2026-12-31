@@ -105,6 +105,18 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
+/// The most bytes Cmd-C copies on a display, by the name gpui gives it.
+///
+/// On X11, gpui sends a copied text in one request, which can have 16 MiB. With
+/// a larger one the clipboard gives nothing, and no copy works after it.
+pub fn copy_limit(display: &str) -> usize {
+    if display == "X11" {
+        16_000_000
+    } else {
+        COPY_LIMIT
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct LogStyle {
     /// Must be monospaced.
@@ -1336,6 +1348,7 @@ impl LogView {
             return;
         };
         let source = self.source.clone();
+        let limit = copy_limit(cx.compositor_name());
         let latest = cx.default_global::<LatestCopy>();
         latest.0 += 1;
         let this_copy = latest.0;
@@ -1344,7 +1357,7 @@ impl LogView {
         // another log is shown meanwhile.
         let view = cx.entity();
         cx.spawn(async move |_, cx| {
-            let mut copying = Copying::new(range, COPY_LIMIT);
+            let mut copying = Copying::new(range, limit);
             let outcome = loop {
                 let started = Instant::now();
                 let mut outcome = None;
