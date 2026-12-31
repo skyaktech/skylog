@@ -1,7 +1,7 @@
 ---
 id: 83
 title: A search after Cmd-F starts from the selection that the find bar covers
-status: approved     # draft | approved | implemented
+status: implemented  # draft | approved | implemented
 ui: false            # true = user-facing change, QA step runs
 risk: low            # low | medium | high (informs who merges, and how carefully)
 source: https://github.com/skyaktech/skylog/issues/83
