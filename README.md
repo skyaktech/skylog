@@ -192,7 +192,7 @@ A tab that is not in front goes on: its file is indexed and watched, its chips l
 
 ## Session
 
-Skylog starts with what the window had last time: its size and its place, the tabs with their files, in their order, and the one that was in front. Each tab has its chips again, which look at the whole file anew, `Filter in Place`, `Follow`, the marks and the top line of each pane. A pane goes there once that line is read, unless it was scrolled before. Files on the command line that the session does not have get tabs after those, and the last one given comes to the front.
+Skylog starts with what the window had last time: its size, on a Mac also its place, the tabs with their files, in their order, and the one that was in front. Each tab has its chips again, which look at the whole file anew, `Filter in Place`, `Follow`, the marks and the top line of each pane. A pane goes there once that line is read, unless it was scrolled before. Files on the command line that the session does not have get tabs after those, and the last one given comes to the front.
 
 Not kept are selections, the sideways place, the find bar, what is typed in the filter field and the border between the panes. Marks of more than 10,000 separate ranges are not kept either, nor are generated logs.
 
@@ -211,7 +211,7 @@ One Skylog runs for a session. A second start hands its files to it and ends at 
 
 ## Filter
 
-The bar above the log turns a text into a chip. A chip includes the lines it matches, or excludes them. The lines that pass are those that match at least one include chip, without those that match an exclude chip. `Regex` makes the text a regular expression, `Match case` tells upper and lower case apart. A chip with `Match case` shows `Aa` after its text. Each chip shows how many lines match it, with `…` while it is still looking, and a bar along its bottom edge that tells how far it is. The status bar tells it for all of them, `Filtering 42%`, for the chip that is least far. A chip that is off does not look, and goes on from where it was when it is on again.
+The bar above the log turns a text into a chip. A chip includes the lines it matches, or excludes them. The lines that pass are those that match at least one include chip, or all if no include chip is on, without those that match an exclude chip. `Regex` makes the text a regular expression, `Match case` tells upper and lower case apart. A chip with `Match case` shows `Aa` after its text. Each chip shows how many lines match it, with `…` while it is still looking, and a bar along its bottom edge that tells how far it is. The status bar tells it for all of them, `Filtering 42%`, for the chip that is least far. A chip that is off does not look, and goes on from where it was when it is on again.
 
 `Stop Filtering` in the Filter menu, or Cmd-., stops the chips that are still looking. They keep what they found, with `(stopped)` after their number, and so do the lines shown. `Continue Filtering`, the same item and key then, lets them go on from where they stopped.
 
@@ -229,7 +229,7 @@ In the upper pane, the scrollbar at the right also shows where the lines that pa
 
 ## Find
 
-Cmd-F shows a bar below the log. What is typed there is searched at once, from where the log is, and every hit on screen gets a color, in both panes. The hit that the search went to is selected and has a color of its own. `Regex` and `Match case` do the same as for a filter. Text that is selected within one line goes into the field.
+Cmd-F shows a bar below the log. What is typed there is searched at once, from where the log is, and every hit on screen gets a color, in both panes. The hit that the search went to is selected and has a color of its own. `Regex` and `Match case` do the same as for a filter. Characters or words that are selected within one line go into the field, whole lines do not.
 
 With two panes, the one that had the keys last is searched. Only the lines it shows are: all of them in the upper pane, those that pass in the lower one, or in the only one with `Filter in Place`. The other pane shows the line of the hit, too, as after a click.
 
@@ -275,13 +275,13 @@ Skylog watches the file it shows. Lines that a program appends appear by themsel
 
 When the file is cut, written anew or replaced, as when logs are rotated, the new content is shown from its first line, or at its end with `Follow`. The chips, the find bar and the mode stay. While no file is at the path, the status bar shows `File is gone`, and the lines stay on screen. It also tells when what came there cannot be shown: a folder, a file in UTF-16, or one without permission to read.
 
-The window follows the light and dark mode of macOS, also when it changes while Skylog runs. It cannot get smaller than 480 by 320 pixels.
+The window follows the light and dark mode of macOS, also when it changes while Skylog runs. It cannot get smaller than 480 by 320 pixels, or 480 by 354 on Linux.
 
 ## Limits
 
 - Skylog reads UTF-8, and shows what is not valid as replacement characters. For a file in UTF-16 it says that it cannot read it yet.
 - Regular expressions have no lookaround.
-- A filter looks at the first 4 MiB of a line.
+- Filters, the find bar and highlighters look only at the first 4 MiB of a line.
 - There can be 32 highlighter rules, in eight colors.
 - Watching a file cannot be switched off, and how often it is checked cannot be set.
 - A followed file that is rewritten in place is loaded again only if it gets shorter, or if its first 1,024 bytes or the last 1,024 of what was read change.
