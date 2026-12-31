@@ -60,6 +60,23 @@ fn a_mistake_fails_and_says_why() {
     assert!(message.contains(USAGE));
 }
 
+/// As in `skylog --help | head -1`.
+#[test]
+fn a_reader_that_is_gone_is_no_panic() {
+    let gone = || {
+        let (reader, writer) = std::io::pipe().expect("a pipe");
+        drop(reader);
+        writer
+    };
+    let home = temp_dir();
+    let skylog = || command(env!("CARGO_BIN_EXE_skylog"), home.path());
+    let output = skylog().arg("--help").stdout(gone()).output().unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let output = skylog().arg("--follow").stderr(gone()).output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+}
+
 /// As a file system that is not of a Mac may have it.
 #[test]
 fn an_argument_that_is_not_text_is_no_panic() {

@@ -2,6 +2,7 @@
 
 use std::{
     env,
+    io::{self, Write as _},
     path::{self, Path},
     process::ExitCode,
     time::Duration,
@@ -119,7 +120,10 @@ pub fn run(mut options: Options) -> ExitCode {
     // gpui would run on without a window.
     let is_set = |name| var(name).is_some_and(|value| !value.is_empty());
     if cfg!(target_os = "linux") && !is_set("WAYLAND_DISPLAY") && !is_set("DISPLAY") {
-        eprintln!("skylog: no display to open a window on: set WAYLAND_DISPLAY or DISPLAY");
+        let _ = writeln!(
+            io::stderr(),
+            "skylog: no display to open a window on: set WAYLAND_DISPLAY or DISPLAY"
+        );
         return ExitCode::FAILURE;
     }
     let application = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
@@ -149,7 +153,7 @@ pub fn run(mut options: Options) -> ExitCode {
         let window = open(options, cx);
         cx.spawn(async move |cx| {
             if let Err(error) = window.await {
-                eprintln!("skylog: cannot open a window: {error:#}");
+                let _ = writeln!(io::stderr(), "skylog: cannot open a window: {error:#}");
                 cx.update(|cx| instance::quit(cx));
             }
         })
@@ -478,7 +482,7 @@ fn start_bench(
     view.update(cx, |view, cx| view.scroll_to(middle, cx));
     bench::run(view, duration, window, |results, cx| {
         for (name, times) in results {
-            println!("{name}: {times}");
+            let _ = writeln!(io::stdout(), "{name}: {times}");
         }
         cx.quit();
     });
@@ -487,7 +491,10 @@ fn start_bench(
     let timer = cx.background_executor().timer(duration + BENCH_GRACE);
     cx.spawn(async move |_| {
         timer.await;
-        eprintln!("skylog: too few frames to measure. Is the window visible?");
+        let _ = writeln!(
+            io::stderr(),
+            "skylog: too few frames to measure. Is the window visible?"
+        );
         // Not `quit`, which would report success.
         std::process::exit(1);
     })

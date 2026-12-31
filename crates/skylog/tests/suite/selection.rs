@@ -14,7 +14,7 @@
 //! and fail after `GUARD`: a guard against a hang, not a speed limit.
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     fmt::Write as _,
     fs::{self, OpenOptions},
     ops::Range,
@@ -30,13 +30,15 @@ use gpui_kit::{
     MouseMoveEvent, MouseUpEvent, OwnedMenuItem, ParentElement as _, Pixels, Point, Render, Role,
     ScrollDelta, Styled as _, TestAppContext, Window,
     base::{Root, test_support::texts},
-    black, div, font, point, px, size,
+    black,
+    component::input::{Input, InputState},
+    div, font, point, px, size,
     test::{TestAppContextExt as _, TestEventExt as _, TestQueryExt as _, TestWindowExt as _},
 };
 use skylog::{
     app,
     args::{Options, Start},
-    log_view::{self, Frame, LogStyle, LogView},
+    log_view::{self, Frame, LogStyle, LogView, MarginPressed, Pressed},
     main_view::{MainView, STATUS_LEFT, STATUS_RIGHT},
     status,
 };
@@ -668,6 +670,69 @@ fn ac1_dragging_in_a_log_scrolled_sideways(cx: &mut TestAppContext) {
     pane.drag(pane.at(4, 80.6), pane.at(4, 70.4));
     pane.assert_selected(Some(((4, 70), (4, 81))), "backward");
     assert_eq!(pane.copy(), &lines[4][70..81]);
+}
+
+/// Lines come while the end is kept, and the log moves sideways. The button is
+/// pressed after that, but before the next frame shows it.
+#[gpui_kit::test]
+fn ac1_a_press_before_the_next_frame_is_on_what_is_on_screen(cx: &mut TestAppContext) {
+    let mut pane = Pane::owned(long_lines(100, 300), cx);
+    let pressed = Rc::new(RefCell::new(Vec::new()));
+    let (on_line, in_margin) = (pressed.clone(), pressed.clone());
+    let view = pane.view.clone();
+    let _subscriptions = pane.cx.update(|cx| {
+        [
+            cx.subscribe(&view, move |_, event: &Pressed, _| {
+                on_line.borrow_mut().push(("line", event.line));
+            }),
+            cx.subscribe(&view, move |_, event: &MarginPressed, _| {
+                in_margin.borrow_mut().push(("margin", event.line));
+            }),
+        ]
+    });
+    pane.act(|_, cx| view.update(cx, |view, cx| view.keep_at_end(true, cx)));
+
+    // Line 93 is on screen, and 5 lines come each time.
+    let mut count = 100;
+    let mut press = |pane: &mut Pane, at: Point<Pixels>| {
+        count += 5;
+        let more: Rc<dyn LineSource> = Rc::new(Lines::new(long_lines(count, 300)));
+        pane.act(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.set_source(more, cx);
+                let column = view.column_position().column + 7;
+                view.scroll_to_column(ColumnPosition { column, offset: 0. }, cx);
+            });
+            let down = MouseDownEvent {
+                button: MouseButton::Left,
+                position: at,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            };
+            window.dispatch_event(down.to_platform_input(), cx);
+        });
+        pane.up(at, 1);
+    };
+
+    let at = pane.at(93, 4.2);
+    press(&mut pane, at);
+    // From where the click was to somewhere else.
+    pane.shift_click(pane.at(98, 14.0));
+    pane.assert_selected(Some(((93, 4), (98, 14))), "a press on the text");
+
+    let at = pane.on_number(98);
+    press(&mut pane, at);
+    assert_eq!(pane.selected(), pane.whole(98, 98), "a press on a number");
+
+    let at = pane.at(103, 14.0);
+    let margin = pane.frame(|frame| frame.marks.center().x);
+    press(&mut pane, point(margin, at.y));
+    assert_eq!(
+        *pressed.borrow(),
+        [("line", 93), ("line", 98), ("line", 98), ("margin", 103)],
+        "the lines that were pressed"
+    );
 }
 
 // AC-2
@@ -1490,6 +1555,68 @@ fn ac17_only_the_later_of_two_cmd_c_counts(cx: &mut TestAppContext) {
     assert_eq!(pane.clipboard(), Some(expected));
 }
 
+/// A window with nothing but a text field.
+struct Field {
+    input: Entity<InputState>,
+}
+
+impl Render for Field {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(Input::new(&self.input))
+    }
+}
+
+/// Copies all of a log, then presses `keys` in a field with the text `typed`
+/// before that is done. Returns what the clipboard has once it is done.
+fn copy_then_press_in_a_field(keys: &[&str], cx: &mut TestAppContext) -> Option<String> {
+    let log = SyntheticLog::new(100_000);
+    let mut pane = Pane::new(log, cx);
+    pane.set_clipboard(SENTINEL);
+    let field = pane.cx.open_window(size(px(300.), px(100.)), |window, cx| {
+        let input = cx.new(|cx| InputState::new(window, cx));
+        input.update(cx, |input, cx| {
+            input.set_value("typed", window, cx);
+            input.focus(window, cx);
+        });
+        let host = cx.new(|_| Field { input });
+        Root::new(host, window, cx)
+    });
+    pane.press("secondary-a");
+    pane.press("secondary-c");
+    for key in keys {
+        pane.cx
+            .update_window(field.into(), |_, window, cx| {
+                window.render_frame(cx);
+                window.press(key, cx);
+            })
+            .expect("the window with the field is open");
+    }
+    // Copying holds the lines it reads until it is done or gives up.
+    let copied = Rc::downgrade(&pane.source);
+    pane.set_source(SyntheticLog::new(1));
+    pane.wait_until("copying to end", |_| copied.strong_count() == 0);
+    pane.clipboard()
+}
+
+#[gpui_kit::test]
+fn ac17_a_later_copy_in_a_text_field_counts(cx: &mut TestAppContext) {
+    let clipboard = copy_then_press_in_a_field(&["secondary-a", "secondary-c"], cx);
+    assert_eq!(clipboard.map(|text| text.len()), Some("typed".len()));
+}
+
+#[gpui_kit::test]
+fn ac17_a_later_cut_in_a_text_field_counts(cx: &mut TestAppContext) {
+    let clipboard = copy_then_press_in_a_field(&["secondary-a", "secondary-x"], cx);
+    assert_eq!(clipboard.map(|text| text.len()), Some("typed".len()));
+}
+
+/// It copies nothing, so the one before is still the last.
+#[gpui_kit::test]
+fn ac17_cmd_c_in_a_text_field_with_nothing_selected_does_not_count(cx: &mut TestAppContext) {
+    let clipboard = copy_then_press_in_a_field(&["secondary-c"], cx).expect("a text");
+    assert!(clipboard.len() > 1_000_000, "{} bytes", clipboard.len());
+}
+
 // AC-19
 
 /// A line of more than 10 MB: `000000000:000000001:…`, then `|END`.
@@ -1837,6 +1964,16 @@ async fn ac15_a_selection_larger_than_100_mb_is_not_copied(cx: &mut TestAppConte
     assert_eq!(text, "The selection is larger than 100 MB.");
     ui.idle(30).await;
     assert_eq!(ui.clipboard().as_deref(), Some(SENTINEL));
+}
+
+/// gpui tells the name of the display. X11 takes a text of 16 MiB at most.
+#[test]
+fn ac15_on_x11_a_selection_larger_than_16_mb_is_not_copied() {
+    assert_eq!(log_view::copy_limit("X11"), 16_000_000);
+    // The last is macOS, and a window of a test.
+    for display in ["Wayland", ""] {
+        assert_eq!(log_view::copy_limit(display), 100_000_000, "{display:?}");
+    }
 }
 
 #[gpui_kit::test]

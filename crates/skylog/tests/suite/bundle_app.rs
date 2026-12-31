@@ -1,6 +1,6 @@
 //! The script that makes `Skylog.app`, and the files of the bundle. Spec M8-2,
-//! AC-1 to AC-7. No test here may run the script without `SKYLOG_BINARY`: it
-//! would build a release.
+//! AC-1 to AC-7. No test here may run the script of this repository without
+//! `SKYLOG_BINARY`: it would build a release.
 
 #[cfg(target_os = "macos")]
 use std::process::Stdio;
@@ -252,6 +252,81 @@ fn m8_2_ac6_a_folder_as_the_binary() {
     let folder = dir.path().join("a-folder");
     fs::create_dir(&folder).unwrap();
     assert_no_binary(&folder);
+}
+
+// What cargo builds
+
+/// A small repository with the script and what it needs, whose `skylog` only
+/// prints its version.
+#[cfg(target_os = "macos")]
+fn small_repository() -> TempDir {
+    let dir = temp_dir();
+    let write = |name: &str, bytes: &[u8]| {
+        let path = dir.path().join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+    };
+    let mut names: Vec<String> = files_under(&repository().join("assets/Skylog.icon"))
+        .into_iter()
+        .map(|name| format!("assets/Skylog.icon/{name}"))
+        .collect();
+    names.extend(["assets/Info.plist", "LICENSE", "THIRD-PARTY-LICENSES.txt"].map(str::to_owned));
+    for name in names {
+        write(&name, &fs::read(repository().join(&name)).unwrap());
+    }
+    // Copied, as it has to stay a program.
+    let script = "scripts/make-app.sh";
+    fs::create_dir(dir.path().join("scripts")).unwrap();
+    fs::copy(repository().join(script), dir.path().join(script)).unwrap();
+    write(
+        "skylog/Cargo.toml",
+        b"[package]\nname = \"skylog\"\nversion.workspace = true\nedition = \"2024\"\n",
+    );
+    write(
+        "skylog/src/main.rs",
+        b"fn main() { println!(\"{}\", env!(\"CARGO_PKG_VERSION\")) }\n",
+    );
+    dir
+}
+
+/// Builds `version` in a small repository with the real cargo, for `target` if
+/// one is set, and gives what the program in the bundle prints.
+#[cfg(target_os = "macos")]
+#[track_caller]
+fn build(repo: &TempDir, version: &str, target: Option<&str>) -> String {
+    let root = repo.path();
+    let manifest = format!(
+        "[workspace]\nmembers = [\"skylog\"]\nresolver = \"3\"\n\n[workspace.package]\nversion = \"{version}\"\n"
+    );
+    fs::write(root.join("Cargo.toml"), manifest).unwrap();
+    let lock = format!("version = 4\n\n[[package]]\nname = \"skylog\"\nversion = \"{version}\"\n");
+    fs::write(root.join("Cargo.lock"), lock).unwrap();
+
+    let mut command = Command::new(root.join("scripts/make-app.sh"));
+    command
+        .env_remove(BINARY)
+        .env_remove("CARGO_BUILD_TARGET")
+        .stdin(Stdio::null());
+    if let Some(target) = target {
+        command.env("CARGO_BUILD_TARGET", target);
+    }
+    let folder = root.join("out");
+    assert_made(&run(command.arg(&folder)), &folder);
+    let program = folder.join(NAME).join("Contents/MacOS/skylog");
+    let output = tool(program.to_str().unwrap(), [] as [&str; 0]);
+    let told = String::from_utf8(output.stdout).expect("a version");
+    told.trim().to_owned()
+}
+
+/// With a target in the settings of cargo, the binary gets to another folder.
+/// The one of an earlier build is still where it was.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_bundle_has_what_was_just_built() {
+    let repo = small_repository();
+    assert_eq!(build(&repo, "1.2.3", None), "1.2.3");
+    let target = format!("{}-apple-darwin", std::env::consts::ARCH);
+    assert_eq!(build(&repo, "1.2.4", Some(&target)), "1.2.4");
 }
 
 /// Asserts that the script does not take `args`, tells how it is called and

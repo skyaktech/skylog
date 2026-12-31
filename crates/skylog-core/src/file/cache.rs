@@ -19,18 +19,10 @@ pub(super) struct BlockCache {
     capacity: usize,
 }
 
-/// A block, and how many bytes were asked for when it was read. It has fewer
-/// if the file was cut.
-#[derive(Clone, Debug)]
-struct Cached {
-    block: Block,
-    asked: usize,
-}
-
 #[derive(Debug, Default)]
 struct Blocks {
     /// Block number to the block and when it was last used.
-    by_number: HashMap<u64, (Cached, u64)>,
+    by_number: HashMap<u64, (Block, u64)>,
     /// When each block was last used, to its number.
     by_use: BTreeMap<u64, u64>,
     clock: u64,
@@ -44,28 +36,24 @@ impl BlockCache {
         }
     }
 
-    /// The block `number`, from the cache or else from `read`, which asks for
-    /// `asked` bytes. The one in the cache is not enough if fewer than
-    /// `needed` were asked for: the file has grown since. The lock is not
-    /// held while reading, so that other threads can look up meanwhile.
+    /// The block `number`, from the cache or else from `read`. The one in the
+    /// cache is not enough if it has fewer than `needed` bytes: the file has
+    /// grown since, or was cut for a moment. The lock is not held while
+    /// reading, so that other threads can look up meanwhile.
     pub fn get_or_read(
         &self,
         number: u64,
         needed: usize,
-        asked: usize,
         read: impl FnOnce() -> Option<Block>,
     ) -> Option<Block> {
-        if let Some(cached) = self.lock().get(number)
-            && cached.asked >= needed
+        if let Some(block) = self.lock().get(number)
+            && block.len() >= needed
         {
-            return Some(cached.block);
+            return Some(block);
         }
         let block = read()?;
-        let cached = Cached {
-            block: Arc::clone(&block),
-            asked,
-        };
-        self.lock().insert(number, cached, self.capacity);
+        self.lock()
+            .insert(number, Arc::clone(&block), self.capacity);
         Some(block)
     }
 
@@ -80,16 +68,16 @@ impl Blocks {
         self.clock
     }
 
-    fn get(&mut self, number: u64) -> Option<Cached> {
+    fn get(&mut self, number: u64) -> Option<Block> {
         let now = self.tick();
-        let (cached, used) = self.by_number.get_mut(&number)?;
+        let (block, used) = self.by_number.get_mut(&number)?;
         self.by_use.remove(used);
         *used = now;
         self.by_use.insert(now, number);
-        Some(cached.clone())
+        Some(Arc::clone(block))
     }
 
-    fn insert(&mut self, number: u64, block: Cached, capacity: usize) {
+    fn insert(&mut self, number: u64, block: Block, capacity: usize) {
         let now = self.tick();
         if let Some((_, used)) = self.by_number.insert(number, (block, now)) {
             self.by_use.remove(&used);

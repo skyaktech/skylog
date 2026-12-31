@@ -24,6 +24,7 @@ use crate::linux_bar::{
 use crate::linux_ui::ROW;
 use crate::scan_ui::Mode;
 use crate::session_ui::{Kept, Sessions as _, first_app, start};
+use crate::split_ui::Split as _;
 use crate::tabs_ui::{OPEN_KEY, Tabs as _, log_files, tabs};
 
 /// Asserts that `row` has the seven titles, in order, from its left end, and
@@ -289,4 +290,48 @@ async fn m9_2_ac9_the_button_to_close_keeps_the_session_and_quits(cx: &mut TestA
 
     let mut later = start(&kept.path, cx).await;
     later.wait_until_back(&paths, 1, &[], "started again").await;
+}
+
+/// As the button of a title bar that the desktop draws does.
+#[gpui_kit::test]
+async fn m9_2_ac9_the_button_to_close_works_while_a_dialog_is_shown(cx: &mut TestAppContext) {
+    let (_dir, _, mut ui) = tabs(1, cx).await;
+    ui.draw_title_bar_by(CLIENT);
+    ui.press("secondary-l");
+    ui.settle();
+    assert_eq!(ui.dialogs(), 1, "Go to Line is shown");
+    let Ui {
+        cx: mut app,
+        window,
+        main,
+    } = ui;
+    drop(main);
+    let click = app.update_window(window, |_, window, cx| {
+        window.within(TITLE_BAR).click("close", cx);
+    });
+    click.expect("the window is open");
+    app.run_until_parked();
+    assert!(
+        !app.windows().contains(&window),
+        "the window is still there"
+    );
+}
+
+#[gpui_kit::test]
+async fn m9_2_ac7_the_title_bar_stays_while_a_dialog_is_shown(cx: &mut TestAppContext) {
+    let (_dir, _, mut ui) = tabs(2, cx).await;
+    ui.draw_title_bar_by(CLIENT);
+    ui.press("secondary-l");
+    ui.settle();
+    assert_title_bar(&mut ui, CLIENT, "with a dialog");
+    // The dialog keeps the keys: no menu opens over it.
+    ui.click_title("Go");
+    assert!(ui.open_menus().is_empty(), "a menu is open");
+    assert_eq!(ui.dialogs(), 1, "the dialogs after a click on a menu");
+    ui.press("escape");
+    ui.settle();
+    assert_eq!(ui.dialogs(), 0, "the dialogs after Escape");
+    assert_title_bar(&mut ui, CLIENT, "after the dialog");
+    ui.choose_item("Window", "Show Next Tab");
+    ui.assert_tabs(&["a.log", "b.log"], 0, "after the item");
 }

@@ -12,6 +12,7 @@ use std::{
         net::{SocketAddr, UnixListener, UnixStream},
     },
     path::{Path, PathBuf},
+    process,
     sync::{
         Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
@@ -141,9 +142,20 @@ pub fn claim(folder: &Path, request: &Request, patience: Duration) -> Claim {
 /// Whether the path tells of a file that this process has open, as that of
 /// `skylog <(command)` does. In another process it is another file, or none.
 pub fn is_of_this_process(path: &Path) -> bool {
-    ["/dev/fd", "/dev/stdin", "/dev/stdout", "/dev/stderr"]
-        .iter()
-        .any(|own| path.starts_with(own))
+    // Linux has all that is of a process in `/proc`, and zsh names it there.
+    // Under its number the file is gone once this process has ended.
+    let by_number = format!("/proc/{}", process::id());
+    [
+        "/dev/fd",
+        "/dev/stdin",
+        "/dev/stdout",
+        "/dev/stderr",
+        "/proc/self",
+        "/proc/thread-self",
+        &by_number,
+    ]
+    .iter()
+    .any(|own| path.starts_with(own))
 }
 
 /// `None` if a path is not text, or means nothing to another process.

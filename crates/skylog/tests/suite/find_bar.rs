@@ -98,6 +98,30 @@ async fn ac2_find_next_and_find_previous(cx: &mut TestAppContext) {
     ui.wait_hit(Pane::Upper, 4, 10..15, "Find Previous").await;
 }
 
+/// As its keys do. AC-18 of spec M2-3 and AC-3 of spec M9-2.
+#[gpui_kit::test]
+async fn copy_and_select_all_act_on_the_field_that_has_the_keys(cx: &mut TestAppContext) {
+    let (_dir, mut ui) = table(Mode::Split, cx).await;
+    for (key, label) in [("secondary-alt-f", "Filter"), ("secondary-f", "Find")] {
+        ui.press(key);
+        ui.type_text("abc");
+        ui.press("secondary-a");
+        ui.set_clipboard("before");
+        ui.menu("Edit", "Copy");
+        let copied = ui.cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(copied.as_deref(), Some("abc"), "{label}: Copy");
+        // Nothing is selected any more.
+        ui.press("end");
+        ui.menu("Edit", "Select All");
+        ui.type_text("d");
+        assert_eq!(
+            ui.read(|window, _| text_field(window, label)),
+            Some(("d".to_string(), true)),
+            "{label}: typed after Select All"
+        );
+    }
+}
+
 // AC-3
 
 #[gpui_kit::test]

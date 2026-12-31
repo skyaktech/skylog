@@ -28,7 +28,7 @@ use skylog_core::{
     ticks::{self, Lines},
 };
 
-use crate::keys::system_key;
+use crate::keys::{copies_in_a_field, system_key};
 
 actions!(
     log_view,
@@ -105,6 +105,18 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
+/// The most bytes Cmd-C copies on a display, by the name gpui gives it.
+///
+/// On X11, gpui sends a copied text in one request, which can have 16 MiB. With
+/// a larger one the clipboard gives nothing, and no copy works after it.
+pub fn copy_limit(display: &str) -> usize {
+    if display == "X11" {
+        16_000_000
+    } else {
+        COPY_LIMIT
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct LogStyle {
     /// Must be monospaced.
@@ -146,6 +158,9 @@ pub struct LogView {
     /// What the last frame tells about moving sideways.
     sideways: Sideways,
     frame: Option<Rc<Frame>>,
+    /// Where a press finds the log: where the last frame has it, also when
+    /// lines came since. Where it is now if it shows other lines since then.
+    on_screen: Corner,
     draw_time: Duration,
     /// Since the first click. Kept also while it selects nothing, so that a
     /// shift-click can start at the last click.
@@ -250,7 +265,8 @@ struct SelectionDrag {
     on_text: bool,
 }
 
-/// Which Cmd-C was pressed last, in the whole app. Only that one copies.
+/// Which Cmd-C was pressed last, in the whole app. Only that one copies. One in
+/// a text field counts while a log is being copied.
 #[derive(Default)]
 struct LatestCopy(u64);
 
@@ -278,8 +294,10 @@ enum Grab {
 struct RightGrab {
     /// How far below its top edge it is held.
     at: Pixels,
-    /// After a press on a tick: where the pointer is, until it moves up or
-    /// down. The log does not move until then.
+    /// How high the pointer was when the log last went to it. The log does
+    /// not move until the pointer goes up or down from there: lines that came
+    /// have made the thumb shorter, and it would jump. `None` for a press that
+    /// has yet to move the log.
     still: Option<Pixels>,
 }
 
@@ -291,6 +309,13 @@ struct BottomGrab {
     /// Its left edge when it was pressed.
     left: Pixels,
     /// Where the log was when it was pressed.
+    column: ColumnPosition,
+}
+
+/// What is at the top left of the text.
+#[derive(Clone, Copy, Debug, Default)]
+struct Corner {
+    position: ScrollPosition,
     column: ColumnPosition,
 }
 
@@ -420,7 +445,8 @@ pub struct Row {
 pub struct Piece {
     /// The column of its first character.
     pub column: u64,
-    /// Its left edge in window coordinates.
+    /// Where it is painted from, in window coordinates: its left edge, or
+    /// left of it where text goes from right to left.
     pub left: Pixels,
     pub text: ShapedLine,
 }
@@ -450,6 +476,7 @@ impl LogView {
             grabbed: None,
             sideways: Sideways::default(),
             frame: None,
+            on_screen: Corner::default(),
             draw_time: Duration::ZERO,
             selecting: None,
             selection_drag: None,
@@ -484,6 +511,7 @@ impl LogView {
         self.viewport.line_count = source.line_count();
         self.source = source;
         self.fit(position);
+        self.on_screen = self.corner();
         self.selecting = selecting;
         cx.notify();
     }
@@ -536,6 +564,7 @@ impl LogView {
         // The next frame fits it to the height it has then.
         self.viewport.height = place.height;
         self.fit(place.position);
+        self.on_screen = self.corner();
         self.selecting = place.selecting;
         cx.notify();
         true
@@ -1069,11 +1098,13 @@ impl LogView {
             return;
         };
         let Some(thumb) = frame.thumb else { return };
-        if grab.still == Some(y) {
+        // While it is kept at its end, only a way up leads away from there.
+        let stays = |still| y == still || (self.kept_at_end && y > still);
+        if grab.still.is_some_and(stays) {
             return;
         }
         self.grabbed = Some(Grab::Right(RightGrab {
-            still: None,
+            still: Some(y),
             ..grab
         }));
         // A press that does not move the thumb must not move the log: one pixel
@@ -1096,19 +1127,27 @@ impl LogView {
         self.selection_drag = None;
     }
 
-    /// The line and the column under the pointer, held within the rows and
-    /// the text. The column has parts, and counts from the left end of the
-    /// line. The line may be past the last one.
-    fn under(&self, at: Point<Pixels>) -> Option<(u64, f64)> {
+    /// Where the log is now. The next frame shows it there.
+    fn corner(&self) -> Corner {
+        Corner {
+            position: self.position,
+            column: self.column,
+        }
+    }
+
+    /// The line and the column under the pointer with the log at `corner`,
+    /// held within the rows and the text. The column has parts, and counts
+    /// from the left end of the line. The line may be past the last one.
+    fn under(&self, at: Point<Pixels>, corner: Corner) -> Option<(u64, f64)> {
         let frame = self.frame.as_ref()?;
         let rows = frame.bounds;
         let y = at.y.clamp(rows.top(), rows.bottom());
-        let below_top = f64::from(f32::from(y - rows.top())) + f64::from(self.position.offset);
+        let below_top = f64::from(f32::from(y - rows.top())) + f64::from(corner.position.offset);
         let lines = (below_top / f64::from(f32::from(self.style.line_height))).floor();
-        let line = self.position.line.saturating_add(lines.max(0.) as u64);
+        let line = corner.position.line.saturating_add(lines.max(0.) as u64);
         let text = frame.text;
         let x = at.x.clamp(text.left(), text.right().max(text.left()));
-        let pixels = self.pixels(self.column) + f64::from(f32::from(x - text.left()));
+        let pixels = self.pixels(corner.column) + f64::from(f32::from(x - text.left()));
         let width = self.sideways.column_width;
         let column = if width > 0. { pixels / width } else { 0. };
         Some((line, column))
@@ -1116,9 +1155,9 @@ impl LogView {
 
     /// The place nearest to the pointer. Below the last line, the end of
     /// the last line. `None` in an empty log.
-    fn place_at(&self, at: Point<Pixels>) -> Option<TextPosition> {
+    fn place_at(&self, at: Point<Pixels>, corner: Corner) -> Option<TextPosition> {
         let last = self.source.line_count().checked_sub(1)?;
-        let (line, column) = self.under(at)?;
+        let (line, column) = self.under(at, corner)?;
         let source = self.source.as_ref();
         Some(if line > last {
             selection::end_of_line(source, last)
@@ -1128,18 +1167,24 @@ impl LogView {
     }
 
     /// What the pointer selects, by `unit`.
-    fn unit_at(&self, unit: Unit, at: Point<Pixels>) -> Option<Range<TextPosition>> {
+    fn unit_at(
+        &self,
+        unit: Unit,
+        at: Point<Pixels>,
+        corner: Corner,
+    ) -> Option<Range<TextPosition>> {
         let last = self.source.line_count().checked_sub(1)?;
-        let (line, column) = self.under(at)?;
+        let (line, column) = self.under(at, corner)?;
         let word = || {
             let column = column.max(0.).floor() as u64;
             (line <= last)
                 .then(|| selection::word(self.source.as_ref(), line, column))
                 .flatten()
         };
+        let place = || self.place_at(at, corner).map(|place| place..place);
         match unit {
-            Unit::Characters => self.place_at(at).map(|place| place..place),
-            Unit::Words => word().or_else(|| self.place_at(at).map(|place| place..place)),
+            Unit::Characters => place(),
+            Unit::Words => word().or_else(place),
             Unit::Lines => Some(TextPosition::whole_line(line.min(last))),
         }
     }
@@ -1150,7 +1195,7 @@ impl LogView {
         if event.modifiers.shift
             && let Some(unit) = self.selecting.as_ref().map(|selecting| selecting.unit)
         {
-            let head = self.unit_at(unit, at);
+            let head = self.unit_at(unit, at, self.on_screen);
             if let (Some(selecting), Some(head)) = (&mut self.selecting, head) {
                 selecting.head = head;
                 selecting.hit = None;
@@ -1161,7 +1206,7 @@ impl LogView {
                 2 => Unit::Words,
                 _ => Unit::Lines,
             };
-            let Some(range) = self.unit_at(unit, at) else {
+            let Some(range) = self.unit_at(unit, at, self.on_screen) else {
                 return;
             };
             self.selecting = Some(Selecting::new(range, unit));
@@ -1171,7 +1216,7 @@ impl LogView {
             pointer: at,
             on_text: true,
         });
-        if let Some((line, _)) = self.under(at)
+        if let Some((line, _)) = self.under(at, self.on_screen)
             && line < self.source.line_count()
         {
             cx.emit(Pressed { line });
@@ -1182,7 +1227,7 @@ impl LogView {
     /// A press of the left button in the margin. Below the last line nothing
     /// happens.
     fn press_margin(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
-        if let Some((line, _)) = self.under(at)
+        if let Some((line, _)) = self.under(at, self.on_screen)
             && line < self.source.line_count()
         {
             cx.emit(MarginPressed { line });
@@ -1194,7 +1239,7 @@ impl LogView {
     fn press_number(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
         let at = event.position;
         let Some(line) = self
-            .under(at)
+            .under(at, self.on_screen)
             .filter(|&(line, _)| line < self.source.line_count())
             .map(|(line, _)| TextPosition::whole_line(line))
         else {
@@ -1237,7 +1282,7 @@ impl LogView {
         let (Some(drag), Some(selecting)) = (self.selection_drag, &self.selecting) else {
             return;
         };
-        let Some(head) = self.unit_at(selecting.unit, drag.pointer) else {
+        let Some(head) = self.unit_at(selecting.unit, drag.pointer, self.corner()) else {
             return;
         };
         if let Some(selecting) = &mut self.selecting
@@ -1336,15 +1381,24 @@ impl LogView {
             return;
         };
         let source = self.source.clone();
+        let limit = copy_limit(cx.compositor_name());
         let latest = cx.default_global::<LatestCopy>();
         latest.0 += 1;
         let this_copy = latest.0;
         let is_latest = move |cx: &App| cx.global::<LatestCopy>().0 == this_copy;
+        // A key that copies or cuts in a text field counts, too. If nothing is
+        // selected there, no action is told. The clipboard itself is not
+        // looked at: reading it can wait for another app.
+        let in_fields = cx.observe_keystrokes(|_, event, _, cx| {
+            if copies_in_a_field(event) {
+                cx.default_global::<LatestCopy>().0 += 1;
+            }
+        });
         // Kept until copying is done, so that a failure is still told when
         // another log is shown meanwhile.
         let view = cx.entity();
         cx.spawn(async move |_, cx| {
-            let mut copying = Copying::new(range, COPY_LIMIT);
+            let mut copying = Copying::new(range, limit);
             let outcome = loop {
                 let started = Instant::now();
                 let mut outcome = None;
@@ -1368,6 +1422,7 @@ impl LogView {
                     Err(error) => view.update(cx, |_, cx| cx.emit(error)),
                 }
             });
+            drop(in_fields);
         })
         .detach();
     }
@@ -1570,6 +1625,7 @@ impl LogView {
             selection_is_hit: current.is_some(),
         });
         self.frame = Some(frame.clone());
+        self.on_screen = self.corner();
         frame
     }
 
@@ -1758,8 +1814,10 @@ fn pieces(
         .flat_map(|run| run.glyphs.iter())
         .map(|glyph| (glyph.index, f32::from(glyph.position.x)))
         .collect();
-    if !glyphs.is_sorted_by_key(|glyph| glyph.0) {
-        // Right-to-left text. Where it is drawn is not specified.
+    let is_reordered = !glyphs.is_sorted_by_key(|glyph| glyph.0);
+    if is_reordered {
+        // Right-to-left text. Each character is drawn in its column, so it
+        // reads from left to right.
         glyphs.sort_by_key(|glyph| glyph.0);
     }
     let line_width = f32::from(line.width());
@@ -1823,6 +1881,17 @@ fn pieces(
                     left: left_of(piece.1),
                     text: cursor.take_until(text.len()),
                 });
+            }
+            if is_reordered {
+                // Such a piece starts where its first character was among
+                // those after it, not at 0. That is the glyph of its first
+                // byte: an accent can be left of it.
+                for piece in &mut pieces {
+                    let glyphs = piece.text.runs.iter().flat_map(|run| run.glyphs.iter());
+                    if let Some(first) = glyphs.min_by_key(|glyph| glyph.index) {
+                        piece.left -= first.position.x;
+                    }
+                }
             }
             pieces
         }

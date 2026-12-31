@@ -19,7 +19,7 @@ use gpui_kit::{
 };
 use skylog_core::{filter::Pattern, search::Direction};
 
-use crate::filter_bar::{pattern, toggle, without_outer_breaks};
+use crate::filter_bar::{around_field, pattern, toggle, without_outer_breaks};
 
 /// The element ids.
 pub const BAR: &str = "find-bar";
@@ -236,7 +236,7 @@ impl Render for FindBar {
             .border_color(border)
             .bg(background)
             .on_action(cx.listener(|_, _: &Escape, _, cx| cx.emit(FindEvent::Close)))
-            .child(div().flex_1().min_w(px(FIELD_MIN_WIDTH)).child(field))
+            .child(around_field(field).min_w(px(FIELD_MIN_WIDTH)))
             .child(
                 controls("find-controls")
                     .child(regex)

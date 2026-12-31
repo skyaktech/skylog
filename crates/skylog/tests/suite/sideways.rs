@@ -8,8 +8,13 @@
 //! Wheel events keep the signs of gpui: a negative sideways distance shows
 //! what is further right.
 
-use std::{cell::RefCell, ops::Range, rc::Rc};
+use std::{borrow::Cow, cell::RefCell, ops::Range, rc::Rc, sync::Arc};
 
+use gpui::{
+    DevicePixels, Font, FontId, FontMetrics, FontRun, GlyphId, LineLayout, NoopTextSystem,
+    PlatformTextSystem, RenderGlyphParams, Result, ShapedGlyph, Size, TestDispatcher,
+    TextRenderingMode,
+};
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, Focusable as _, IntoElement,
     MouseButton, ParentElement as _, Pixels, Point, Render, ScrollDelta, SharedString, Styled as _,
@@ -20,6 +25,7 @@ use gpui_kit::{
 };
 use skylog::log_view::{self, Frame, LogStyle, LogView};
 use skylog_core::{
+    columns,
     scroll::{ColumnPosition, ScrollPosition},
     source::{LinePart, LineSource},
 };
@@ -565,6 +571,159 @@ fn ac5_every_character_starts_in_its_column(cx: &mut TestAppContext) {
     }
     pane.wheel(-7.0, 0.0);
     pane.assert_drawn(&lines);
+}
+
+/// The made-up font of the tests, but with the letters of Hebrew, and all that
+/// is between U+202E and U+202C, from right to left, as the systems draw them.
+/// The two marks themselves are not drawn. A point of a letter takes no room and
+/// starts a little left of its letter.
+struct RightToLeft(NoopTextSystem);
+
+impl RightToLeft {
+    /// The bytes where the characters start, in the order they are on screen.
+    fn on_screen(text: &str) -> Vec<usize> {
+        let mut is_reversed = false;
+        let mut words: Vec<(bool, Vec<usize>)> = Vec::new();
+        for (index, c) in text.char_indices() {
+            match c {
+                '\u{202e}' => is_reversed = true,
+                '\u{202c}' => is_reversed = false,
+                _ => {
+                    let goes_left = is_reversed || ('\u{590}'..='\u{5ff}').contains(&c);
+                    match words.last_mut() {
+                        Some((same, word)) if *same == goes_left => word.push(index),
+                        _ => words.push((goes_left, vec![index])),
+                    }
+                }
+            }
+        }
+        for (_, word) in words.iter_mut().filter(|(goes_left, _)| *goes_left) {
+            word.reverse();
+        }
+        // A line that starts with Hebrew goes from right to left as a whole.
+        if words.first().is_some_and(|(goes_left, _)| *goes_left) {
+            words.reverse();
+        }
+        words.into_iter().flat_map(|(_, word)| word).collect()
+    }
+}
+
+impl PlatformTextSystem for RightToLeft {
+    fn layout_line(&self, text: &str, font_size: Pixels, runs: &[FontRun]) -> LineLayout {
+        let mut layout = self.0.layout_line(text, font_size, runs);
+        let Some(run) = layout.runs.first_mut() else {
+            return layout;
+        };
+        let mut x = px(0.);
+        run.glyphs = Self::on_screen(text)
+            .into_iter()
+            .map(|index| {
+                let glyph = run.glyphs.iter().find(|glyph| glyph.index == index);
+                let mut glyph: ShapedGlyph = glyph.expect("a glyph for each character").clone();
+                let c = text[index..].chars().next().expect("a character");
+                if columns::width(c) == 0 {
+                    glyph.position.x = x - px(1.);
+                } else {
+                    glyph.position.x = x;
+                    x += font_size * 0.6;
+                }
+                glyph
+            })
+            .collect();
+        layout.width = x;
+        layout
+    }
+
+    fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
+        self.0.add_fonts(fonts)
+    }
+
+    fn all_font_names(&self) -> Vec<String> {
+        self.0.all_font_names()
+    }
+
+    fn font_id(&self, font: &Font) -> Result<FontId> {
+        self.0.font_id(font)
+    }
+
+    fn font_metrics(&self, font: FontId) -> FontMetrics {
+        self.0.font_metrics(font)
+    }
+
+    fn typographic_bounds(&self, font: FontId, glyph: GlyphId) -> Result<Bounds<f32>> {
+        self.0.typographic_bounds(font, glyph)
+    }
+
+    fn advance(&self, font: FontId, glyph: GlyphId) -> Result<Size<f32>> {
+        self.0.advance(font, glyph)
+    }
+
+    fn glyph_for_char(&self, font: FontId, c: char) -> Option<GlyphId> {
+        self.0.glyph_for_char(font, c)
+    }
+
+    fn glyph_raster_bounds(&self, params: &RenderGlyphParams) -> Result<Bounds<DevicePixels>> {
+        self.0.glyph_raster_bounds(params)
+    }
+
+    fn rasterize_glyph(
+        &self,
+        params: &RenderGlyphParams,
+        bounds: Bounds<DevicePixels>,
+    ) -> Result<(Size<DevicePixels>, Vec<u8>)> {
+        self.0.rasterize_glyph(params, bounds)
+    }
+
+    fn recommended_rendering_mode(&self, font: FontId, size: Pixels) -> TextRenderingMode {
+        self.0.recommended_rendering_mode(font, size)
+    }
+}
+
+/// The characters of the first row that take room, each with the column its
+/// glyph is drawn in, from left to right.
+fn drawn_in_columns(line: &str) -> Vec<(char, f32)> {
+    let fonts = Arc::new(RightToLeft(NoopTextSystem::new()));
+    let mut cx = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, fonts);
+    let pane = Pane::lines(vec![line.to_string()], &mut cx);
+    let mut drawn = pane.frame(|frame| {
+        let mut drawn = Vec::new();
+        for piece in &frame.rows[0].text {
+            for glyph in piece.text.runs.iter().flat_map(|run| run.glyphs.iter()) {
+                let c = piece.text.text[glyph.index..].chars().next();
+                let c = c.expect("a glyph is of a character");
+                if columns::width(c) > 0 {
+                    let x = piece.left + glyph.position.x - frame.text.left();
+                    drawn.push((c, x / frame.column_width));
+                }
+            }
+        }
+        drawn
+    });
+    drawn.sort_by(|one, other| one.1.total_cmp(&other.1));
+    cx.quit();
+    drawn
+}
+
+/// Hebrew, and any text after U+202E: no letter lies on another one.
+#[test]
+fn letters_drawn_from_right_to_left_are_each_in_their_column() {
+    for line in [
+        "user=\u{5d9}\u{5e9}\u{5e8}\u{5d0}\u{5dc} id=1",
+        "\u{5e9}\u{5dc}\u{5d5}\u{5dd}|after",
+        "a \u{5e9}\u{5c1}\u{5b8}\u{5dc}\u{5d5}\u{5b9}\u{5dd} b",
+        "user \u{202e}abcdef\u{202c} logged in",
+    ] {
+        let drawn = drawn_in_columns(line);
+        let letters: String = drawn.iter().map(|(c, _)| c).collect();
+        let expected: String = line.chars().filter(|&c| columns::width(c) > 0).collect();
+        assert_eq!(letters, expected, "from left to right in {line:?}");
+        for (column, (c, at)) in drawn.iter().enumerate() {
+            assert!(
+                (at - column as f32).abs() < 0.01,
+                "{line:?}: {c:?} is in column {at}, not {column}"
+            );
+        }
+    }
 }
 
 // AC-6
