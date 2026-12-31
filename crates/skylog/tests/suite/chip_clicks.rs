@@ -4,10 +4,11 @@
 //! Line numbers are those on screen, counted from 1.
 
 use gpui_kit::{
-    Bounds, Modifiers, Pixels, TestAppContext, point, px,
+    Bounds, InputEvent as _, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point,
+    TestAppContext, Window, point, px,
     test::{TestEventExt as _, TestWindowExt as _},
 };
-use skylog::filter_bar::{CHIP, SWITCH};
+use skylog::filter_bar::{CHIP, REMOVE, SWITCH};
 use tempfile::TempDir;
 
 use crate::chip_ui::{
@@ -15,7 +16,7 @@ use crate::chip_ui::{
     series, set_on, table, thousand,
 };
 use crate::filter_ui::{Chip, Shown, Ui};
-use crate::scan_ui::{CONTINUE, Mode, STOP, Scans as _, endless, is_stopped};
+use crate::scan_ui::{CONTINUE, Mode, STOP, Scans as _, count_in, endless, is_stopped};
 use crate::split_ui::{Pane, Split as _};
 
 /// Frames between the clicks of a series: none, and enough for the lines of
@@ -630,4 +631,79 @@ async fn a_chip_switched_on_with_room_for_its_number_gets_as_wide_as_it_needs(
     series(&mut ui, 0, 1, 0).await;
     rest(&mut ui).await;
     assert_eq!(ui.chip_bounds(0), before[0], "on again");
+}
+
+// A press on a chip whose number changes
+
+fn up_at(ui: &mut Ui, position: Point<Pixels>) {
+    ui.act(|window, cx| {
+        let up = MouseUpEvent {
+            button: MouseButton::Left,
+            position,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+        };
+        window.dispatch_event(up.to_platform_input(), cx);
+    });
+}
+
+/// Two chips that scan without an end, with the button held on the × of the
+/// first one until the numbers of both have more digits. Returns where the
+/// button is held, and where both chips were right after the press.
+async fn held_on_a_button(cx: &mut TestAppContext) -> (Ui, Point<Pixels>, [Bounds<Pixels>; 2]) {
+    let mut ui = endless(Mode::Split, cx).await;
+    ui.add_now(&Chip::include("ERROR"));
+    let digits = |ui: &mut Ui| [0, 1].map(|n| ui.count_text(n).len());
+    let button = |window: &mut Window| window.within((CHIP, 0usize)).find(REMOVE).bounds().center();
+    ui.act(|window, cx| {
+        let at = button(window);
+        window.pointer_move(at, None, cx);
+    });
+    // Without a frame between the look at the × and the press on it: it may
+    // move in each.
+    let at = ui.act(|window, cx| {
+        let at = button(window);
+        let down = MouseDownEvent {
+            button: MouseButton::Left,
+            position: at,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        };
+        window.dispatch_event(down.to_platform_input(), cx);
+        at
+    });
+    let chips = [0, 1].map(|n| ui.chip_bounds(n));
+    let before = digits(&mut ui);
+    ui.wait_in_scan(|window, _| (0..2).all(|n| count_in(window, n).len() > before[n]));
+    (ui, at, chips)
+}
+
+#[gpui_kit::test]
+async fn a_click_on_the_button_of_a_chip_that_scans_removes_it(cx: &mut TestAppContext) {
+    let (mut ui, at, chips) = held_on_a_button(cx).await;
+    let now = [0, 1].map(|n| ui.chip_bounds(n));
+    up_at(&mut ui, at);
+    let left = ui.chip_count();
+    ui.close();
+    assert_eq!(now, chips, "the chips while the button is down");
+    assert_eq!(left, 1, "the click removed no chip");
+}
+
+#[gpui_kit::test]
+async fn a_chip_that_scans_has_room_for_its_number_after_a_press(cx: &mut TestAppContext) {
+    let (mut ui, _, chips) = held_on_a_button(cx).await;
+    let log = point(px(300.), px(600.));
+    ui.act(|window, cx| window.pointer_move(log, Some(MouseButton::Left), cx));
+    up_at(&mut ui, log);
+    let now = [0, 1].map(|n| ui.chip_bounds(n));
+    let left = ui.chip_count();
+    ui.close();
+    assert_eq!(left, 2, "the button was let go elsewhere");
+    for (now, before) in now.iter().zip(chips) {
+        assert!(
+            now.size.width > before.size.width,
+            "a chip is still {now:?}, {before:?} with a shorter number"
+        );
+    }
 }

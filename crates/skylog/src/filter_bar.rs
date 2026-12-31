@@ -171,6 +171,10 @@ pub struct FilterBar {
     /// there. One switched on stays in its row, though its number is there
     /// again. So a second click of a double click still hits it.
     held: HashMap<u64, Hold>,
+    /// How wide each chip was, by version, when the button was pressed on the
+    /// chips. None gets wider or narrower until it is let go: the number of a
+    /// chip that scans would move the × away from under the pointer.
+    pressed: HashMap<u64, Pixels>,
     switched: Option<Switched>,
     /// Counts the presses of the left button in the bar, to tell whether a
     /// click on something else came after the one that switched a chip.
@@ -208,6 +212,7 @@ impl FilterBar {
             places: Rc::default(),
             row_end: Rc::default(),
             held: HashMap::new(),
+            pressed: HashMap::new(),
             switched: None,
             presses: 0,
             _subscriptions: [subscription],
@@ -395,6 +400,26 @@ impl FilterBar {
         cx.notify();
     }
 
+    /// The left button is pressed on the chips.
+    fn press_chips(&mut self) {
+        let places = self.places.borrow();
+        let widths = places.iter().map(|place| place.size.width);
+        self.pressed = self
+            .chips
+            .iter()
+            .map(|chip| chip.version)
+            .zip(widths)
+            .collect();
+    }
+
+    /// The button is let go, wherever the pointer is.
+    fn release_chips(&mut self, cx: &mut Context<Self>) {
+        if !self.pressed.is_empty() {
+            self.pressed.clear();
+            cx.notify();
+        }
+    }
+
     /// A click on chip `version`: a first one switches it, a second one of
     /// the same series switches it back and starts to change it, and later
     /// ones do nothing. One after a click on something else is a first one.
@@ -521,7 +546,11 @@ impl FilterBar {
         } else {
             (bg, muted)
         };
-        let held = self.held.get(&version).copied();
+        let pressed = self.pressed.get(&version).map(|&width| Hold {
+            least: width,
+            most: width,
+        });
+        let held = pressed.or(self.held.get(&version).copied());
         let strike = chip.role == Role::Exclude;
         let switch = BaseToggle::new(SWITCH)
             .pressed(chip.on)
@@ -760,6 +789,18 @@ impl Render for FilterBar {
                             }
                         })
                         .id("filter-chips")
+                        .capture_any_mouse_down(cx.listener(
+                            |this, event: &MouseDownEvent, _, _| {
+                                if event.button == MouseButton::Left {
+                                    this.press_chips();
+                                }
+                            },
+                        ))
+                        .capture_any_mouse_up(cx.listener(|this, _, _, cx| this.release_chips(cx)))
+                        .on_mouse_up_out(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| this.release_chips(cx)),
+                        )
                         .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                             if !hovered && !this.held.is_empty() {
                                 this.held.clear();
