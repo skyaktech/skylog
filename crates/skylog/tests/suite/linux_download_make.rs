@@ -1,6 +1,7 @@
 //! The script that makes the downloads for Linux. Spec M9-3, AC-5 to AC-10,
-//! AC-12 and AC-13. No test here may run it without `SKYLOG_BINARY`: it would
-//! build a release. The tool that makes an AppImage is always a stand-in.
+//! AC-12 and AC-13. No test here may run it without `SKYLOG_BINARY`, but with a
+//! stand-in for cargo: it would build a release. The tool that makes an AppImage
+//! is always a stand-in.
 
 use std::{
     env,
@@ -430,6 +431,36 @@ fn m9_3_ac8_the_binary_runs_as_the_given_one() {
         assert_eq!(made.status.code(), Some(code), "{made:?}");
         assert_eq!(made.stdout, given.stdout, "{args:?}");
     }
+}
+
+/// With a target in the settings of cargo, the binary gets to a folder that
+/// only cargo knows.
+#[test]
+fn the_archive_has_what_was_just_built() {
+    let trial = Trial::new();
+    let told = format!(
+        r#"{{"reason":"compiler-artifact","executable":"{}","fresh":false}}"#,
+        trial.binary().display()
+    );
+    let body = format!(
+        r#"echo '{{"reason":"compiler-artifact","executable":null}}'
+echo '{told}'
+echo '{{"reason":"build-finished","success":true}}'"#
+    );
+    trial.stand_ins.add("cargo", &body);
+    trial.stand_ins.add("dpkg-query", "exit 1");
+    let mut script = trial.script();
+    script.env_remove("SKYLOG_BINARY");
+    let output = run(script.arg(VERSION).arg(trial.out()));
+    let [archive, _] = assert_made(&output, &trial.out(), VERSION);
+    let tree = unpack(&archive);
+    let program = tree.path().join("bin/skylog");
+    let input = File::open(trial.runtime()).unwrap();
+    let packed = run(Command::new(program).args(["-n", "-c"]).stdin(input));
+    assert!(packed.status.success(), "{packed:?}");
+    let input = File::open(trial.runtime()).unwrap();
+    let given = run(Command::new(trial.binary()).args(["-n", "-c"]).stdin(input));
+    assert_eq!(packed.stdout, given.stdout);
 }
 
 // AC-9
