@@ -106,7 +106,8 @@ struct Load {
     /// Where the first line starts, after a byte order mark.
     start: u64,
     /// Whether the file ended before its length when it was read: it was cut.
-    /// Nothing more is indexed then, and the next look loads it again.
+    /// Nothing more is indexed then, and the next look loads it again, unless
+    /// it still has no more than that.
     cut: AtomicBool,
 }
 
@@ -314,7 +315,10 @@ impl Follower {
         if let Some(other) = other {
             return Ok(self.begin(other, status));
         }
-        if load.is_cut() || len < shared.len() || shared.is_rewritten()? {
+        // Some files, as those in `/sys` of Linux, never have as many bytes as
+        // their length tells: another load would end the same way.
+        let goes_on = load.is_cut() && shared.has_more()?;
+        if goes_on || len < shared.len() || shared.is_rewritten()? {
             let file = Arc::clone(&shared.file);
             let again = Shared::load(file, self.chunk_size, generation)?;
             return Ok(self.begin(Load::new(again), status));

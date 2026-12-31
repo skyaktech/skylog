@@ -1,15 +1,20 @@
 //! A followed file that gets shorter, and the numbers that start anew with
 //! each load. Spec M5-2, AC-1, AC-2, AC-17 and AC-18. By hand. Then a file
-//! that was empty only for a moment, as when a program saves it in place.
+//! that ends before its length, and one that was empty only for a moment, as
+//! when a program saves it in place.
 
 mod follow_load_support;
 mod follow_support;
 
 use std::fs;
+use std::path::Path;
+use std::sync::Mutex;
+use std::sync::mpsc::{self, Sender};
+use std::thread;
 
 use follow_load_support::*;
 use follow_support::*;
-use skylog_core::file::{FileLog, Progress, Status};
+use skylog_core::file::{FileLog, Following, Progress, Status};
 use skylog_core::filter::{Case, Pattern, Scan, ScanError};
 use skylog_core::source::LineSource;
 
@@ -50,6 +55,34 @@ fn go_through_rows(size: Option<usize>, mut look: impl FnMut(FileLog, Progress))
         assert_eq!(snapshot.complete_lines(), *complete, "{what}");
         look(snapshot, following.progress());
     }
+}
+
+/// Holds up the indexing of a file until it is told to go on, or dropped.
+struct Hold(Sender<()>);
+
+impl Hold {
+    fn go_on(self) {
+        self.0.send(()).expect("the callback waits");
+    }
+}
+
+/// Follows a file by hand. Its indexing is held up in the first call of the
+/// callback, once the first chunks are indexed and those that are read ahead,
+/// 4 for each core, are read.
+fn follow_held(path: &Path, size: usize) -> (Following, Hold) {
+    let (called, first_call) = mpsc::channel();
+    let (go_on, wait) = mpsc::channel();
+    let wait = Mutex::new(Some(wait));
+    let following = follow_with(path, by_hand(Some(size)), move || {
+        let wait = wait.lock().unwrap().take();
+        if let Some(wait) = wait {
+            called.send(()).expect("the test waits");
+            let _ = wait.recv();
+        }
+    });
+    first_call.recv_timeout(GUARD).expect("a call");
+    thread::sleep(A_SECOND);
+    (following, Hold(go_on))
 }
 
 // AC-1
@@ -102,6 +135,47 @@ fn ac2_cut_and_written_again_before_the_look() {
             let what = format!("{again:?}, chunk size {size:?}");
             check_settled(&following, &writer, size, 1, Status::Followed, &what);
         }
+    }
+}
+
+// A file that ends before its length while it is indexed
+
+/// Indexing runs into the new end, and when the file is looked at next, it is
+/// as long as when it was opened.
+#[test]
+fn a_file_cut_while_it_is_indexed_and_written_again_before_the_look_is_loaded() {
+    let bytes = varied_content(20_000);
+    let (_dir, path, mut writer) = new_file(&bytes);
+    let (following, hold) = follow_held(&path, 256);
+    writer.cut(1_100);
+    hold.go_on();
+    // Until the indexing has ended at the cut.
+    thread::sleep(A_SECOND);
+    writer.append(&bytes[1_100..]);
+    settle(&following);
+    assert_holds(&following.snapshot(), &bytes, "after the look");
+}
+
+/// Its length is 4,096, and it has some dozen bytes, which never change. macOS
+/// has no such file.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_that_is_shorter_than_its_length_tells_is_loaded_once() {
+    let path = Path::new("/sys/class/net/lo/uevent");
+    let text = fs::read(path).expect("read the file");
+    let length = fs::metadata(path).expect("stat the file").len();
+    assert!((text.len() as u64) < length, "it has all of its bytes");
+    for options in [events_only(None), events_and_polls(None)] {
+        let (following, calls) = follow_noted(path, options);
+        poll_until("the lines", || following.progress().indexed > 0);
+        thread::sleep(A_SECOND);
+        let count = calls.count();
+        thread::sleep(A_SECOND);
+        assert_eq!(calls.count(), count, "calls while nothing changed");
+        let snapshot = following.snapshot();
+        assert_eq!(snapshot.generation(), 0);
+        assert_holds(&snapshot, &text, "the lines");
+        assert_eq!(following.error(), None);
     }
 }
 

@@ -257,6 +257,12 @@ impl Shared {
         self.len.fetch_max(len, Ordering::AcqRel) < len
     }
 
+    /// Whether the file has a byte after what is indexed.
+    fn has_more(&self) -> io::Result<bool> {
+        let end = self.read_index().end;
+        Ok(sys::read_at(&self.file, &mut [0], end)? > 0)
+    }
+
     /// Whether the first or the last bytes of what is indexed are not what
     /// they were then. Reads no more than those.
     fn is_rewritten(&self) -> io::Result<bool> {
