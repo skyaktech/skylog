@@ -87,7 +87,7 @@ printf 'wait 500\nclick label:Go\nscreenshot target/tmp/go.png\nquit\n' |
 
 - `scripts/make-app.sh [FOLDER]` makes `Skylog.app`, in `target/app` without a folder, and signs it ad hoc. It builds a release, or takes the binary that `SKYLOG_BINARY` names.
 - The icon is `assets/Skylog.icon`, which `actool` compiles. `assets/Info.plist` has the rest of what macOS is told, with the file types. The script fills in the version from `Cargo.toml`.
-- `THIRD-PARTY-LICENSES.txt` is written by `scripts/licenses.sh`, never by hand. Run it when the test of AC-14 in `bundle_licenses.rs` fails, which it does after a dependency has changed. Its settings are `scripts/about.toml`, its template `scripts/about.hbs`. The script itself adds the file of KDE that the build for Linux has code from, with `scripts/LGPL-2.1.txt`.
+- `THIRD-PARTY-LICENSES.txt` is written by `scripts/licenses.sh`, never by hand. Run it when the test of AC-14 in `bundle_licenses.rs` fails, which it does after a dependency has changed. Its settings are `scripts/about.toml`, its template `scripts/about.hbs`. The script itself adds the licenses of the Lucide icons, from the crate `gpui-kit-assets`, and the file of KDE that the build for Linux has code from, with `scripts/LGPL-2.1.txt`.
 - macOS remembers a bundle it has opened. Take one out with `lsregister -u`, so that it is not mixed up with the app in `/Applications`.
 
 ## The downloads for Linux

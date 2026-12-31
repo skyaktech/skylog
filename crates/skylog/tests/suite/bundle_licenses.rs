@@ -99,6 +99,22 @@ fn m8_2_ac15_the_file_has_the_text_of_the_licenses() {
     }
 }
 
+/// The icons in the binary are those of Lucide. Both of their licenses ask for
+/// their notice in every copy, and `gpui-kit-assets`, which brings them, only
+/// says `Apache-2.0` in its manifest.
+#[test]
+fn the_icons_in_the_binary_have_their_notices() {
+    let file = licenses_file();
+    for text in [
+        "Lucide Icons and Contributors",
+        "Permission to use, copy, modify, and/or distribute this software for any",
+        "The following Lucide icons are derived from the Feather project:",
+        "Copyright (c) 2013-present Cole Bemis",
+    ] {
+        assert!(file.contains(text), "the file does not have: {text}");
+    }
+}
+
 // AC-16
 
 #[test]

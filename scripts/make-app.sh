@@ -26,8 +26,15 @@ if [ -n "${SKYLOG_BINARY:-}" ]; then
 else
   # In the repository, for its rust-toolchain.toml. The folder of cargo's
   # output is given, as the environment may name another.
-  (cd "$root" && cargo build --release --locked -p skylog --target-dir "$root/target")
-  binary="$root/target/release/skylog"
+  built="$(cd "$root" && cargo build --release --locked -p skylog --target-dir "$root/target" \
+    --message-format json-render-diagnostics)"
+  # Cargo tells where it is: a target in its settings gets a folder of its own.
+  # One of an earlier build may still be at the usual place.
+  binary="$(sed -n 's/^{"reason":"compiler-artifact",.*"executable":"\([^"]*\)".*/\1/p' <<<"$built")"
+  [ -f "$binary" ] || {
+    echo "make-app.sh: cargo did not build one skylog, but: ${binary:-none}" >&2
+    exit 1
+  }
 fi
 [ -f "$binary" ] || {
   echo "make-app.sh: no such file: $binary" >&2

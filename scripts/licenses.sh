@@ -2,7 +2,8 @@
 # Writes THIRD-PARTY-LICENSES.txt: the crates skylog is built from, with their
 # licenses. Run it when a dependency has changed. The settings are in
 # about.toml, the template is about.hbs, both beside this script. At the end
-# comes the file of KDE that a crate has code from, with its license.
+# come the icons of Lucide and the file of KDE that crates have, with their
+# licenses.
 set -euo pipefail
 unset CDPATH
 cd "$(dirname "$0")/.."
@@ -36,8 +37,30 @@ for crate in $gaps; do
   }
 done
 
+# cargo-about does not know of the icons in it: the crate says that it is under
+# Apache-2.0. Read from the crate that skylog is built with, so that it is the
+# text of these icons.
+crate="$(cargo metadata --locked --offline --format-version 1 |
+  sed -n 's/.*"manifest_path":"\([^"]*\/gpui-kit-assets-[^"/]*\)\/Cargo.toml".*/\1/p')"
+lucide="$crate/LICENSE-LUCIDE"
+[ -s "$lucide" ] || {
+  echo "gpui-kit-assets has no LICENSE-LUCIDE any more: look where its icons come from, and under which license" >&2
+  exit 1
+}
+
 {
   sed 's/^Copyright (c) <year> <.*/Copyright (c) the authors of these crates, see near the end of this file/' "$new"
+  cat <<'END'
+
+================================================================================
+The icons of Lucide
+================================================================================
+
+The crate gpui-kit-assets has icons of Lucide, some of which come from Feather,
+https://github.com/lucide-icons/lucide. They are part of skylog:
+
+END
+  cat "$lucide"
   # cargo-about does not know of it: the crate says that it is under MIT.
   cat <<'END'
 

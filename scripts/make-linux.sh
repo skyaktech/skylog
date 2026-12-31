@@ -60,10 +60,13 @@ if [ -z "$binary" ]; then
   # output is given, as the environment may name another.
   # An rpath of the old kind also holds for what the libraries need themselves,
   # and comes before LD_LIBRARY_PATH.
-  (cd "$root" && cargo rustc --release --locked -p skylog --bin skylog \
-    --target-dir "$root/target" -- \
-    -C 'link-arg=-Wl,--disable-new-dtags,-rpath,$ORIGIN/../lib/skylog') >&2
-  binary="$root/target/release/skylog"
+  built="$(cd "$root" && cargo rustc --release --locked -p skylog --bin skylog \
+    --target-dir "$root/target" --message-format json-render-diagnostics -- \
+    -C 'link-arg=-Wl,--disable-new-dtags,-rpath,$ORIGIN/../lib/skylog')"
+  # Cargo tells where it is: a target in its settings gets a folder of its own.
+  # One of an earlier build may still be at the usual place.
+  binary="$(sed -n 's/^{"reason":"compiler-artifact",.*"executable":"\([^"]*\)".*/\1/p' <<<"$built")"
+  [ -f "$binary" ] || fail "cargo did not build one skylog, but: ${binary:-none}"
 fi
 
 # The files get to their place only when both are complete. Those of before

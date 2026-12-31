@@ -25,6 +25,7 @@ const START: [&str; 3] = ["gh", "workflow", "run"];
 const TRY: [&str; 4] = ["gh", "workflow", "run", "try-download.yml"];
 const BUILD: [&str; 1] = ["make-download"];
 const GET_LINUX: [&str; 1] = ["get-linux-downloads"];
+const NOTES: &str = ".github/release-notes.md";
 
 /// As `gh` does it: a release that is not there, and files that have to be.
 const GH: &str = r#"
@@ -301,6 +302,25 @@ fn m8_3_ac9_a_new_file_that_is_not_committed() {
     trial.assert_refused_at_once(&trial.draft("1.2.3"), "commit");
 }
 
+/// Git can be set not to show new files, but cargo takes a `build.rs` all the
+/// same.
+#[test]
+fn a_new_file_that_git_is_set_not_to_show_stops_the_release() {
+    let new_file = r#"touch "$(dirname "$0")/../build.rs""#;
+    let trial = Trial::with_build(new_file);
+    trial.git(&["config", "--global", "status.showUntrackedFiles", "no"]);
+    trial.assert_refused(&trial.draft("1.2.3"), "during the build");
+    // It is there from the start now.
+    assert!(trial.repo().join("build.rs").exists());
+    let builds = |trial: &Trial| {
+        let calls = trial.stand_ins.calls();
+        calls.iter().filter(|call| is(call, &BUILD)).count()
+    };
+    assert_eq!(builds(&trial), 1);
+    trial.assert_refused(&trial.draft("1.2.3"), "commit");
+    assert_eq!(builds(&trial), 1, "it was built");
+}
+
 #[test]
 fn m8_3_ac9_a_commit_that_main_does_not_have() {
     let trial = Trial::new();
@@ -423,6 +443,47 @@ fn m8_3_ac10_ci_that_does_not_start() {
     let start = only(&calls, &TRY);
     assert!(create < start, "{calls:#?}");
     trial.assert_create(&calls[create], "1.2.3");
+}
+
+/// A repository in which `then` is done while CI builds the files for Linux,
+/// which takes half an hour. The commit before the last has other notes.
+#[track_caller]
+fn while_ci_builds(then: &str) -> Trial {
+    let trial = Trial::new();
+    let get = trial.repo().join("scripts/get-linux-downloads.sh");
+    let text = fs::read_to_string(&get).unwrap().replace("exec ", "");
+    let folder = r#"cd "$(dirname "$0")/..""#;
+    fs::write(&get, format!("{text}{folder}\n{then}\n")).unwrap();
+    fs::write(trial.repo().join(NOTES), "New notes\n").unwrap();
+    trial.git(&["commit", "-q", "-a", "-m", "second"]);
+    trial.git(&["push", "-q"]);
+    trial
+}
+
+#[test]
+fn a_draft_never_has_the_notes_of_another_commit() {
+    for then in [
+        "git switch -q --detach HEAD~1",
+        "echo more >>.github/release-notes.md",
+        "rm .github/release-notes.md",
+    ] {
+        let trial = while_ci_builds(then);
+        let output = trial.draft("1.2.3");
+        assert!(!output.status.success(), "{then}: {output:?}");
+        let message = message(&output);
+        assert!(message.contains(NOTES), "{then}: {message}");
+        assert!(trial.has_call(&GET_LINUX), "{then}: refused before that");
+        for words in [&CREATE[..], &TRY] {
+            assert!(!trial.has_call(words), "{then}: {words:?}");
+        }
+    }
+}
+
+/// The draft has nothing else of the checkout by then.
+#[test]
+fn other_work_while_ci_builds_does_not_stop_the_draft() {
+    let trial = while_ci_builds("echo '# changed' >>Cargo.toml");
+    trial.assert_drafted(&trial.draft("1.2.3"), "1.2.3");
 }
 
 // AC-11
