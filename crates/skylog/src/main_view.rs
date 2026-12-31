@@ -3989,10 +3989,22 @@ fn real_path(path: &Path) -> PathBuf {
 
 /// The name of the file, for the title and the dialog.
 fn name_of(path: &Path) -> String {
-    path.file_name().map_or_else(
+    on_one_line(&path.file_name().map_or_else(
         || path.display().to_string(),
         |name| name.to_string_lossy().into_owned(),
-    )
+    ))
+}
+
+/// A name or a path with pictures in place of its control characters, as the
+/// log has them. A line break would make two lines of it.
+fn on_one_line(name: &str) -> String {
+    let shown = |c| match c {
+        '\0'..='\x1f' => char::from_u32(0x2400 + u32::from(c)).unwrap_or(c),
+        '\x7f' => '\u{2421}',
+        '\u{80}'..='\u{9f}' => char::REPLACEMENT_CHARACTER,
+        _ => c,
+    };
+    name.chars().map(shown).collect()
 }
 
 /// Tells in one dialog of the files that cannot be opened, if there are any.
@@ -4006,7 +4018,10 @@ fn cannot_open(failed: &[(TabFile, OpenError)], window: &mut Window, cx: &mut Ap
         _ => {
             let lines: Vec<String> = failed
                 .iter()
-                .map(|(file, error)| format!("{}: {}", file.path.display(), reason(error)))
+                .map(|(file, error)| {
+                    let path = on_one_line(&file.path.display().to_string());
+                    format!("{path}: {}", reason(error))
+                })
                 .collect();
             let title = format!("Cannot open {} files", failed.len());
             (title, lines.join("\n"))
