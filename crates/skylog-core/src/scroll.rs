@@ -152,10 +152,11 @@ impl Viewport {
 
     /// Builds a position, with everything above the first line becoming the top.
     /// Rounding to `f32` can push an offset up to a full line; carry it over.
+    /// The line may be the last an `i128` can count.
     fn normalized(&self, line: i128, offset: f64) -> ScrollPosition {
         let offset = offset as f32;
         let (line, offset) = if offset >= self.line_height {
-            (line + 1, 0.0)
+            (line.saturating_add(1), 0.0)
         } else {
             (line, offset.max(0.0))
         };

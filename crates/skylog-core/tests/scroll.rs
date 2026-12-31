@@ -63,6 +63,16 @@ fn scrolling_stops_at_both_ends() {
     assert_eq!(view.scroll_by_pages(at(3, 5.0), i64::MAX), view.end());
 }
 
+/// Found by `positions_stay_valid`: the last line an `i128` can count, with
+/// an offset that rounds up to one line more.
+#[test]
+fn the_farthest_scroll_does_not_overflow() {
+    let view = viewport(0, 1.058_780_4, 0.0);
+    assert_eq!(view.scroll_by(at(0, 0.0), 2.793_816_5e38), view.end());
+    let view = viewport(BILLION, 1.058_780_4, 0.0);
+    assert_eq!(view.scroll_by(at(0, 0.0), 2.793_816_5e38), view.end());
+}
+
 #[test]
 fn the_largest_possible_log_does_not_overflow() {
     let view = viewport(u64::MAX, 20.0, 200.0);
