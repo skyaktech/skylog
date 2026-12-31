@@ -326,6 +326,25 @@ async fn ac4_a_tab_and_a_long_text_are_not_put_in(cx: &mut TestAppContext) {
     assert_eq!(ui.find_toggles(), (false, false), "1,000 bytes");
 }
 
+#[gpui_kit::test]
+async fn a_byte_that_is_not_utf_8_is_not_put_in(cx: &mut TestAppContext) {
+    // In Latin-1, and a replacement sign that is in the file.
+    let lines = b"user caf\xe9 logged in\nuser caf\xef\xbf\xbd logged in\n";
+    let (_dir, mut ui) = split_file("latin.log", lines, 2, cx).await;
+    ui.open_find();
+    ui.set_find_toggles(true, false);
+    ui.paste_find("kept");
+    ui.press("escape");
+    for number in [1, 2] {
+        let (from, to) = (ui.on_text(number, 0), ui.on_text(number, 10));
+        ui.drag(from, to);
+        let (line, columns) = ui.hit_in(Pane::Upper).expect("the drag selected nothing");
+        assert_eq!(line, number);
+        assert!(columns.contains(&8), "line {number}: only {columns:?}");
+        assert_keeps(&mut ui, &format!("line {number}"));
+    }
+}
+
 // AC-5
 
 #[gpui_kit::test]
