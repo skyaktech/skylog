@@ -14,9 +14,11 @@ use skylog::{
 use crate::chip_ui::click;
 use crate::files::{numbered, temp_dir, write_file};
 use crate::filter_ui::{Chip, Ui, generated};
-use crate::follow_ui::{init_unwatched, rest, window, window_on};
+use crate::follow_ui::{init_unwatched, rest, wait_until_shown, window, window_on};
+use crate::instance_ui::take;
 use crate::linux_ui::ROW;
 use crate::scan_ui::Mode;
+use crate::session_ui::Sessions as _;
 use crate::split_ui::{Pane, Split as _};
 use crate::tabs_ui::{CLOSE_KEY, NEXT_KEYS, OPEN_HERE_KEY, OPEN_KEY, Tabs as _, log_files, tabs};
 
@@ -173,6 +175,33 @@ async fn ac3_the_title_with_another_file_in_this_tab(cx: &mut TestAppContext) {
     ui.choose_with(OPEN_HERE_KEY, &[&paths[0]]);
     ui.wait_for_tabs(&["a.log", "a.log"], 1).await;
     ui.assert_tabs(&["a.log", "a.log"], 1, "in this tab");
+}
+
+/// With the pictures that the log has for them.
+#[gpui_kit::test]
+async fn control_characters_in_a_name_are_shown_on_one_line(cx: &mut TestAppContext) {
+    let (dir, mut paths) = log_files(1);
+    let name = "new\nline\t\x7f\u{85}.log";
+    paths.push(write_file(&dir, name, b"one\ntwo\n"));
+    init_unwatched(cx);
+    let mut ui = window_on(Mode::Split, &paths[0], &[], cx).await;
+    ui.choose_with(OPEN_KEY, &[&paths[1]]);
+    let shown = "new\u{240a}line\u{2409}\u{2421}\u{fffd}.log";
+    ui.wait_for_tabs(&["a.log", shown], 1).await;
+    ui.assert_tabs(&["a.log", shown], 1, "opened");
+    wait_until_shown(&mut ui, &paths[1], &[]).await;
+
+    let gone = ["x\ny.log", "z.log"].map(|name| dir.path().join(name));
+    ui.choose_with(OPEN_KEY, &[&gone[0]]);
+    let (title, _) = ui.wait_for_alert().await;
+    assert_eq!(title, "Cannot open x\u{240a}y.log");
+    ui.close_alert().await;
+    ui.assert_no_dialog("closed").await;
+    take(&[&gone[0], &gone[1]], &ui.cx);
+    let (_, text) = ui.wait_for_alert().await;
+    let lines: Vec<_> = text.lines().collect();
+    assert_eq!(lines.len(), 2, "one line for each file, in {text:?}");
+    assert!(lines[0].contains("x\u{240a}y.log: "), "{text:?}");
 }
 
 // AC-26

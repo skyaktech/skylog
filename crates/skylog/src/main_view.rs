@@ -97,6 +97,8 @@ pub const TAB: &str = "tab";
 pub const TAB_CLOSE: &str = "tab-close";
 /// Over all of the window while files are dragged over it.
 pub const DROP_ZONE: &str = "drop-zone";
+/// The text of a dialog that may be too high for the window.
+pub const ALERT_TEXT: &str = "alert-text";
 /// The two panes, one above the other.
 const PANES: &str = "panes";
 
@@ -108,6 +110,12 @@ const TAB_MIN_WIDTH: Pixels = px(80.);
 const TAB_MAX_WIDTH: Pixels = px(240.);
 /// Over every dialog, and below what opens over all, as a tooltip.
 const TITLE_BAR_PRIORITY: usize = base::POPUP_PRIORITY - 1;
+/// So many characters fit in a row of a dialog, however wide they are.
+const DIALOG_ROW: usize = 24;
+/// A row of its text or its title is not higher.
+const DIALOG_ROW_HEIGHT: Pixels = px(24.);
+/// Nor is all that is above and below these.
+const DIALOG_REST: Pixels = px(140.);
 /// Shown while `Follow` is on.
 const FOLLOWING: &str = "Following";
 /// Shown where the desktop has no dialog to choose files.
@@ -1824,6 +1832,15 @@ impl Tab {
             }
             // Nothing of before moves a pane.
             log.upper_was = None;
+            // On screen, the lower pane would be at its end, too.
+            let lines = log.line_count;
+            if let Some(lower) = &mut log.lower
+                && let Some(gone) = &mut lower.gone
+            {
+                let viewport = lower.view.read(cx).viewport();
+                gone.fixed.line = lines.saturating_sub(1);
+                gone.fixed.height = viewport.height - viewport.line_height;
+            }
             if !follow {
                 log.fixed = None;
                 if let Some(lower) = &mut log.lower {
@@ -3819,8 +3836,11 @@ fn place(
         });
         return;
     };
+    // The pane may get another height with the next frame, which sees to it
+    // that the lines go down to its lower edge.
     let viewport = Viewport {
         line_count: source.line_count(),
+        height: 0.,
         ..read.viewport()
     };
     let (position, selection) = kept.place(matches, viewport);
@@ -3975,10 +3995,30 @@ fn subscribe_copy_failed(
 
 /// Shows a dialog of the app.
 pub(crate) fn alert(title: String, text: String, window: &mut Window, cx: &mut App) {
+    // As many rows as they take at the very most.
+    let rows = |text: &str| -> usize {
+        let of_line = |line: &str| line.chars().count() / DIALOG_ROW + 1;
+        text.lines().map(of_line).sum()
+    };
+    let height = DIALOG_ROW_HEIGHT * (rows(&title) + rows(&text)) as f32 + DIALOG_REST;
     let title = SharedString::from(title);
     let text = SharedString::from(text);
-    window.open_alert_dialog(cx, move |alert, _, _| {
-        alert.title(title.clone()).description(text.clone())
+    window.open_alert_dialog(cx, move |alert, window, cx| {
+        let alert = alert.title(title.clone());
+        // A description that is too high is cut off. A child scrolls.
+        if height <= window.viewport_size().height {
+            return alert.description(text.clone());
+        }
+        alert.child(
+            div()
+                .id(ALERT_TEXT)
+                .role(gpui_kit::Role::Label)
+                .aria_label(text.clone())
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(text.clone())
+                .test_support(),
+        )
     });
 }
 
@@ -4077,10 +4117,22 @@ fn real_path(path: &Path) -> PathBuf {
 
 /// The name of the file, for the title and the dialog.
 fn name_of(path: &Path) -> String {
-    path.file_name().map_or_else(
+    on_one_line(&path.file_name().map_or_else(
         || path.display().to_string(),
         |name| name.to_string_lossy().into_owned(),
-    )
+    ))
+}
+
+/// A name or a path with pictures in place of its control characters, as the
+/// log has them. A line break would make two lines of it.
+fn on_one_line(name: &str) -> String {
+    let shown = |c| match c {
+        '\0'..='\x1f' => char::from_u32(0x2400 + u32::from(c)).unwrap_or(c),
+        '\x7f' => '\u{2421}',
+        '\u{80}'..='\u{9f}' => char::REPLACEMENT_CHARACTER,
+        _ => c,
+    };
+    name.chars().map(shown).collect()
 }
 
 /// Tells in one dialog of the files that cannot be opened, if there are any.
@@ -4094,7 +4146,10 @@ fn cannot_open(failed: &[(TabFile, OpenError)], window: &mut Window, cx: &mut Ap
         _ => {
             let lines: Vec<String> = failed
                 .iter()
-                .map(|(file, error)| format!("{}: {}", file.path.display(), reason(error)))
+                .map(|(file, error)| {
+                    let path = on_one_line(&file.path.display().to_string());
+                    format!("{path}: {}", reason(error))
+                })
                 .collect();
             let title = format!("Cannot open {} files", failed.len());
             (title, lines.join("\n"))
@@ -4166,14 +4221,29 @@ impl Render for MainView {
                     Some(lower) => {
                         let (upper, lower) = (log.view.clone(), lower.view.clone());
                         let state = tab.panes.clone();
-                        let panes = container_query(move |room, _, _| {
+                        let panes = container_query(move |room, _, cx| {
                             let least = MIN_PANE_HEIGHT.min(room.height / 2.);
-                            let panel = || resizable_panel().size_range(least..Pixels::MAX);
+                            // The panels take their parts of a room that got
+                            // higher only in the next frame, and until then share
+                            // what is new equally. A pane at its end would have
+                            // left it by then, so each grows by its part at once.
+                            let sizes = state.read(cx).sizes().clone();
+                            let all: Pixels = sizes.iter().copied().sum();
+                            let panel = |n: usize| {
+                                let grow = sizes.get(n).map_or(1., |size| {
+                                    let part = room.height * (*size / all);
+                                    f32::from(part.max(least) - (*size).max(least)).max(0.)
+                                });
+                                resizable_panel()
+                                    .size_range(least..Pixels::MAX)
+                                    // Together less than 1 would leave room free.
+                                    .flex_grow(grow * 1_000.)
+                            };
                             v_resizable(PANES)
                                 .with_state(&state)
-                                .child(panel().child(pane(LOG_PANE, &upper, false, true)))
+                                .child(panel(0).child(pane(LOG_PANE, &upper, false, true)))
                                 // The line of the border lies between the panes.
-                                .child(panel().pt(px(1.)).child(pane(
+                                .child(panel(1).pt(px(1.)).child(pane(
                                     MATCHES_PANE,
                                     &lower,
                                     no_match,

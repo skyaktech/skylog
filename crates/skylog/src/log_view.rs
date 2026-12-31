@@ -149,6 +149,9 @@ pub struct LogView {
     mark_ticks: Option<Placed>,
     pass_ticks: Option<Placed>,
     position: ScrollPosition,
+    /// Where [`LogView::show_at`] was to put it, until the next frame. That may
+    /// have another height, and reach further down.
+    wanted: Option<ScrollPosition>,
     viewport: Viewport,
     column: ColumnPosition,
     focus_handle: FocusHandle,
@@ -470,6 +473,7 @@ impl LogView {
             mark_ticks: None,
             pass_ticks: None,
             position: ScrollPosition::TOP,
+            wanted: None,
             viewport,
             column: ColumnPosition::default(),
             focus_handle: cx.focus_handle(),
@@ -498,9 +502,9 @@ impl LogView {
         self.moves
     }
 
-    /// Shows other lines at `position`, or the nearest one in range, with
-    /// `selecting` as its selection. Counts as no move. While it is kept at its
-    /// end, it stays there.
+    /// Shows other lines at `position`, or the nearest one in range for the
+    /// height that the next frame has, with `selecting` as its selection.
+    /// Counts as no move. While it is kept at its end, it stays there.
     pub fn show_at(
         &mut self,
         source: Rc<dyn LineSource>,
@@ -510,6 +514,7 @@ impl LogView {
     ) {
         self.viewport.line_count = source.line_count();
         self.source = source;
+        self.wanted = Some(position);
         self.fit(position);
         self.on_screen = self.corner();
         self.selecting = selecting;
@@ -531,6 +536,7 @@ impl LogView {
     /// as no move.
     pub fn keep_at_end(&mut self, keep: bool, cx: &mut Context<Self>) {
         self.kept_at_end = keep;
+        self.wanted = None;
         self.fit(self.position);
         cx.notify();
     }
@@ -563,6 +569,7 @@ impl LogView {
         }
         // The next frame fits it to the height it has then.
         self.viewport.height = place.height;
+        self.wanted = None;
         self.fit(place.position);
         self.on_screen = self.corner();
         self.selecting = place.selecting;
@@ -817,6 +824,7 @@ impl LogView {
 
     /// Scrolls to a position, or to the nearest one in range.
     pub fn scroll_to(&mut self, position: ScrollPosition, cx: &mut Context<Self>) {
+        self.wanted = None;
         let position = self.viewport.clamp(position);
         if position != self.position {
             self.position = position;
@@ -1440,7 +1448,8 @@ impl LogView {
         );
         self.viewport.line_count = self.source.line_count();
         self.viewport.height = pane.size.height.into();
-        self.fit(self.position);
+        let position = self.wanted.take().unwrap_or(self.position);
+        self.fit(position);
 
         let style = &self.style;
         let text_system = window.text_system();

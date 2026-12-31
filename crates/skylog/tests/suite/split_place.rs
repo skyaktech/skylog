@@ -5,11 +5,14 @@
 //! line, from the first, is kept by the chip `keep`. Line numbers are those
 //! on screen, counted from 1.
 
-use gpui_kit::TestAppContext;
+use gpui_kit::{TestAppContext, px, size};
 use skylog_core::selection::TextPosition;
 
 use crate::files::temp_dir;
 use crate::filter_ui::{Chip, Ui, file, keep_drop, keep_drop_line};
+use crate::find_ui::Find as _;
+use crate::follow_ui::{FOLLOW_KEY, Log, follow, on, wait_until_shown, watched};
+use crate::scan_ui::Mode;
 use crate::split_ui::{
     Pane, Split as _, endless, kept, split, split_file, wide, wide_kept, wide_line,
 };
@@ -260,6 +263,92 @@ async fn ac24_a_selection_above_meanwhile_places_it_anew(cx: &mut TestAppContext
     .await;
 }
 
+/// Every way to move the upper pane while it is alone.
+#[gpui_kit::test]
+async fn ac24_a_move_above_meanwhile_places_it_anew(cx: &mut TestAppContext) {
+    let (_dir, mut ui) = kept(1_000, cx).await;
+    ui.scroll_in(Pane::Upper, 700, 0.0);
+    ui.click_number_in(Pane::Upper, 710);
+    ui.press("secondary-d");
+    type Move = (&'static str, fn(&mut Ui));
+    let moves: [Move; 5] = [
+        ("Go to Line", |ui| ui.go_to("601")),
+        ("a mark", |ui| ui.press("secondary-]")),
+        ("a hit", |ui| {
+            ui.open_find();
+            ui.paste_find("drop 850");
+        }),
+        ("End", |ui| ui.press("end")),
+        ("the scrollbar", |ui| {
+            let view = ui.pane(Pane::Upper);
+            let track = ui.read(|_, cx| view.read(cx).frame().expect("no frame yet").track);
+            ui.drag(track.center(), track.center());
+        }),
+    ];
+    for (what, act) in moves {
+        ui.scroll_in(Pane::Upper, 0, 0.0);
+        ui.scroll_in(Pane::Lower, 10, 4.0);
+        ui.click_chip(0);
+        ui.wait_for("the lower pane went", false, |ui| ui.has_lower())
+            .await;
+        act(&mut ui);
+        ui.wait_for(what, true, |ui| ui.position_in(Pane::Upper).0 > 400)
+            .await;
+        ui.press("escape");
+        ui.click_chip(0);
+        ui.wait_for_lower_count(334).await;
+        ui.idle(3).await;
+        let top = ui.position_in(Pane::Lower).0;
+        assert!(top > 130, "{what}: the lower pane is at its row {top}");
+    }
+}
+
+/// `Follow` takes every pane to its end, and moves nothing sideways. Spec
+/// M5-3, AC-17.
+#[gpui_kit::test]
+async fn ac24_follow_on_and_off_meanwhile_brings_it_back_at_its_end(cx: &mut TestAppContext) {
+    let (_dir, mut ui) = wide_kept(1_000, cx).await;
+    ui.scroll_in(Pane::Lower, 50, 4.0);
+    ui.scroll_column_in(Pane::Lower, 20);
+    ui.double_click_in(Pane::Lower, 160, 25);
+    let mut lower = ui.state(Pane::Lower);
+    assert!(lower.selection.is_some(), "nothing selected below");
+    lower.position = ui.end_in(Pane::Lower);
+
+    ui.click_chip(0);
+    ui.wait_for("the lower pane went", false, |ui| ui.has_lower())
+        .await;
+    ui.press(FOLLOW_KEY);
+    ui.idle(2).await;
+    ui.press(FOLLOW_KEY);
+    ui.click_chip(0);
+    ui.wait_for_lower_count(334).await;
+    ui.idle(5).await;
+    assert_eq!(ui.state(Pane::Lower), lower);
+}
+
+/// Lines that come while `Follow` is on move the upper pane alone.
+#[gpui_kit::test]
+async fn ac24_lines_that_were_followed_meanwhile_bring_it_back_at_its_end(cx: &mut TestAppContext) {
+    let mut log = Log::new("keep.log", &keep_drop(1_000));
+    let chips = [Chip::include("keep")];
+    let mut ui = watched(Mode::Split, &log.path, &chips, cx).await;
+    follow(&mut ui);
+    ui.click_chip(0);
+    ui.wait_for("the lower pane went", false, |ui| ui.has_lower())
+        .await;
+    let late: String = (1_000..2_000)
+        .map(|index| format!("{}\n", keep_drop_line(index)))
+        .collect();
+    log.append(&late);
+    wait_until_shown(&mut ui, &log.path, &[]).await;
+    ui.press(FOLLOW_KEY);
+    ui.click_chip(0);
+    wait_until_shown(&mut ui, &log.path, &on(&chips)).await;
+    ui.idle(5).await;
+    assert_eq!(ui.position_in(Pane::Lower), ui.end_in(Pane::Lower));
+}
+
 #[gpui_kit::test]
 async fn ac25_at_the_end_of_a_scan_as_if_at_once(cx: &mut TestAppContext) {
     const LINES: u64 = 1_500_000;
@@ -354,6 +443,56 @@ async fn ac27_to_split_from_a_scrolled_log_in_place(cx: &mut TestAppContext) {
         .await;
     assert_eq!(ui.column_in(Pane::Lower), Default::default());
     assert_eq!(ui.selection_in(Pane::Lower), None);
+}
+
+/// In place the pane is higher, and cannot be as far down.
+#[gpui_kit::test]
+async fn ac27_to_split_with_a_selected_line_at_the_end(cx: &mut TestAppContext) {
+    let (_dir, mut ui) = split_file("keep.log", &keep_drop(1_000), 1_000, cx).await;
+    ui.switch();
+    ui.add(&Chip::include(r"99\d$").regex());
+    ui.press("escape");
+    ui.wait_for_lines(10).await;
+    ui.click_number_in(Pane::Upper, 1_000);
+    ui.switch();
+    ui.wait_for_lower_count(10).await;
+    ui.idle(3).await;
+    assert_eq!(ui.position_in(Pane::Upper), ui.end_in(Pane::Upper));
+    assert!(ui.numbers_in(Pane::Upper).contains(&1_000));
+}
+
+/// The lower pane was higher when it went.
+#[gpui_kit::test]
+async fn ac27_to_split_at_the_end_with_the_find_bar_opened_in_place(cx: &mut TestAppContext) {
+    let (_dir, mut ui) = kept(1_000, cx).await;
+    ui.switch();
+    ui.press("end");
+    ui.open_find();
+    ui.type_find("999");
+    ui.wait_hit(Pane::Upper, 1_000, 5..8, "in place").await;
+    ui.switch();
+    ui.wait_for_lower_count(334).await;
+    ui.idle(3).await;
+    assert_eq!(ui.position_in(Pane::Lower), ui.end_in(Pane::Lower));
+}
+
+#[gpui_kit::test]
+async fn ac27_to_split_at_the_end_in_a_window_that_got_smaller(cx: &mut TestAppContext) {
+    let (_dir, mut ui) = kept(1_000, cx).await;
+    ui.switch();
+    ui.cx
+        .simulate_window_resize(ui.window, size(px(1100.), px(400.)));
+    ui.press("end");
+    ui.click_number_in(Pane::Upper, 1_000);
+    ui.switch();
+    ui.wait_for_lower_count(334).await;
+    ui.idle(3).await;
+    // The first frame of a new size may round the heights otherwise.
+    let (at, end) = (ui.position_in(Pane::Lower), ui.end_in(Pane::Lower));
+    assert!(
+        at.0 == end.0 && (at.1 - end.1).abs() <= 1.0,
+        "{at:?}, {end:?}"
+    );
 }
 
 #[gpui_kit::test]
