@@ -3102,7 +3102,8 @@ impl Log {
 
     fn note_progress(&mut self, progress: Progress) {
         self.shown = progress;
-        self.indexed |= progress.indexed >= self.first_len;
+        // The total gets less if the file has fewer bytes than its length told.
+        self.indexed |= progress.indexed >= self.first_len.min(progress.total);
         self.right = if self.indexed {
             status::size(progress.total)
         } else {
@@ -4182,6 +4183,9 @@ fn reason(error: &OpenError) -> String {
     match error {
         OpenError::NotAFile => "It is not a regular file.".into(),
         OpenError::Utf16 => "It is UTF-16, which Skylog cannot read yet.".into(),
+        OpenError::NoLength => {
+            "The system says that it is empty, but it is not, so Skylog cannot read it.".into()
+        }
         OpenError::Io(error) => match error.kind() {
             io::ErrorKind::NotFound => "The file does not exist.".into(),
             io::ErrorKind::PermissionDenied => "You do not have permission to read it.".into(),

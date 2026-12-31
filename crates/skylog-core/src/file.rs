@@ -69,6 +69,25 @@ fn open_file(path: &Path) -> Result<File, OpenError> {
     Ok(file)
 }
 
+/// Checks that the lines of the file can be read.
+fn check_text(file: &File) -> Result<(), OpenError> {
+    if is_utf16(file)? {
+        return Err(OpenError::Utf16);
+    }
+    if hides_its_length(file)? {
+        return Err(OpenError::NoLength);
+    }
+    Ok(())
+}
+
+/// Whether the file has a byte though its length is 0, as those in `/proc` of
+/// Linux do.
+fn hides_its_length(file: &File) -> io::Result<bool> {
+    let is_empty = || Ok::<_, io::Error>(file.metadata()?.len() == 0);
+    // Asked again after the read: the byte may have been written since.
+    Ok(is_empty()? && sys::read_at(file, &mut [0], 0)? > 0 && is_empty()?)
+}
+
 /// Whether the file starts with a UTF-16 byte order mark.
 fn is_utf16(file: &File) -> io::Result<bool> {
     let mut head = [0; 2];
@@ -85,6 +104,9 @@ struct Shared {
     /// The length of the file when it was opened, or looked at last if it is
     /// followed. Nothing at or after it is read. It never gets less.
     len: AtomicU64,
+    /// Whether the file ends before `len`, as those in `/sys` of Linux do, and
+    /// all that it has is indexed.
+    ends_early: AtomicBool,
     chunk_size: u64,
     index: RwLock<Index>,
     cache: BlockCache,
@@ -189,7 +211,7 @@ impl FileLog {
             complete_end: index.complete_end,
             end: index.end,
             // With the lock, so that it is not less than `end`.
-            file_len: shared.len(),
+            file_len: shared.len_for(&index),
         }
     }
 }
@@ -199,9 +221,7 @@ impl Shared {
     /// first line starts, after a byte order mark.
     fn open(path: &Path, chunk_size: NonZeroUsize) -> Result<(Arc<Self>, u64), OpenError> {
         let file = open_file(path)?;
-        if is_utf16(&file)? {
-            return Err(OpenError::Utf16);
-        }
+        check_text(&file)?;
         Ok(Self::load(Arc::new(file), chunk_size, 0)?)
     }
 
@@ -228,6 +248,7 @@ impl Shared {
             // The byte order mark may have been written after the length was
             // read.
             len: AtomicU64::new(len.max(start)),
+            ends_early: AtomicBool::new(false),
             chunk_size,
             index: RwLock::new(Index::new(start)),
             cache: BlockCache::new(chunk_size as usize),
@@ -251,6 +272,16 @@ impl Shared {
 
     fn len(&self) -> u64 {
         self.len.load(Ordering::Acquire)
+    }
+
+    /// The length to tell of, with the index as it is now: that of what the
+    /// file has, if it ends before the one that the system gives.
+    fn len_for(&self, index: &Index) -> u64 {
+        if self.ends_early.load(Ordering::Acquire) {
+            index.end
+        } else {
+            self.len()
+        }
     }
 
     /// Notes a new length of the file. Returns whether it is longer than
@@ -924,7 +955,8 @@ impl FileLog {
     }
 
     /// The length of the file when it was opened. For a snapshot of a
-    /// `Following`: when it was looked at last before the snapshot.
+    /// `Following`: when it was looked at last before the snapshot, or how
+    /// many bytes it has if they are fewer than its length tells.
     pub fn file_len(&self) -> u64 {
         self.file_len
     }
@@ -1049,6 +1081,9 @@ pub enum OpenError {
     NotAFile,
     /// The file starts with a UTF-16 byte order mark.
     Utf16,
+    /// The system gives its length as 0, but it has a text, as the files in
+    /// `/proc` of Linux do.
+    NoLength,
     Io(io::Error),
 }
 
@@ -1057,6 +1092,7 @@ impl fmt::Display for OpenError {
         match self {
             Self::NotAFile => f.write_str("not a regular file"),
             Self::Utf16 => f.write_str("the file is UTF-16, which cannot be read yet"),
+            Self::NoLength => f.write_str("the file is not empty, but its length is given as 0"),
             Self::Io(error) => error.fmt(f),
         }
     }

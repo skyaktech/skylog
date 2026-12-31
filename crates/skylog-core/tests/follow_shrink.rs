@@ -283,6 +283,24 @@ fn a_file_that_is_shorter_than_its_length_tells_is_loaded_once() {
     }
 }
 
+/// It is caught up with then, and its length is that of what it has.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_that_is_shorter_than_its_length_tells_is_indexed_to_its_end() {
+    let path = Path::new("/sys/class/net/lo/uevent");
+    let len = fs::read(path).expect("read the file").len() as u64;
+    let whole = Progress {
+        indexed: len,
+        total: len,
+    };
+    for options in [events_only(None), events_and_polls(None)] {
+        let following = follow(path, options);
+        poll_until("the end", || following.progress() == whole);
+        assert_eq!(following.snapshot().progress(), whole);
+        assert_eq!(following.snapshot().generation(), 0);
+    }
+}
+
 // A file that is emptied and written again: as long as before, or longer
 
 /// Line 0 is read while the file is empty. Afterwards it holds what it held
