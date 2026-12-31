@@ -69,6 +69,25 @@ fn open_file(path: &Path) -> Result<File, OpenError> {
     Ok(file)
 }
 
+/// Checks that the lines of the file can be read.
+fn check_text(file: &File) -> Result<(), OpenError> {
+    if is_utf16(file)? {
+        return Err(OpenError::Utf16);
+    }
+    if hides_its_length(file)? {
+        return Err(OpenError::NoLength);
+    }
+    Ok(())
+}
+
+/// Whether the file has a byte though its length is 0, as those in `/proc` of
+/// Linux do.
+fn hides_its_length(file: &File) -> io::Result<bool> {
+    let is_empty = || Ok::<_, io::Error>(file.metadata()?.len() == 0);
+    // Asked again after the read: the byte may have been written since.
+    Ok(is_empty()? && sys::read_at(file, &mut [0], 0)? > 0 && is_empty()?)
+}
+
 /// Whether the file starts with a UTF-16 byte order mark.
 fn is_utf16(file: &File) -> io::Result<bool> {
     let mut head = [0; 2];
@@ -199,9 +218,7 @@ impl Shared {
     /// first line starts, after a byte order mark.
     fn open(path: &Path, chunk_size: NonZeroUsize) -> Result<(Arc<Self>, u64), OpenError> {
         let file = open_file(path)?;
-        if is_utf16(&file)? {
-            return Err(OpenError::Utf16);
-        }
+        check_text(&file)?;
         Ok(Self::load(Arc::new(file), chunk_size, 0)?)
     }
 
@@ -1049,6 +1066,9 @@ pub enum OpenError {
     NotAFile,
     /// The file starts with a UTF-16 byte order mark.
     Utf16,
+    /// The system gives its length as 0, but it has a text, as the files in
+    /// `/proc` of Linux do.
+    NoLength,
     Io(io::Error),
 }
 
@@ -1057,6 +1077,7 @@ impl fmt::Display for OpenError {
         match self {
             Self::NotAFile => f.write_str("not a regular file"),
             Self::Utf16 => f.write_str("the file is UTF-16, which cannot be read yet"),
+            Self::NoLength => f.write_str("the file is not empty, but its length is given as 0"),
             Self::Io(error) => error.fmt(f),
         }
     }

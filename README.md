@@ -279,7 +279,7 @@ The window follows the light and dark mode of macOS, also when it changes while 
 
 ## Limits
 
-- Skylog reads UTF-8, and shows what is not valid as replacement characters. For a file in UTF-16 it says that it cannot read it yet.
+- Skylog reads UTF-8, and shows what is not valid as replacement characters. For a file in UTF-16 it says that it cannot read it yet. On Linux it also refuses a file that has text but a size of 0, as `/proc/cpuinfo`.
 - Regular expressions have no lookaround.
 - Filters, the find bar and highlighters look only at the first 4 MiB of a line.
 - There can be 32 highlighter rules, in eight colors.

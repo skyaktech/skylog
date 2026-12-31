@@ -3,12 +3,14 @@ use std::io::{ErrorKind, Seek, SeekFrom, Write};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Barrier, mpsc};
 use std::thread;
 use std::time::Duration;
 
 use proptest::prelude::*;
 use proptest::sample::Index;
+#[cfg(target_os = "linux")]
+use skylog_core::file::FollowOptions;
 use skylog_core::file::{FileLog, OpenError};
 use skylog_core::source::LineSource;
 use tempfile::TempDir;
@@ -532,6 +534,54 @@ fn ac12_utf16_byte_order_marks_are_refused() {
             "{name} with chunk size 1"
         );
     }
+}
+
+/// Linux gives 0 as the length of the files in `/proc`. macOS has no such file.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_with_a_text_whose_length_is_given_as_0_is_refused() {
+    let path = Path::new("/proc/self/limits");
+    assert_eq!(fs::metadata(path).expect("stat the file").len(), 0);
+    assert!(!fs::read(path).expect("read the file").is_empty());
+    match FileLog::open(path) {
+        Err(OpenError::NoLength) => {}
+        other => panic!("open: expected OpenError::NoLength, got {other:?}"),
+    }
+    match FileLog::open_in_background(path) {
+        Err(OpenError::NoLength) => {}
+        other => panic!("in the background: expected OpenError::NoLength, got {other:?}"),
+    }
+    match FileLog::follow(path, FollowOptions::default(), || {}) {
+        Err(OpenError::NoLength) => {}
+        other => panic!("follow: expected OpenError::NoLength, got {other:?}"),
+    }
+}
+
+/// Its length may be 0 when it is asked for first, and its first byte there
+/// when that is read.
+#[test]
+fn an_empty_file_that_is_written_while_it_is_opened_is_not_refused() {
+    let dir = temp_dir();
+    let path = write_file(&dir, "app.log", b"");
+    let both = Barrier::new(2);
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            for _ in 0..2_000 {
+                both.wait();
+                append(&path, b"a line\n");
+                both.wait();
+            }
+        });
+        let mut refused = None;
+        for _ in 0..2_000 {
+            fs::write(&path, b"").expect("empty the file");
+            both.wait();
+            let result = FileLog::open(&path);
+            both.wait();
+            refused = refused.or(result.err());
+        }
+        assert!(refused.is_none(), "refused: {refused:?}");
+    });
 }
 
 #[test]

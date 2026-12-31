@@ -751,6 +751,14 @@ async fn ac19_utf16(cx: &mut TestAppContext) {
     assert_cannot_open(&path, "It is UTF-16, which Skylog cannot read yet.", cx).await;
 }
 
+/// Linux gives 0 as the length of the files in `/proc`. macOS has no such file.
+#[cfg(target_os = "linux")]
+#[gpui_kit::test]
+async fn a_file_with_a_text_whose_length_is_given_as_0(cx: &mut TestAppContext) {
+    let reason = "The system says that it is empty, but it is not, so Skylog cannot read it.";
+    assert_cannot_open(Path::new("/proc/cpuinfo"), reason, cx).await;
+}
+
 async fn check_closing(way: Close, cx: &mut TestAppContext) {
     let dir = temp_dir();
     let missing = dir.path().join("missing.log");

@@ -93,6 +93,7 @@ impl From<OpenError> for Status {
         match error {
             OpenError::NotAFile => Self::NotAFile,
             OpenError::Utf16 => Self::Utf16,
+            OpenError::NoLength => Self::Unreadable(ErrorKind::Unsupported),
             OpenError::Io(error) => match error.kind() {
                 ErrorKind::NotFound | ErrorKind::NotADirectory => Self::Missing,
                 kind => Self::Unreadable(kind),
@@ -382,9 +383,7 @@ impl Follower {
         if sys::is_same_file(&file.metadata()?, followed) {
             return Ok(None);
         }
-        if super::is_utf16(&file)? {
-            return Err(OpenError::Utf16);
-        }
+        super::check_text(&file)?;
         let loaded = Shared::load(Arc::new(file), self.chunk_size, generation)?;
         Ok(Some(Load::new(loaded)))
     }

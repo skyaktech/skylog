@@ -279,6 +279,28 @@ fn ac9_what_cannot_be_followed_is_not_loaded() {
     }
 }
 
+/// Linux gives 0 as the length of the files in `/proc`, which have a text.
+/// macOS has no such file.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_whose_length_is_given_as_0_is_not_loaded() {
+    let refused = Status::Unreadable(ErrorKind::Unsupported);
+    for size in SIZES {
+        let what = format!("chunk size {size:?}");
+        let (_dir, path, mut writer) = new_file(b"a\nb\n");
+        let following = follow(&path, by_hand(size));
+        settle(&following);
+        fs::remove_file(&path).expect("delete the file");
+        symlink("/proc/self/limits", &path).expect("make the link");
+        check_settled(&following, &writer, size, 0, refused, &what);
+        writer.append(b"c\n");
+        check_settled(&following, &writer, size, 0, refused, &what);
+        fs::remove_file(&path).expect("remove the link");
+        let other = Writer::create(&path, b"");
+        check_settled(&following, &other, size, 1, Status::Followed, &what);
+    }
+}
+
 #[test]
 fn ac9_no_poll_waits_for_the_writer_of_a_pipe() {
     guarded("AC-9 with polls", || {
