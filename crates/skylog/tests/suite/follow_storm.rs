@@ -27,7 +27,8 @@ use crate::split_ui::Split as _;
 const STEPS: u64 = 200;
 /// How many things the window must have done before the writer may end. A
 /// slow machine does fewer of them in the time of [`STEPS`] steps, and the
-/// writer then goes on: no test depends on how fast the window is.
+/// writer then goes on, as long as the window still does one now and then:
+/// no test depends on how fast the window is.
 const ACTS: u64 = 20;
 
 /// Panics on the threads of the app and of the writer, which no test would
@@ -108,11 +109,19 @@ fn step(path: &Path, state: &mut u64) {
 /// [`ACTS`] things, which `acted` counts. Leaves a file at the path.
 fn storm(path: PathBuf, seed: u64, acted: &AtomicU64, done: &AtomicBool) {
     let mut state = seed;
-    let start = Instant::now();
     let mut steps = 0;
-    // A window that does nothing any more fails the test: the guard of the
-    // caller is longer than this one.
-    while steps < STEPS || (acted.load(Ordering::Acquire) <= ACTS && start.elapsed() < GUARD / 2) {
+    // A window that does nothing any more fails the test: the writer ends
+    // when nothing new was done for half the guard. How long the window took
+    // for all it did is not counted, so a slow machine is no failure.
+    let mut last = (0, Instant::now());
+    loop {
+        let acts = acted.load(Ordering::Acquire);
+        if acts != last.0 {
+            last = (acts, Instant::now());
+        }
+        if steps >= STEPS && (acts > ACTS || last.1.elapsed() >= GUARD / 2) {
+            break;
+        }
         step(&path, &mut state);
         steps += 1;
         thread::sleep(Duration::from_millis(random(&mut state, 25)));
@@ -267,17 +276,23 @@ async fn assert_survives(mode: Mode, seed: u64, cx: &mut TestAppContext) {
 
     let mut state = seed + 1;
     let mut number = 0;
-    let start = Instant::now();
+    // Since when the window has done enough for the writer to end.
+    let mut enough: Option<Instant> = None;
     while !done.load(Ordering::Acquire) {
         assert!(
             !writer.is_finished() || done.load(Ordering::Acquire),
             "the writer failed"
         );
-        assert!(start.elapsed() < GUARD, "the writer did not end");
+        if let Some(since) = enough {
+            assert!(since.elapsed() < GUARD, "the writer did not end");
+        }
         dismiss_alert(&mut ui).await;
         act(&mut ui, &mut chips, &mut state, number).await;
         number += 1;
         acted.store(number, Ordering::Release);
+        if number > ACTS && enough.is_none() {
+            enough = Some(Instant::now());
+        }
         ui.idle(1 + random(&mut state, 4) as usize).await;
     }
     writer.join().expect("the writer failed");
