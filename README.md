@@ -233,7 +233,7 @@ Cmd-F shows a bar below the log. What is typed there is searched at once, from w
 
 With two panes, the one that had the keys last is searched. Only the lines it shows are: all of them in the upper pane, those that pass in the lower one, or in the only one with `Filter in Place`. The other pane shows the line of the hit, too, as after a click.
 
-Next and previous start from the selection if it is on screen, or else from the top line. After the last hit it goes on from the start of the log, and before the first one from its end. The bar tells so: `Continued from the start`, `Continued from the end`. It also tells when there is no hit, `Not found`, or `Not found so far` while the file is still being read or a chip is still looking, and how far a search is that takes longer, `Searching 42%`.
+Next and previous start from the selection if it is on screen, or else from the top line. A selection that the bar covers when it opens still counts, until the pane is scrolled or something else is selected. After the last hit it goes on from the start of the log, and before the first one from its end. The bar tells so: `Continued from the start`, `Continued from the end`. It also tells when there is no hit, `Not found`, or `Not found so far` while the file is still being read or a chip is still looking, and how far a search is that takes longer, `Searching 42%`.
 
 ## Marks
 

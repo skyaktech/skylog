@@ -383,6 +383,15 @@ struct Origin {
     was_empty: bool,
 }
 
+/// The place a pane had just before the find bar was shown, which may cover
+/// it. It is where a search starts until the pane changes.
+struct BeforeBar {
+    /// As [`in_whole_log`] tells it.
+    place: Range<TextPosition>,
+    /// `LogView::changes` then.
+    changes: (u64, u64),
+}
+
 impl Searching {
     /// Starts to search, unless it did or the lines shown are not yet all
     /// that the chips found. That is only waited for while every chip has
@@ -413,6 +422,16 @@ impl Origin {
     /// Changes when the user scrolls or selects in the pane.
     fn seen(view: &LogView) -> (u64, ColumnPosition) {
         (view.moves(), view.column_position())
+    }
+}
+
+impl BeforeBar {
+    /// `None` for a pane without lines, which has no place.
+    fn of(view: &LogView) -> Option<Self> {
+        (view.source().line_count() > 0).then(|| Self {
+            place: in_whole_log(view),
+            changes: view.changes(),
+        })
     }
 }
 
@@ -464,6 +483,8 @@ struct Log {
     previous: Applied,
     combining: Option<Combining>,
     fixed: Option<Fixed>,
+    /// Of the upper pane.
+    before_bar: Option<BeforeBar>,
     /// Where the upper pane was when the lower one went. It has more height
     /// since then, and may not get as far down.
     upper_was: Option<Place>,
@@ -512,6 +533,7 @@ struct Lower {
     /// The lines it shows.
     matches: Matches,
     fixed: Option<Fixed>,
+    before_bar: Option<BeforeBar>,
     /// Whether it is on screen.
     shown: bool,
     /// While it is not on screen: where it comes back.
@@ -1932,6 +1954,7 @@ impl Tab {
                 view,
                 matches: Matches::new([], 0),
                 fixed: None,
+                before_bar: None,
                 shown: false,
                 gone: None,
                 copy_failed,
@@ -1998,6 +2021,7 @@ impl Tab {
         let focused = view.focus_handle(cx).is_focused(window);
         lower.gone = Some(Gone { fixed, upper_moves });
         lower.shown = false;
+        lower.before_bar = None;
         lower.matches = Matches::new([], 0);
         // It lets go of its lines. Copying holds them as long as it needs.
         lower.view.update(cx, |view, cx| {
@@ -2150,7 +2174,20 @@ impl Tab {
         if changed {
             self.stop_search(cx);
         }
-        self.finding = true;
+        self.show_find_bar(cx);
+    }
+
+    /// Shows the find bar. If it was not on screen, each pane that is keeps
+    /// its place of now for the next search.
+    fn show_find_bar(&mut self, cx: &mut Context<MainView>) {
+        if !mem::replace(&mut self.finding, true)
+            && let Some(log) = &mut self.log
+        {
+            log.before_bar = BeforeBar::of(log.view.read(cx));
+            if let Some(lower) = log.lower.as_mut().filter(|lower| lower.shown) {
+                lower.before_bar = BeforeBar::of(lower.view.read(cx));
+            }
+        }
         cx.notify();
     }
 
@@ -2186,9 +2223,10 @@ impl Tab {
             self.open_find(window, cx);
             return;
         }
+        // The search comes first: it waits for the size that the panes get if
+        // the bar is not shown yet.
         self.search_on(direction, window, cx);
-        self.finding = true;
-        cx.notify();
+        self.show_find_bar(cx);
     }
 
     /// Hides the find bar. Its keys go to the search pane.
@@ -2196,6 +2234,12 @@ impl Tab {
         self.stop_search(cx);
         self.origin = None;
         self.finding = false;
+        if let Some(log) = &mut self.log {
+            log.before_bar = None;
+            if let Some(lower) = &mut log.lower {
+                lower.before_bar = None;
+            }
+        }
         if FindBar::has_keys(window) {
             self.focus_last_pane(window, cx);
         }
@@ -2214,9 +2258,8 @@ impl Tab {
         cx.notify();
         self.note_focus(window, cx);
         let pane = self.search_pane();
-        let Some(view) = self.log.as_ref().and_then(|log| log.pane(pane)) else {
-            return;
-        };
+        let Some(log) = &self.log else { return };
+        let Some(view) = log.pane(pane) else { return };
         let view = view.read(cx);
         let seen = Origin::seen(view);
         let is_empty = view.source().line_count() == 0;
@@ -2228,7 +2271,7 @@ impl Tab {
             at: if is_empty {
                 TextPosition { line: 0, column: 0 }
             } else {
-                in_whole_log(view).start
+                log.search_place(pane, view).start
             },
             seen,
             was_empty: is_empty,
@@ -2254,10 +2297,9 @@ impl Tab {
             Some(running) => (running.pane, running.place.clone()),
             None => {
                 let pane = self.search_pane();
-                let Some(view) = self.log.as_ref().and_then(|log| log.pane(pane)) else {
-                    return;
-                };
-                (pane, in_whole_log(view.read(cx)))
+                let Some(log) = &self.log else { return };
+                let Some(view) = log.pane(pane) else { return };
+                (pane, log.search_place(pane, view.read(cx)))
             }
         };
         self.origin = None;
@@ -2687,6 +2729,7 @@ impl Tab {
             previous: Applied::default(),
             combining: None,
             fixed: None,
+            before_bar: None,
             upper_was: None,
             highlights: Default::default(),
             hits: None,
@@ -3140,12 +3183,14 @@ impl Log {
         self.previous = Applied::default();
         self.combining = None;
         self.fixed = None;
+        self.before_bar = None;
         self.upper_was = None;
         self.returning = ReturningLines::default();
         let source = self.base.source();
         self.view.update(cx, |view, cx| view.start_over(source, cx));
         if let Some(lower) = &mut self.lower {
             lower.fixed = None;
+            lower.before_bar = None;
             lower.gone = None;
             lower.matches = Matches::new([], 0);
             lower.view.update(cx, |view, cx| {
@@ -3714,6 +3759,21 @@ impl Log {
         }
     }
 
+    /// Where a search in `pane`, which `view` shows, starts, with the lines
+    /// counted in the whole log: the place from before the find bar was shown
+    /// while that counts.
+    fn search_place(&self, pane: Pane, view: &LogView) -> Range<TextPosition> {
+        let before = match pane {
+            Pane::Log => self.before_bar.as_ref(),
+            Pane::Matches => self
+                .shown_lower()
+                .and_then(|lower| lower.before_bar.as_ref()),
+        };
+        before
+            .filter(|before| before.changes == view.changes())
+            .map_or_else(|| in_whole_log(view), |before| before.place.clone())
+    }
+
     /// The views of both panes, also while the lower one is not on screen.
     fn views(&self) -> impl Iterator<Item = &Entity<LogView>> {
         [&self.view]
@@ -3745,6 +3805,9 @@ impl Log {
     /// Puts the lines of the upper pane on screen. `changed` tells that it
     /// shows other lines than before: the chips that are on, or the mode.
     fn push_upper(&mut self, changed: bool, in_place: bool, cx: &mut App) {
+        if changed {
+            self.before_bar = None;
+        }
         let lines = self.indexed.then_some(self.line_count);
         let (source, matches) = if in_place {
             (self.source(), self.applied.matches.as_ref())
@@ -3760,6 +3823,9 @@ impl Log {
         let Some(lower) = self.lower.as_mut().filter(|lower| lower.shown) else {
             return;
         };
+        if filters_changed {
+            lower.before_bar = None;
+        }
         let matches = self
             .applied
             .matches
@@ -3940,8 +4006,8 @@ fn key_of(chips: &[Chip]) -> Key {
     key
 }
 
-/// Where a search from `view` starts, with the lines counted in the whole
-/// log.
+/// The place that `view` has as it is on screen, with the lines counted in
+/// the whole log.
 fn in_whole_log(view: &LogView) -> Range<TextPosition> {
     let place = view.search_place();
     let number = |at: TextPosition| TextPosition {
