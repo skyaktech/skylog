@@ -27,6 +27,7 @@ mod filter_lines;
 mod filter_ui;
 mod find_bar;
 mod find_colors;
+mod find_covered;
 mod find_move;
 mod find_notice;
 mod find_rest;
