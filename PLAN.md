@@ -352,7 +352,7 @@ Two crates: `skylog-core` (no UI, fully testable) and `skylog` (app).
 - **Filter**: each chip scans once and caches its matching lines as a compressed bitmap (`roaring`). Result = any include matches, minus all excludes. No includes = all lines. Toggling only recombines bitmaps.
 - **Matching**: line by line with `regex::bytes`, a matcher of its own per job, on the bytes of the line without its line ending. Exact where `grep-regex` over whole chunks is not (`\A`, `\z`, `\r`, `$` before `\r\n`), and as fast. Each chunk of 4 MiB is a job on the pool and holds the lines that start in it; matches are merged in file order, so they grow from the start. No lookaround or backreferences.
 - **Find**: separate from filter. Searches forward/back from the cursor, stops at first hit. If there is none up to the end of the log, it goes on from the other end, back to where it started, and the hit tells so. It can be kept to the lines of a set, such as those that pass the chips. Pieces start small and one at a time, and grow while nothing is found.
-- **Follow**: `FileLog::follow` (M5-1) indexes a file in the background and then only what is appended to it, and calls back after each change. It hears of writes through file events (kqueue on macOS) and reads the length once a second anyway: the polls stay on next to the events, because nobody can tell whether events come, as on a network disk. Snapshots never change. `Scan::file_after` goes on from an earlier result cut to the complete lines, and so reads the last line again if it was open. It follows the path (M5-2): when another file comes to it, by a rename, a new file or a symbolic link, that one is loaded, and when nothing that can be followed is there, the lines stay and `status()` tells why. The followed file is loaded again from its start when it is shorter than at the last look, or when its first 1,024 bytes, or the last 1,024 of what is indexed, are not what they were when they were indexed. Not noticed: a rewrite in place that changes neither of these places and does not make the file shorter. Each load is a log of its own, and `generation()` of a snapshot tells which one: lines and matches of another generation do not count. The folder of the path is watched too, and the followed file through its open handle, so that events also come while it is at no path.
+- **Follow**: `FileLog::follow` (M5-1) indexes a file in the background and then only what is appended to it, and calls back after each change. It hears of writes through file events (kqueue on macOS) and reads the length once a second anyway: the polls stay on next to the events, because nobody can tell whether events come, as on a network disk. Snapshots never change. `Scan::file_after` goes on from an earlier result cut to the complete lines, and so reads the last line again if it was open. It follows the path (M5-2): when another file comes to it, by a rename, a new file or a symbolic link, that one is loaded, and when nothing that can be followed is there, the lines stay and `status()` tells why. The followed file is loaded again from its start when it is shorter than at the last look, or when its first 1,024 bytes, or the last 1,024 of what is indexed, are not what they were when they were indexed. While a file is indexed, the 1,024 bytes before each chunk are read again and compared with the end of the chunk before: if they differ, the file was cut and written anew meanwhile, and the next look loads it again. Not noticed: a rewrite in place that changes neither of these places and does not make the file shorter. Each load is a log of its own, and `generation()` of a snapshot tells which one: lines and matches of another generation do not count. The folder of the path is watched too, and the followed file through its open handle, so that events also come while it is at no path.
 - **Threads**: work on a `rayon` pool, every job cancellable. UI receives immutable snapshots, at most one per frame.
 
 ### UI
@@ -391,14 +391,15 @@ Riskiest first. Each ends in something runnable. From M1 on, built with skymill,
 
 - UTF-8 only, invalid bytes shown as replacement characters. UTF-16 gets a clear error.
 - No lookaround in regex.
-- A filter looks at the first 4 MiB of a line.
+- Filters, the find bar and highlighters look only at the first 4 MiB of a line.
 - 32 highlighter rules, in eight colors.
 - Watching a file cannot be switched off, and how often it is polled cannot be set.
-- A followed file that is rewritten in place is loaded again only if it gets shorter, or if its first 1,024 bytes or the last 1,024 of what is indexed change.
+- A followed file that is rewritten in place is loaded again only if it gets shorter, or if its first 1,024 bytes or the last 1,024 of what is indexed change, or if it is cut and written anew while it is indexed.
 
 ## Limits on Linux
 
 - No key opens the menus.
+- The window comes back with its size, but not at its place. On Wayland no app can place its window, and on X11 gpui 0.3.0 gives the window no hint of its place.
 
 ## Risks
 
