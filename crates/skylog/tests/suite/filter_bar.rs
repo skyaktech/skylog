@@ -8,7 +8,7 @@
 use gpui_kit::{
     Role, ScrollDelta, TestAppContext, component::ThemeMode, point, px, test::TestWindowExt as _,
 };
-use skylog::filter_bar::{BAR, CHIP, EXCLUDE, FIELD, INCLUDE, MATCH_CASE, REGEX, SWITCH};
+use skylog::filter_bar::{BAR, CHIP, EXCLUDE, FIELD, INCLUDE, MATCH_CASE, REGEX, REMOVE, SWITCH};
 use skylog_core::filter::{Case, Pattern, PatternError};
 
 use crate::files::{huge_file, numbered, temp_dir, write_file};
@@ -346,6 +346,42 @@ async fn ac8_escape_takes_the_message_away(cx: &mut TestAppContext) {
     ui.wait_for_log_focus().await;
     ui.press("down");
     assert_eq!(ui.position(), (1, 0.0), "Down did not scroll the log");
+}
+
+#[gpui_kit::test]
+async fn escape_with_the_keys_on_a_toggle_a_button_or_a_chip(cx: &mut TestAppContext) {
+    let (_dir, mut ui) = Ui::table(cx).await;
+    let chip = Chip::include("error").case();
+    ui.add(&chip);
+    ui.set_toggles(true, false);
+    for (tabs, id) in (1..).zip([REGEX, MATCH_CASE, INCLUDE, EXCLUDE, SWITCH, REMOVE]) {
+        // While the chip is changed, with a message.
+        ui.double_click_chip(0);
+        ui.enter("(", true, true, Way::Enter);
+        assert!(ui.message().is_some(), "no message");
+        for _ in 0..tabs {
+            ui.press("tab");
+        }
+        let focused = ui.read(|window, _| {
+            if [SWITCH, REMOVE].contains(&id) {
+                window.within((CHIP, 0usize)).find(id).focused()
+            } else {
+                window.find(id).focused()
+            }
+        });
+        assert_eq!(focused, Some(true), "{tabs} times Tab: {id} has no keys");
+        ui.press("escape");
+        assert_eq!(ui.field(), "", "Escape on {id}");
+        ui.wait_for_log_focus().await;
+        assert_eq!(ui.message(), None, "Escape on {id}");
+        assert_eq!(ui.toggles(), (true, false), "Escape on {id}");
+        assert_eq!(ui.labels(), [chip.label()], "Escape on {id}");
+        // The change is over.
+        ui.add(&Chip::include("disk"));
+        assert_eq!(ui.chip_count(), 2, "Escape on {id}");
+        ui.remove_chip(1);
+        ui.set_toggles(true, false);
+    }
 }
 
 #[gpui_kit::test]

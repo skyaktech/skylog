@@ -134,7 +134,7 @@ The window has the [tabs of last time](#session), and the files you open, [each 
 | Cmd-L | Go to a line by its number, and select it |
 | Cmd-Option-F | Type a filter |
 | Enter, Shift-Enter | In the filter field: add a chip that includes, or excludes, the lines it matches |
-| Escape | In the filter field: empty it, end changing a chip, and go back to the log |
+| Escape | In the filter bar: empty its field, end changing a chip, and go back to the log |
 | Cmd-Option-S | Show the lines that pass in place of the whole log, or in a pane below it again |
 | Cmd-. | Stop the chips that are still looking, or let them go on |
 | Cmd-Option-Up, Cmd-Option-Down | Go to the upper pane, the lower pane |

@@ -11,8 +11,8 @@ use std::{
 
 use gpui_kit::{
     Action, App, AppContext as _, Bounds, ClickEvent, Context, Div, Entity, EventEmitter,
-    FocusHandle, Focusable, Hsla, IntoElement, MouseButton, MouseDownEvent, Pixels, Render,
-    SharedString, Subscription, TestSupportExt as _, Window,
+    FocusHandle, Focusable, Hsla, IntoElement, KeyBinding, MouseButton, MouseDownEvent, Pixels,
+    Render, SharedString, Subscription, TestSupportExt as _, Window,
     base::Toggle as BaseToggle,
     component::{
         ActiveTheme as _, IconName, Sizable as _,
@@ -74,6 +74,16 @@ const CHIP_MAX_WIDTH: f32 = 280.;
 
 /// The colors of chips, as hues. Eight that are told apart easily.
 const HUES: [f32; 8] = [210., 30., 130., 0., 270., 180., 320., 55.];
+
+/// The key context of the bar.
+const KEY_CONTEXT: &str = "FilterBar";
+
+/// Registers the keys of the bar. Call once at startup.
+pub(crate) fn bind_keys(cx: &mut App) {
+    // The kit binds it in a field only. Here it is for the toggles, the
+    // buttons and the chips, too.
+    cx.bind_keys([KeyBinding::new("escape", Escape, Some(KEY_CONTEXT))]);
+}
 
 /// What the bar tells `MainView`.
 pub enum BarEvent {
@@ -392,7 +402,7 @@ impl FilterBar {
             .update(cx, |input, cx| input.set_value("", window, cx));
     }
 
-    /// Escape in the field.
+    /// Escape, wherever in the bar the keys are.
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.end_editing();
         self.clear_field(window, cx);
@@ -794,6 +804,7 @@ impl Render for FilterBar {
         v_flex()
             .id(BAR)
             .test_support()
+            .key_context(KEY_CONTEXT)
             .flex_shrink_0()
             .max_h(relative(MAX_HEIGHT))
             .overflow_hidden()
