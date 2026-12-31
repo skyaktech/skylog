@@ -104,6 +104,9 @@ struct Shared {
     /// The length of the file when it was opened, or looked at last if it is
     /// followed. Nothing at or after it is read. It never gets less.
     len: AtomicU64,
+    /// Whether the file ends before `len`, as those in `/sys` of Linux do, and
+    /// all that it has is indexed.
+    ends_early: AtomicBool,
     chunk_size: u64,
     index: RwLock<Index>,
     cache: BlockCache,
@@ -208,7 +211,7 @@ impl FileLog {
             complete_end: index.complete_end,
             end: index.end,
             // With the lock, so that it is not less than `end`.
-            file_len: shared.len(),
+            file_len: shared.len_for(&index),
         }
     }
 }
@@ -245,6 +248,7 @@ impl Shared {
             // The byte order mark may have been written after the length was
             // read.
             len: AtomicU64::new(len.max(start)),
+            ends_early: AtomicBool::new(false),
             chunk_size,
             index: RwLock::new(Index::new(start)),
             cache: BlockCache::new(chunk_size as usize),
@@ -268,6 +272,16 @@ impl Shared {
 
     fn len(&self) -> u64 {
         self.len.load(Ordering::Acquire)
+    }
+
+    /// The length to tell of, with the index as it is now: that of what the
+    /// file has, if it ends before the one that the system gives.
+    fn len_for(&self, index: &Index) -> u64 {
+        if self.ends_early.load(Ordering::Acquire) {
+            index.end
+        } else {
+            self.len()
+        }
     }
 
     /// Notes a new length of the file. Returns whether it is longer than
@@ -941,7 +955,8 @@ impl FileLog {
     }
 
     /// The length of the file when it was opened. For a snapshot of a
-    /// `Following`: when it was looked at last before the snapshot.
+    /// `Following`: when it was looked at last before the snapshot, or how
+    /// many bytes it has if they are fewer than its length tells.
     pub fn file_len(&self) -> u64 {
         self.file_len
     }

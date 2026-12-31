@@ -3099,7 +3099,8 @@ impl Log {
 
     fn note_progress(&mut self, progress: Progress) {
         self.shown = progress;
-        self.indexed |= progress.indexed >= self.first_len;
+        // The total gets less if the file has fewer bytes than its length told.
+        self.indexed |= progress.indexed >= self.first_len.min(progress.total);
         self.right = if self.indexed {
             status::size(progress.total)
         } else {

@@ -323,7 +323,8 @@ impl Follower {
         }
         // Some files, as those in `/sys` of Linux, never have as many bytes as
         // their length tells: another load would end the same way.
-        let goes_on = load.is_cut() && shared.has_more()?;
+        let cut = load.is_cut();
+        let goes_on = cut && shared.has_more()?;
         let torn = load.torn.load(Ordering::Acquire);
         if goes_on || torn || len < shared.len() || shared.is_rewritten()? {
             let file = Arc::clone(&shared.file);
@@ -331,8 +332,10 @@ impl Follower {
             return Ok(self.begin(Load::new(again), status));
         }
         let mended = shared.mend();
+        // Told once: nothing more comes, so that is all of the file.
+        let ended = cut && !shared.ends_early.swap(true, Ordering::AcqRel);
         let mut state = lock(&self.state);
-        let news = state.status != status || mended;
+        let news = state.status != status || mended || ended;
         state.status = status;
         state.news |= news;
         if shared.grow(len) || news {
@@ -532,16 +535,17 @@ impl Following {
         FileLog::snapshot(self.follower.load().shared())
     }
 
-    /// Bytes indexed, and the length of the file when it was looked at last.
-    /// Starts anew with each load.
+    /// Bytes indexed, and the length of the file when it was looked at last, or
+    /// how many bytes it has if they are fewer than that. Starts anew with
+    /// each load.
     pub fn progress(&self) -> Progress {
         let load = self.follower.load();
         let shared = load.shared();
-        // In this order: the length is never less than what is indexed.
-        let indexed = shared.read_index().end;
+        // With the lock: the length is never less than what is indexed.
+        let index = shared.read_index();
         Progress {
-            indexed,
-            total: shared.len(),
+            indexed: index.end,
+            total: shared.len_for(&index),
         }
     }
 

@@ -389,6 +389,19 @@ async fn ac6_never_indexing_for_what_is_appended(cx: &mut TestAppContext) {
     wait_until_shown(&mut ui, &log.path, &[]).await;
 }
 
+/// Its length is 4,096, and it has some dozen bytes, as all files in `/sys` of
+/// Linux. macOS has no such file.
+#[cfg(target_os = "linux")]
+#[gpui_kit::test]
+async fn a_file_that_is_shorter_than_its_length_tells_is_indexed(cx: &mut TestAppContext) {
+    let path = std::path::Path::new("/sys/class/net/lo/uevent");
+    let chips = [Chip::include("INTERFACE=lo")];
+    let mut ui = watched(Mode::Split, path, &chips, cx).await;
+    let size = fs::read(path).expect("read the file").len() as u64;
+    assert_eq!(ui.status(), ("1 of 2 lines".into(), status::size(size)));
+    assert_eq!(ui.chip(0).count, "1");
+}
+
 // AC-7
 
 /// Asserts that the window asks for no frame and changes nothing by itself.
