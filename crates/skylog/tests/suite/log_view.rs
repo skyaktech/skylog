@@ -533,6 +533,41 @@ fn the_view_follows_a_log_that_changes_length(cx: &mut TestAppContext) {
     assert_eq!(pane.rows().len(), 5);
 }
 
+/// As with `Follow` on. The thumb gets shorter with each line that comes.
+#[gpui_kit::test]
+fn a_thumb_held_at_the_kept_end_leaves_it_only_when_it_is_dragged_up(cx: &mut TestAppContext) {
+    let mut pane = Pane::new(SyntheticLog::new(20), cx);
+    let view = pane.view.clone();
+    pane.act(|_, cx| view.update(cx, |view, cx| view.keep_at_end(true, cx)));
+    let left = Rc::new(Cell::new(false));
+    let has_left = left.clone();
+    let _subscription = pane
+        .cx
+        .update(|cx| cx.subscribe(&view, move |_, _: &log_view::LeftEnd, _| has_left.set(true)));
+    let (top, bottom) = pane.thumb();
+    let held = pane.on_scrollbar((top + bottom) / 2.0);
+    pane.mouse_down(held);
+
+    let ways = [
+        ("sideways", 1.0, 0.0),
+        ("back", 0.0, 0.0),
+        ("down", 0.0, 3.0),
+    ];
+    for (count, (way, x, y)) in (25..).step_by(5).zip(ways) {
+        pane.set_source(LiveLog::new(count));
+        assert_eq!(pane.position(), pane.end(), "{count} lines");
+        pane.mouse_move(held + point(px(x), px(y)));
+        assert_eq!(pane.position(), pane.end(), "{count} lines, moved {way}");
+        assert!(
+            !left.get(),
+            "{count} lines, moved {way}: it is kept no longer"
+        );
+    }
+    pane.mouse_move(held - point(px(0.), px(60.)));
+    assert_ne!(pane.position(), pane.end(), "dragged up");
+    assert!(left.get(), "dragged up: it is still kept");
+}
+
 #[gpui_kit::test]
 fn a_log_that_shrinks_to_fit_during_a_drag_stays_put(cx: &mut TestAppContext) {
     let log = LiveLog::new(1_000);

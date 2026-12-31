@@ -281,8 +281,10 @@ enum Grab {
 struct RightGrab {
     /// How far below its top edge it is held.
     at: Pixels,
-    /// After a press on a tick: where the pointer is, until it moves up or
-    /// down. The log does not move until then.
+    /// How high the pointer was when the log last went to it. The log does
+    /// not move until the pointer goes up or down from there: lines that came
+    /// have made the thumb shorter, and it would jump. `None` for a press that
+    /// has yet to move the log.
     still: Option<Pixels>,
 }
 
@@ -1083,11 +1085,13 @@ impl LogView {
             return;
         };
         let Some(thumb) = frame.thumb else { return };
-        if grab.still == Some(y) {
+        // While it is kept at its end, only a way up leads away from there.
+        let stays = |still| y == still || (self.kept_at_end && y > still);
+        if grab.still.is_some_and(stays) {
             return;
         }
         self.grabbed = Some(Grab::Right(RightGrab {
-            still: None,
+            still: Some(y),
             ..grab
         }));
         // A press that does not move the thumb must not move the log: one pixel
