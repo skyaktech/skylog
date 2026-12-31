@@ -2,18 +2,25 @@
 
 use std::{fs, path::PathBuf};
 
-use gpui_kit::TestAppContext;
+use gpui_kit::{
+    Bounds, Point, Role, ScrollDelta, TestAppContext, point, px, size,
+    test::{TestQueryExt as _, TestWindowExt as _},
+};
+use skylog::main_view::ALERT_TEXT;
 use skylog_core::session::{Session, TabSession};
 
+use crate::files::{temp_dir, write_file};
 use crate::filter_ui::{Chip, Ui};
 use crate::follow_ui::on;
 use crate::marks_ui::Marks as _;
 use crate::session_ui::{Kept, Sessions as _, chip, end, session, start, tab, titles};
-use crate::split_ui::Pane;
+use crate::split_ui::{Pane, lies_within};
 use crate::tabs_ui::{OPEN_KEY, Tabs as _, alerts, log_files};
 
 const MISSING: &str = "The file does not exist.";
 const FOLDER: &str = "It is not a regular file.";
+/// The element of a dialog, which gpui-component names.
+const DIALOG: &str = "surface";
 
 /// A session of `paths` with `front` in front.
 fn kept(paths: &[PathBuf], front: usize) -> Kept {
@@ -155,4 +162,62 @@ async fn ac18_all_are_gone(cx: &mut TestAppContext) {
     ui.choose_with(OPEN_KEY, &[&path]);
     ui.wait_until_back(&[path], 0, &[], "a file after that")
         .await;
+}
+
+/// The text is higher than the window, and scrolls between the title and the
+/// button.
+#[gpui_kit::test]
+async fn ac18_the_last_of_many_that_are_gone_can_be_read(cx: &mut TestAppContext) {
+    let dir = temp_dir();
+    let paths: Vec<_> = (0..40)
+        .map(|n| write_file(&dir, &format!("service-{n}.log"), b"one\n"))
+        .collect();
+    let kept = kept(&paths, 0);
+    for path in &paths {
+        remove(path);
+    }
+    let mut ui = start(&kept.path, cx).await;
+    ui.wait_for_alert().await;
+    for (width, height) in [(1100., 760.), (480., 320.)] {
+        ui.cx
+            .simulate_window_resize(ui.window, size(px(width), px(height)));
+        ui.settle();
+        let when = format!("{width}x{height}");
+        let up = ScrollDelta::Pixels(point(px(0.), px(100_000.)));
+        ui.act(|window, cx| window.scroll(DIALOG, up, cx));
+        ui.settle();
+        let bounds = |ui: &mut Ui| {
+            ui.read(|window, _| {
+                let text = window.find(ALERT_TEXT);
+                let label = text.label().unwrap_or_default().to_string();
+                let ok = window
+                    .find_all_by_role(Role::Button)
+                    .into_iter()
+                    .find(|button| button.label() == Some("OK"))
+                    .expect("a button `OK`");
+                (label, text.bounds(), ok.bounds(), window.viewport_size())
+            })
+        };
+        let (label, text, ok, window) = bounds(&mut ui);
+        let files: Vec<_> = paths.iter().map(|path| (path, MISSING)).collect();
+        assert_lines(&label, &files);
+        assert!(text.top() >= px(0.), "{when}: the first line, {text:?}");
+        assert!(text.bottom() > ok.top(), "{when}: the text fits");
+        let button = |ok| lies_within(ok, Bounds::new(Point::default(), window));
+        assert!(button(ok), "{when}: the button at {ok:?}");
+
+        let down = ScrollDelta::Pixels(point(px(0.), px(-100_000.)));
+        ui.act(|window, cx| window.scroll(DIALOG, down, cx));
+        ui.settle();
+        let (_, text, ok, _) = bounds(&mut ui);
+        assert!(
+            text.bottom() <= ok.top(),
+            "{when}: the last line ends at {}, the button starts at {}",
+            text.bottom(),
+            ok.top()
+        );
+        assert!(button(ok), "{when}: the button at {ok:?}, scrolled");
+    }
+    ui.close_alert().await;
+    ui.assert_no_dialog("closed").await;
 }
