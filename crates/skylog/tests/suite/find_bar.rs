@@ -98,6 +98,30 @@ async fn ac2_find_next_and_find_previous(cx: &mut TestAppContext) {
     ui.wait_hit(Pane::Upper, 4, 10..15, "Find Previous").await;
 }
 
+/// As its keys do. AC-18 of spec M2-3 and AC-3 of spec M9-2.
+#[gpui_kit::test]
+async fn copy_and_select_all_act_on_the_field_that_has_the_keys(cx: &mut TestAppContext) {
+    let (_dir, mut ui) = table(Mode::Split, cx).await;
+    for (key, label) in [("secondary-alt-f", "Filter"), ("secondary-f", "Find")] {
+        ui.press(key);
+        ui.type_text("abc");
+        ui.press("secondary-a");
+        ui.set_clipboard("before");
+        ui.menu("Edit", "Copy");
+        let copied = ui.cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(copied.as_deref(), Some("abc"), "{label}: Copy");
+        // Nothing is selected any more.
+        ui.press("end");
+        ui.menu("Edit", "Select All");
+        ui.type_text("d");
+        assert_eq!(
+            ui.read(|window, _| text_field(window, label)),
+            Some(("d".to_string(), true)),
+            "{label}: typed after Select All"
+        );
+    }
+}
+
 // AC-3
 
 #[gpui_kit::test]
@@ -463,6 +487,23 @@ async fn ac7_escape_gives_the_keys_to_the_search_pane(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn ac7_escape_with_the_keys_on_a_toggle_or_a_button(cx: &mut TestAppContext) {
+    let (_dir, mut ui) = kept(1_000, cx).await;
+    for (tabs, id) in (1..).zip([REGEX, MATCH_CASE, PREVIOUS, NEXT, CLOSE]) {
+        for pane in [Pane::Lower, Pane::Upper] {
+            find_keep(&mut ui, pane).await;
+            for _ in 0..tabs {
+                ui.press("tab");
+            }
+            let focused = ui.read(|window, _| window.find(id).focused());
+            assert_eq!(focused, Some(true), "{tabs} times Tab: {id} has no keys");
+            ui.press("escape");
+            assert_closed(&mut ui, pane, &format!("Escape on {id}")).await;
+        }
+    }
+}
+
+#[gpui_kit::test]
 async fn ac7_close_with_the_keys_in_the_bar(cx: &mut TestAppContext) {
     let (_dir, mut ui) = kept(1_000, cx).await;
     for pane in [Pane::Lower, Pane::Upper] {
@@ -657,6 +698,18 @@ async fn ac10_line_breaks_at_the_end_of_a_paste_are_left_out(cx: &mut TestAppCon
         ui.set_clipboard(&format!("error disk{ending}"));
         ui.press("secondary-v");
         assert_eq!(ui.find_text(), "error disk", "pasted with {ending:?}");
+        ui.wait_hit(Pane::Upper, 2, 0..10, "pasted").await;
+    }
+}
+
+#[gpui_kit::test]
+async fn line_breaks_at_the_start_of_a_paste_are_left_out(cx: &mut TestAppContext) {
+    let (_dir, mut ui) = table(Mode::Split, cx).await;
+    for text in ["\nerror disk", "\r\nerror disk\r\n", "\n\nerror\ndisk\n"] {
+        ui.empty_find();
+        ui.set_clipboard(text);
+        ui.press("secondary-v");
+        assert_eq!(ui.find_text(), "error disk", "pasted {text:?}");
         ui.wait_hit(Pane::Upper, 2, 0..10, "pasted").await;
     }
 }

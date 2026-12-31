@@ -2,7 +2,15 @@
 //! they are kept in. The file is read once, and written in the background
 //! after each change.
 
-use std::{ffi::OsString, fs, io, mem, path::PathBuf, rc::Rc, sync::Arc};
+use std::{
+    ffi::OsString,
+    fs,
+    io::{self, Write as _},
+    mem,
+    path::PathBuf,
+    rc::Rc,
+    sync::Arc,
+};
 
 use gpui_kit::{App, AppContext as _, Global, Subscription, Task, Window};
 use skylog_core::{
@@ -147,12 +155,18 @@ pub fn keep_highlighters(path: PathBuf, cx: &mut App) {
     };
     show(rules, cx);
     let quit = cx.on_app_quit(|cx| {
-        // What is not in the file yet, or only on its way there.
-        let last = next_save(cx).filter(|_| cx.global::<Keeping>().saving.is_some());
+        // What is not in the file yet, or only on its way there. A save that
+        // failed is tried again: the file may be back in reach.
+        let keeping = cx.global::<Keeping>();
+        let is_unsaved = keeping.saving.is_some() || keeping.failed;
+        let last = next_save(cx).filter(|_| is_unsaved);
         if let Some(last) = last
             && let Some(Err(error)) = run_last(move || last.run(When::Quitting))
         {
-            eprintln!("skylog: cannot save the highlighters: {error}");
+            let _ = writeln!(
+                io::stderr(),
+                "skylog: cannot save the highlighters: {error}"
+            );
         }
         Task::ready(())
     });

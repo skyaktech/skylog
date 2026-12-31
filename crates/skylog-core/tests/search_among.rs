@@ -76,6 +76,45 @@ fn ac14_lines_that_the_log_does_not_have_change_nothing() {
     }
 }
 
+#[test]
+fn ac14_lines_around_multiples_of_2_to_the_32() {
+    // Sets are kept in blocks of so many lines, and a search looks at
+    // stretches of them that begin and end anywhere.
+    const BLOCK: u64 = 1 << 32;
+    let count = 2 * BLOCK + 1_000;
+    let sets: [Vec<u64>; 7] = [
+        // The last lines before a border, and the first from it on.
+        (BLOCK - 5..BLOCK).collect(),
+        (BLOCK..BLOCK + 5).collect(),
+        // Both sides of one border.
+        vec![BLOCK - 1, BLOCK],
+        (BLOCK - 5..BLOCK + 5).collect(),
+        // More lines than a search looks at in one go.
+        (BLOCK - 100..BLOCK + 100).collect(),
+        // Three blocks, with and without lines in the one between.
+        vec![3, BLOCK - 1, BLOCK, BLOCK + 7, 2 * BLOCK - 1, 2 * BLOCK],
+        vec![3, BLOCK - 1, 2 * BLOCK, 2 * BLOCK + 9],
+    ];
+    let what = text("request");
+    let source = SyntheticLog::new(count);
+    let log = Log::lines(SyntheticLog::new(count));
+    for lines in sets {
+        let among = Matches::new(lines.iter().copied(), count);
+        let texts = lines
+            .iter()
+            .map(|&line| (line, source.line(line).expect("the line is there")));
+        let hits = hits_of(texts, what);
+        assert_eq!(hits.len(), lines.len(), "one hit in each line");
+        let borders = [0, BLOCK, 2 * BLOCK, count].map(|line| at(line, 0));
+        let places: Vec<TextPosition> = hits
+            .iter()
+            .flat_map(|(line, columns)| [at(*line, columns.start), at(*line, columns.end)])
+            .chain(borders)
+            .collect();
+        check_among(&log, what, &hits, &places, Some(&among));
+    }
+}
+
 // AC-15
 
 /// Notes the lines asked for that are not in `allowed`.

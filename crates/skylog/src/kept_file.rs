@@ -1,8 +1,9 @@
 //! A file that the app keeps something in, written anew after each change.
 
 use std::{
-    fs::{self, File},
+    fs::{self, File, OpenOptions, Permissions},
     io::{self, Write as _},
+    os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _},
     path::{Path, PathBuf},
     process,
     sync::{
@@ -22,6 +23,9 @@ use rustix::{
 /// The longest the app waits for a last save when it quits. That takes longer
 /// only if it looks at a log that does not answer, as on a server that is gone.
 const LAST_PATIENCE: Duration = Duration::from_secs(2);
+
+/// The next start has to read the file, whatever mode the old one had.
+const READ_BY_USER: u32 = 0o400;
 
 pub(crate) struct KeptFile {
     path: PathBuf,
@@ -58,8 +62,8 @@ impl KeptFile {
 
     /// Writes a new file next to it, and renames that over it: after a crash
     /// there is the old one or the new one. A link at the path stays, and the
-    /// file it leads to is replaced. None waits for another that is being
-    /// written.
+    /// file it leads to is replaced. The new file has the mode of the old one.
+    /// None waits for another that is being written.
     pub fn write(&self, version: u64, text: &str, when: When) -> io::Result<()> {
         if version <= *self.saved() {
             return Ok(());
@@ -69,9 +73,14 @@ impl KeptFile {
             fs::create_dir_all(folder)?;
         }
         let new = self.next_new(&path);
-        let written = File::create(&new)
+        let mode = fs::metadata(&path).map(|old| old.permissions().mode()).ok();
+        let written = create(&new, mode)
             .and_then(|mut file| {
                 file.write_all(text.as_bytes())?;
+                if let Some(mode) = mode {
+                    // Not every file system can. Then it stays for its user.
+                    let _ = file.set_permissions(Permissions::from_mode(mode | READ_BY_USER));
+                }
                 match when {
                     When::Running => file.sync_all(),
                     When::Quitting => Ok(()),
@@ -111,6 +120,17 @@ impl KeptFile {
     fn saved(&self) -> MutexGuard<'_, u64> {
         self.saved.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// Makes a new file. In place of an old one with this `mode`, only its user may
+/// read it until it has that: the old one may be closed to others.
+fn create(new: &Path, mode: Option<u32>) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    if mode.is_some() {
+        options.mode(0o600);
+    }
+    options.open(new)
 }
 
 /// Runs the last save, as the app quits, and gives its outcome. gpui would wait

@@ -924,6 +924,23 @@ async fn ac3_a_screen_reader_can_click_the_buttons(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn ac4_enter_and_space_on_cancel_change_nothing(cx: &mut TestAppContext) {
+    let mut ui = Ui::start(generated(1_000), cx).await;
+    ui.wait_for_status("1,000 lines").await;
+    ui.press("pagedown");
+    let before = ui.state();
+    for key in ["enter", "space"] {
+        ui.open_dialog(Ask::Keys);
+        ui.type_text("700");
+        ui.tab_to("Cancel");
+        ui.press(key);
+        ui.wait_until_dialog_is_gone().await;
+        assert_eq!(ui.state(), before, "{key} on Cancel");
+        ui.wait_for_log_focus().await;
+    }
+}
+
+#[gpui_kit::test]
 async fn ac4_escape_and_cancel_change_nothing(cx: &mut TestAppContext) {
     let mut ui = Ui::start(generated(1_000), cx).await;
     ui.wait_for_status("1,000 lines").await;

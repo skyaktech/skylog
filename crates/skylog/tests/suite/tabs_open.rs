@@ -12,13 +12,16 @@ use gpui_kit::{EntityId, TestAppContext};
 use skylog::args::Options;
 
 use crate::chip_ui::press_in;
-use crate::files::{file_id, numbered, surely_open, write_file};
+use crate::files::{
+    build_and_logs, file_id, make_current_folder_anew, numbered, run_in, surely_open, write_file,
+};
 use crate::filter_ui::{Chip, Ui, keep_drop};
 use crate::find_ui::Find as _;
 use crate::follow_ui::{
     assert_follow, follow, follows, init_unwatched, on, rest, wait_for_handles, wait_until_shown,
     window, window_on,
 };
+use crate::instance_ui::take;
 use crate::marks_ui::Marks as _;
 use crate::rules_ui::{Close as CloseRules, Rules as _};
 use crate::scan_ui::Mode;
@@ -288,6 +291,31 @@ async fn ac8_a_file_that_is_gone(cx: &mut TestAppContext) {
     fs::remove_file(&paths[0]).expect("remove the test file");
     assert_shows_tab(&mut ui, &paths[0], &["a.log", "b.log"], 0, "gone").await;
     assert_eq!(ui.left_status(), "1,000 lines");
+}
+
+/// Chosen, and asked for by another skylog.
+#[gpui_kit::test]
+#[ignore = "run by a_tab_is_found_when_the_folder_of_the_start_is_made_anew"]
+async fn from_a_folder_that_is_made_anew(cx: &mut TestAppContext) {
+    init_unwatched(cx);
+    let first = PathBuf::from("../logs/a.log");
+    let mut ui = window_on(Mode::Split, &first, &[], cx).await;
+    let logs = make_current_folder_anew().join("logs");
+    ui.open_tabs(&[logs.join("b.log")]).await;
+    let titles = ["a.log", "b.log"];
+    assert_shows_tab(&mut ui, &logs.join("a.log"), &titles, 0, "chosen").await;
+    ui.go_to_tab(1);
+    take(&[logs.join("a.log")], cx);
+    ui.wait_for_tabs(&titles, 0).await;
+    ui.assert_tabs(&titles, 0, "a request");
+}
+
+/// `cd build; skylog ../logs/a.log`, and then `rm -rf build; mkdir build`.
+#[test]
+fn a_tab_is_found_when_the_folder_of_the_start_is_made_anew() {
+    let dir = build_and_logs();
+    let test = "tabs_open::from_a_folder_that_is_made_anew";
+    run_in(&dir.path().join("build"), test);
 }
 
 /// Tabs of another window do not count.

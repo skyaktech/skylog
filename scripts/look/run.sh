@@ -14,9 +14,15 @@ export XDG_CACHE_HOME="$work/cache" XDG_RUNTIME_DIR="$work/runtime"
 mkdir -m 700 "$XDG_RUNTIME_DIR"
 
 # The one of the image, without the tools that rust-toolchain.toml adds.
-RUSTUP_TOOLCHAIN="$rust" CARGO_HOME="$root/target/look/cargo" \
+built="$(RUSTUP_TOOLCHAIN="$rust" CARGO_HOME="$root/target/look/cargo" \
   cargo build --locked --manifest-path "$root/Cargo.toml" -p skylog --features driver \
-  --target-dir "$root/target/look" >&2
+  --target-dir "$root/target/look" --message-format json-render-diagnostics)"
+# Cargo tells where it is: a target in its settings gets a folder of its own.
+binary="$(sed -n 's/^{"reason":"compiler-artifact",.*"executable":"\([^"]*\)".*/\1/p' <<<"$built")"
+[ -f "$binary" ] || {
+  echo "run.sh: cargo did not build one skylog, but: ${binary:-none}" >&2
+  exit 1
+}
 
 # Waits until a socket is there.
 wait_for() {
@@ -50,7 +56,7 @@ take_picture() {
 }
 
 mkfifo "$work/commands" "$work/replies"
-GPUI_KIT_DRIVER=stdin "$root/target/look/debug/skylog" "$@" \
+GPUI_KIT_DRIVER=stdin "$binary" "$@" \
   <"$work/commands" >"$work/replies" &
 skylog=$!
 exec 3>"$work/commands" 4<"$work/replies"

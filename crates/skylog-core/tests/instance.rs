@@ -11,6 +11,7 @@ use std::{
         net::{UnixListener, UnixStream},
     },
     path::{Path, PathBuf},
+    process,
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -21,7 +22,9 @@ use std::{
 };
 
 use serde_json::{Value, json};
-use skylog_core::instance::{Claim, Listener, Listening, Request, SOCKET, claim};
+use skylog_core::instance::{
+    Claim, Listener, Listening, Request, SOCKET, claim, is_of_this_process,
+};
 use tempfile::TempDir;
 
 /// The patience where an answer comes, and a guard against a hang. Not a
@@ -383,6 +386,46 @@ fn a_path_that_looks_like_one_of_this_process() {
         "/var/dev/fd/5",
         "/dev/null",
     ] {
+        let request = request(&[path]);
+        assert_sent(dir.path(), &request, path);
+        assert_eq!(other.next(path), request);
+    }
+}
+
+/// As `<(command)` is named by zsh on Linux, where bash has `/dev/fd/63`. A Mac
+/// has no such path, and the answer is the same there.
+#[test]
+fn a_path_in_proc_of_a_file_that_only_this_process_has_open() {
+    let own = process::id();
+    for path in [
+        "/proc/self/fd/11",
+        "/proc/./self/fd/11",
+        "/proc/thread-self/fd/11",
+        &format!("/proc/{own}/fd/11"),
+    ] {
+        assert!(is_of_this_process(Path::new(path)), "{path}");
+        let dir = temp_dir();
+        let other = Other::new(dir.path());
+        let claimed = claim(dir.path(), &request(&["/a.log", path]), A_MINUTE);
+        assert_eq!(told(&claimed), "Busy", "{path}: another has the folder");
+        other.assert_took_no_more(dir.path(), path);
+    }
+}
+
+#[test]
+fn a_path_in_proc_that_is_the_same_for_every_process() {
+    let dir = temp_dir();
+    let other = Other::new(dir.path());
+    let own = process::id();
+    for path in [
+        "/proc/kmsg",
+        "/proc/selfish/fd/11",
+        "/var/proc/self/fd/11",
+        // Of another process, as the shell that started this one.
+        "/proc/1/fd/11",
+        &format!("/proc/{own}0/fd/11"),
+    ] {
+        assert!(!is_of_this_process(Path::new(path)), "{path}");
         let request = request(&[path]);
         assert_sent(dir.path(), &request, path);
         assert_eq!(other.next(path), request);

@@ -39,7 +39,7 @@ use gpui_kit::{
         status_bar::StatusBar,
         v_flex,
     },
-    container_query, div, font, hsla,
+    container_query, deferred, div, font, hsla,
     prelude::*,
     px,
 };
@@ -68,7 +68,7 @@ use crate::{
     highlighters, instance,
     log_view::{
         Highlight, Hits, LeftEnd, LogStyle, LogView, MarginPressed, Place, Pressed, Selecting,
-        Strips,
+        Strips, copy_limit,
     },
     news::News,
     rule_store::Rules,
@@ -108,6 +108,8 @@ const TAB_BAR_HEIGHT: Pixels = px(30.);
 /// smallest window.
 const TAB_MIN_WIDTH: Pixels = px(80.);
 const TAB_MAX_WIDTH: Pixels = px(240.);
+/// Over every dialog, and below what opens over all, as a tooltip.
+const TITLE_BAR_PRIORITY: usize = base::POPUP_PRIORITY - 1;
 /// So many characters fit in a row of a dialog, however wide they are.
 const DIALOG_ROW: usize = 24;
 /// A row of its text or its title is not higher.
@@ -196,8 +198,23 @@ struct MenuRow {
     shown: MenuState,
     /// `Tab::id` of the tab that was in front when it was last drawn.
     tab: u64,
+    /// Whether a dialog was shown then.
+    dialog: bool,
     /// Follows the menus of the app.
     _subscription: Subscription,
+}
+
+impl MenuRow {
+    /// Shows the menus as the app has them. A menu that is open is closed, and
+    /// what had the keys before it gets them back.
+    fn reload(&self, window: &mut Window, cx: &mut App) {
+        if self.focus_handle.contains_focused(window, cx) {
+            window.dispatch_action(Box::new(Cancel), cx);
+        }
+        // Once that is done.
+        let bar = self.bar.clone();
+        cx.defer(move |cx| bar.update(cx, |bar, cx| bar.reload(cx)));
+    }
 }
 
 /// How the session of the window is kept.
@@ -286,8 +303,20 @@ type Replaced = (WeakEntity<LogView>, Subscription);
 struct TabFile {
     /// As it was given.
     path: PathBuf,
+    /// The same from the root. Made only once, as the current folder may be
+    /// removed later, and then no path from there can be told any more.
+    full: PathBuf,
     /// Where it led when the file was opened: see [`real_path`].
     real: PathBuf,
+}
+
+impl TabFile {
+    fn new(path: PathBuf) -> Self {
+        // Fails without a current folder, and then the file cannot be opened.
+        let full = path::absolute(&path).unwrap_or_else(|_| path.clone());
+        let real = real_path(&full);
+        Self { path, full, real }
+    }
 }
 
 /// Files to open, each in a tab.
@@ -304,7 +333,8 @@ enum Asked {
 /// One of the files of [`Asked::Tabs`] or [`Asked::Request`].
 struct Chosen {
     file: TabFile,
-    /// `None` if a tab had the file when it was asked for.
+    /// `None` if a tab had the file when it was asked for, and could still read
+    /// it.
     opened: Option<Result<Opened, OpenError>>,
 }
 
@@ -537,6 +567,14 @@ impl Base {
         }
     }
 
+    /// How often what could not be read of a watched file was there again.
+    fn mended(&self) -> u64 {
+        match self {
+            Self::Generated(_) => 0,
+            Self::File(log) => log.mended(),
+        }
+    }
+
     /// Scans the lines that `earlier` does not cover.
     fn scan(&self, pattern: &Pattern, earlier: &Matches) -> Scan {
         match self {
@@ -587,6 +625,8 @@ struct ChipScan {
     done_once: bool,
     /// A line could no longer be read.
     failed: bool,
+    /// `Base::mended` when it began to scan last.
+    mended: u64,
     /// Stopped by `Stop Filtering`, until `Continue Filtering`.
     stopped: bool,
 }
@@ -740,6 +780,7 @@ impl MainView {
                 focus_handle: cx.focus_handle(),
                 shown: app::shown_menus(cx),
                 tab: 0,
+                dialog: false,
                 _subscription: app::observe_menus(window, cx, Self::menus_changed),
             }),
             dragged: None,
@@ -757,22 +798,22 @@ impl MainView {
             return;
         };
         row.shown = shown;
-        if row.focus_handle.contains_focused(window, cx) {
-            window.dispatch_action(Box::new(Cancel), cx);
-        }
-        // Once that is done.
-        let bar = row.bar.clone();
-        cx.defer(move |cx| bar.update(cx, |bar, cx| bar.reload(cx)));
+        row.reload(window, cx);
     }
 
-    /// Closes an open menu if the keys go to another tab or to a new log: it would
-    /// give its action, and then the keys, to what had them before.
+    /// Closes an open menu if the keys go to another tab, to a new log or to a
+    /// dialog: it would keep them, or give its action, and then the keys, to what
+    /// had them before.
     fn close_outdated_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let tab = &self.tabs[self.front];
-        let new_log = tab.keys_due && !window.has_active_dialog(cx);
-        if let Some(row) = &mut self.menu_row
-            && (mem::replace(&mut row.tab, tab.id) != tab.id || new_log)
-        {
+        let dialog = window.has_active_dialog(cx);
+        let new_log = tab.keys_due && !dialog;
+        if let Some(row) = &mut self.menu_row {
+            let other_tab = mem::replace(&mut row.tab, tab.id) != tab.id;
+            let new_dialog = !mem::replace(&mut row.dialog, dialog) && dialog;
+            if !(other_tab || new_log || new_dialog) {
+                return;
+            }
             row.bar.update(cx, |bar, cx| bar.reload(cx));
         }
     }
@@ -935,27 +976,30 @@ impl MainView {
         cx: &mut Context<Self>,
     ) {
         let watch = app::watch_options(cx);
-        let there: Vec<PathBuf> = self
+        let tabs: Vec<(PathBuf, bool)> = self
             .tabs
             .iter()
-            .filter_map(|tab| Some(tab.file.as_ref()?.path.clone()))
+            .filter_map(|tab| Some((tab.file.as_ref()?.full.clone(), tab.is_unreadable())))
             .collect();
         let work = cx.background_spawn(async move {
             // Anew, as a link may lead elsewhere by now.
-            let there: HashMap<PathBuf, PathBuf> = there
-                .into_iter()
-                .map(|path| (path.clone(), real_path(&path)))
+            let there: HashMap<PathBuf, PathBuf> = tabs
+                .iter()
+                .map(|(path, _)| (path.clone(), real_path(path)))
                 .collect();
             let chosen: Vec<Chosen> = paths
                 .into_iter()
                 .map(|path| {
-                    let real = real_path(&path);
-                    let is_there = there.values().any(|other| *other == real);
-                    let opened = (!is_there).then(|| open(&path, watch.clone()));
-                    Chosen {
-                        file: TabFile { path, real },
-                        opened,
-                    }
+                    let file = TabFile::new(path);
+                    // Of several tabs the first, as in `show_chosen`.
+                    let has = tabs.iter().find(|(path, _)| there[path] == file.real);
+                    let opened = match has {
+                        Some((_, false)) => None,
+                        // By the path of the tab, which may be a link.
+                        Some((path, true)) => Some(open(path, watch.clone())),
+                        None => Some(open(&file.path, watch.clone())),
+                    };
+                    Chosen { file, opened }
                 })
                 .collect();
             (there, chosen)
@@ -983,7 +1027,7 @@ impl MainView {
         let tab_with = |tabs: &[Tab], file: &TabFile| {
             tabs.iter().position(|tab| {
                 let has = tab.file.as_ref();
-                has.is_some_and(|has| *there.get(&has.path).unwrap_or(&has.real) == file.real)
+                has.is_some_and(|has| *there.get(&has.full).unwrap_or(&has.real) == file.real)
             })
         };
         // The tab that had one of them closed meanwhile, or has another file.
@@ -1007,6 +1051,16 @@ impl MainView {
         let mut failed: Vec<(TabFile, OpenError)> = Vec::new();
         for Chosen { file, opened } in chosen {
             if let Some(n) = tab_with(&self.tabs, &file) {
+                // Its file may be back, but nothing follows it any more. If it
+                // cannot be opened, the tab keeps the lines it has.
+                if let Some(Ok(opened)) = opened
+                    && self.tabs[n].is_unreadable()
+                    && let Some(had) = self.tabs[n].file.take()
+                {
+                    let real = file.real;
+                    let file = TabFile { real, ..had };
+                    self.tabs[n].opened(file, opened, window, cx);
+                }
                 last = Some(n);
                 continue;
             }
@@ -1237,7 +1291,11 @@ impl MainView {
             .keeping
             .as_mut()
             .is_some_and(|keeping| mem::take(&mut keeping.due));
-        let save = if is_due { self.save_last(cx) } else { None };
+        let save = if is_due {
+            self.save_unless(brings_back_the_same, cx)
+        } else {
+            None
+        };
         if save.is_none()
             && let Some(keeping) = &mut self.keeping
         {
@@ -1246,11 +1304,23 @@ impl MainView {
         save
     }
 
-    /// The session if it is another one than the file has, or gets.
+    /// The session if it is another one than the file has, or gets. For the end
+    /// of the window or the app: with `Follow` too, lines that came are a
+    /// change then, so that the file has how long the log is now.
     pub(crate) fn save_last(&mut self, cx: &mut App) -> Option<session_store::Save> {
+        self.save_unless(Session::eq, cx)
+    }
+
+    /// The session, unless `is_saved` finds that it and the one that the file
+    /// has, or gets, are the same.
+    fn save_unless(
+        &mut self,
+        is_saved: fn(&Session, &Session) -> bool,
+        cx: &mut App,
+    ) -> Option<session_store::Save> {
         let keeping = self.keeping.as_ref().filter(|keeping| !keeping.returning)?;
         let session = self.session(keeping.place, cx);
-        if session == keeping.last {
+        if is_saved(&session, &keeping.last) {
             return None;
         }
         if let Some(keeping) = &mut self.keeping {
@@ -1409,14 +1479,27 @@ impl MainView {
 }
 
 /// The row at the top of a window on Linux: the menus, in the title bar if Skylog
-/// draws it.
-fn render_menu_row(row: &MenuRow, title: SharedString, window: &Window, cx: &App) -> AnyElement {
+/// draws it. A dialog covers the window, but not that title bar: as one of the
+/// desktop, it moves and closes the window all the time.
+fn render_menu_row(
+    row: &MenuRow,
+    title: SharedString,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
     let menus = div()
         .track_focus(&row.focus_handle)
         .h_full()
         .min_w_0()
         .child(row.bar.clone());
     if let Decorations::Client { .. } = window.window_decorations() {
+        let dialog = window.has_active_dialog(cx);
+        // The dialog has the keys, so no menu opens.
+        let menus = menus.relative().when(dialog, |menus| {
+            menus
+                .opacity(0.5)
+                .child(div().absolute().inset_0().occlude())
+        });
         // In a box of its own, which gives the buttons their room: the title
         // gets what the menus leave.
         let content = h_flex().absolute().inset_0().gap_3().child(menus).child(
@@ -1425,9 +1508,15 @@ fn render_menu_row(row: &MenuRow, title: SharedString, window: &Window, cx: &App
                 .min_w_0()
                 .child(Label::new(title).text_sm().truncate()),
         );
-        return TitleBar::new()
-            .child(div().relative().flex_1().h_full().child(content))
-            .into_any_element();
+        let bar = TitleBar::new().child(div().relative().flex_1().h_full().child(content));
+        return if dialog {
+            // A press on it is none beside the dialog, which would close that.
+            deferred(div().flex_shrink_0().occlude().child(bar))
+                .with_priority(TITLE_BAR_PRIORITY)
+                .into_any_element()
+        } else {
+            bar.into_any_element()
+        };
     }
     let theme = cx.theme();
     h_flex()
@@ -1445,12 +1534,20 @@ fn render_menu_row(row: &MenuRow, title: SharedString, window: &Window, cx: &App
 
 /// Listens to an action of a menu that gives the keys to something else. A menu
 /// of the window gives them back to what had them only after its action has
-/// come, so `act` runs after that.
+/// come, so `act` runs after that. The key of the action leaves a menu open,
+/// which would take them again: it is closed first.
 fn after_menu<A: Action>(
     act: impl Fn(&mut MainView, &mut Window, &mut Context<MainView>) + Copy + 'static,
     cx: &mut Context<MainView>,
 ) -> impl Fn(&A, &mut Window, &mut App) + 'static {
-    cx.listener(move |_, _: &A, window, cx| cx.defer_in(window, act))
+    cx.listener(move |this, _: &A, window, cx| {
+        if let Some(row) = &this.menu_row
+            && row.focus_handle.contains_focused(window, cx)
+        {
+            row.reload(window, cx);
+        }
+        cx.defer_in(window, act);
+    })
 }
 
 /// Tab `n` of `count` in the bar.
@@ -1621,8 +1718,7 @@ impl Tab {
         let (Some(file), Some(log)) = (&self.file, &self.log) else {
             return None;
         };
-        let path = path::absolute(&file.path).ok()?;
-        if is_of_this_process(&path) {
+        if is_of_this_process(&file.full) {
             return None;
         }
         let chips = self.bar.read(cx).chips().iter().map(|chip| ChipSession {
@@ -1634,7 +1730,7 @@ impl Tab {
             color: chip.color,
         });
         Some(TabSession {
-            path: path.to_str()?.to_string(),
+            path: file.full.to_str()?.to_string(),
             stamp: NOT_STAMPED,
             chips: chips.collect(),
             in_place: self.in_place,
@@ -2304,14 +2400,20 @@ impl Tab {
         }
     }
 
+    /// Whether a read of its file failed, which ended following it.
+    fn is_unreadable(&self) -> bool {
+        let watched = self.log.as_ref().and_then(|log| log.watched.as_ref());
+        watched.is_some_and(|watched| watched.following.error().is_some())
+    }
+
     /// Opens the file in the background, and shows it in place of the log on
     /// screen. Replaces a file still being opened.
     fn open_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<MainView>) {
         let watch = app::watch_options(cx);
         let work = cx.background_spawn(async move {
-            let real = real_path(&path);
-            let opened = open(&path, watch);
-            (TabFile { path, real }, opened)
+            let file = TabFile::new(path);
+            let opened = open(&file.path, watch);
+            (file, opened)
         });
         let id = self.id;
         self.asked = true;
@@ -2398,7 +2500,12 @@ impl Tab {
                 .child(form.clone())
                 .footer(
                     DialogFooter::new()
-                        .child(DialogClose::new().trigger(|button| button.label("Cancel")))
+                        .child(
+                            div()
+                                .size_full()
+                                .key_context(go_to_line::CANCEL_CONTEXT)
+                                .child(DialogClose::new().trigger(|button| button.label("Cancel"))),
+                        )
                         // As wide as `Cancel`.
                         .child(div().size_full().child(go)),
                 )
@@ -3189,6 +3296,7 @@ impl Log {
                 version: 0,
                 done_once: false,
                 failed: false,
+                mended: 0,
                 stopped: false,
             });
             // A chip that was changed is stopped no longer.
@@ -3284,6 +3392,7 @@ impl Log {
     /// Takes what the scans found, and goes on with the lines indexed since,
     /// for the chips that are on and not stopped.
     fn advance_scans(&mut self, now: Instant) {
+        let mended = self.base.mended();
         for (version, scan) in &mut self.scans {
             let on = self.key.binary_search_by_key(version, |(on, _)| *on);
             if scan.stopped || on.is_err() {
@@ -3306,6 +3415,8 @@ impl Log {
                     }
                 }
             }
+            // The file was cut only for a moment, and is whole again.
+            scan.failed &= scan.mended == mended;
             if scan.running.is_some() || scan.failed {
                 continue;
             }
@@ -3313,6 +3424,7 @@ impl Log {
                 scan.done_once |= self.indexed;
             } else {
                 let earlier = scan.matches.first(scan.good);
+                scan.mended = mended;
                 scan.running = Some(Running {
                     scan: self.base.scan(&scan.pattern, &earlier),
                     started: now,
@@ -3871,10 +3983,13 @@ fn subscribe_copy_failed(
 ) -> Subscription {
     cx.subscribe_in(view, window, |_, _, error: &CopyError, window, cx| {
         let reason = match error {
-            CopyError::TooLarge => "The selection is larger than 100 MB.",
-            CopyError::Unreadable => "Some of the lines can no longer be read.",
+            CopyError::TooLarge => {
+                let megabytes = copy_limit(cx.compositor_name()) / 1_000_000;
+                format!("The selection is larger than {megabytes} MB.")
+            }
+            CopyError::Unreadable => "Some of the lines can no longer be read.".into(),
         };
-        alert("Cannot copy".into(), reason.into(), window, cx);
+        alert("Cannot copy".into(), reason, window, cx);
     })
 }
 
@@ -3928,23 +4043,19 @@ fn open_all(
 ) -> (Vec<Returning>, usize) {
     let mut files: Vec<Returning> = Vec::new();
     let mut place = |path: PathBuf, mut had: Option<TabSession>| {
-        let real = real_path(&path);
-        if let Some(n) = files.iter().position(|other| other.file.real == real) {
+        let file = TabFile::new(path);
+        if let Some(n) = files.iter().position(|other| other.file.real == file.real) {
             return (n, files[n].opened.is_ok());
         }
-        if let Some(had) = had.as_mut().filter(|had| !had.stamp.holds(&path)) {
+        if let Some(had) = had.as_mut().filter(|had| !had.stamp.holds(&file.full)) {
             // Its lines are others now.
             had.marks.clear();
             had.top = 1;
             had.lower_top = None;
         }
-        let opened = open(&path, watch.clone());
+        let opened = open(&file.path, watch.clone());
         let is_open = opened.is_ok();
-        files.push(Returning {
-            file: TabFile { path, real },
-            opened,
-            had,
-        });
+        files.push(Returning { file, opened, had });
         (files.len() - 1, is_open)
     };
     let mut front = 0;
@@ -3962,6 +4073,23 @@ fn open_all(
         }
     }
     (files, front)
+}
+
+/// Whether a start does the same with both. A tab with `Follow` starts at its
+/// ends, so its top lines, which move with every line that comes, do not count.
+fn brings_back_the_same(one: &Session, other: &Session) -> bool {
+    let is_same = |(one, other): (&TabSession, &TabSession)| {
+        one == other
+            || one.follow
+                && *one
+                    == TabSession {
+                        top: one.top,
+                        lower_top: one.lower_top,
+                        ..other.clone()
+                    }
+    };
+    (one.window, one.front, one.tabs.len()) == (other.window, other.front, other.tabs.len())
+        && one.tabs.iter().zip(&other.tabs).all(is_same)
 }
 
 /// Where the window is, and how large what is in it. `None` while it fills

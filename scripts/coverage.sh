@@ -18,8 +18,9 @@ export RUSTFLAGS="-C instrument-coverage"
 export LLVM_PROFILE_FILE="$PWD/$out/profiles/%p-%m.profraw"
 cargo test --workspace --locked --target-dir "$out"
 
-# The test programs of this run, and the app itself, which a test starts.
-objects=(-object "$out/debug/skylog")
+# The test programs of this run, and the app itself, which a test starts. Cargo
+# tells where they are: a target in its settings gets a folder of its own.
+objects=()
 while IFS= read -r program; do
   objects+=(-object "$program")
 done < <(cargo test --workspace --locked --target-dir "$out" --no-run --message-format=json 2>/dev/null |

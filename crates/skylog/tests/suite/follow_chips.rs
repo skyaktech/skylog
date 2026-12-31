@@ -1,14 +1,16 @@
-//! Chips take in the lines that come. Spec M5-3, AC-9 to AC-13.
+//! Chips take in the lines that come. Spec M5-3, AC-9 to AC-13. Then a chip
+//! that scans while a program saves the file.
 
 use std::fs;
 
 use gpui_kit::{Keystroke, TestAppContext, test::TestWindowExt as _};
 use skylog::filter_bar::PROGRESS;
 
-use crate::filter_ui::{Chip, Ui, Way, count_of, grouped, keep_drop, keep_drop_line};
+use crate::filter_ui::{Chip, Ui, Way, count_of, cut, grouped, keep_drop, keep_drop_line};
 use crate::follow_ui::{
-    Log, MODES, WATCH, assert_as_fresh, draw_until, drawn_status, filtered_pane, init, left_for,
-    on, random, texts_in, wait_for_text, wait_until_shown, watched, window_on,
+    Log, MODES, WATCH, assert_as_fresh, draw_until, drawn_status, filtered_pane, init, init_polled,
+    left_for, on, random, texts_in, wait_for_text, wait_until_it_draws, wait_until_shown, watched,
+    window_on,
 };
 use crate::scan_ui::{Mode, STOP, Scans as _, count_in, is_stopped, size_of};
 use crate::split_ui::Split as _;
@@ -351,4 +353,31 @@ async fn ac13_a_stopped_chip_stays_stopped(cx: &mut TestAppContext) {
         assert_eq!(ui.right(), size_of(&log.path), "{mode:?}: continued");
         ui.close();
     }
+}
+
+// A file that is emptied and written again, with nothing changed
+
+#[gpui_kit::test]
+async fn a_chip_added_while_the_file_is_empty_gets_its_count(cx: &mut TestAppContext) {
+    let mut bytes = keep_drop(2_000);
+    let mut log = Log::new("a.log", &bytes);
+    init_polled(cx);
+    let mut ui = window_on(Mode::Split, &log.path, &[], cx).await;
+    // It shows right after a look, so that the next one is far off.
+    log.append("keep late\n");
+    bytes.extend_from_slice(b"keep late\n");
+    ui.wait_for_status("2,001 lines").await;
+    ui.scroll_to(1_000, 0.);
+
+    cut(&log.path, 0);
+    ui.add(&Chip::include("keep"));
+    ui.wait_for_chip(0, |count| count == "0 (incomplete)").await;
+    fs::write(&log.path, &bytes).expect("write the file again");
+
+    wait_until_it_draws(&mut ui, "the lines that pass", |window, _| {
+        drawn_status(window).0 == "668 of 2,001 lines"
+    });
+    assert_eq!(ui.chip(0).count, "668");
+    assert_eq!(ui.position(), (1_000, 0.), "nothing was loaded again");
+    assert_as_fresh(&mut ui, &log.path, &on(&[Chip::include("keep")]), "saved").await;
 }

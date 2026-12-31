@@ -193,7 +193,8 @@ impl Save {
         for tab in &mut self.session.tabs {
             tab.stamp = stamp(Path::new(&tab.path)).unwrap_or_else(|_| {
                 let before = before.get_or_insert_with(|| stamps_in(&self.file));
-                before.remove(&tab.path).unwrap_or(NO_STAMP)
+                // Another tab may have the same file.
+                before.get(&tab.path).copied().unwrap_or(NO_STAMP)
             });
         }
         self.file

@@ -14,6 +14,9 @@ Usage: skylog [--no-session] [--] [FILE...]
   --help            show this text";
 
 const GENERATED_LINES: u64 = 1_000_000_000;
+/// The system counts the time in nanoseconds, and has no room for ten times
+/// more.
+const MAX_BENCH_SECONDS: u64 = 1_000_000_000;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
@@ -69,6 +72,9 @@ pub fn parse(args: impl IntoIterator<Item = impl Into<OsString>>) -> Result<Comm
             Some(name @ "--lines") => lines = Some(number(name, args.next())?),
             Some(name @ "--bench") => match number(name, args.next())? {
                 0 => return Err("--bench needs at least 1 second".into()),
+                seconds if seconds > MAX_BENCH_SECONDS => {
+                    return Err(format!("--bench needs at most {MAX_BENCH_SECONDS} seconds"));
+                }
                 seconds => bench = Some(Duration::from_secs(seconds)),
             },
             Some("--no-session") => session = false,

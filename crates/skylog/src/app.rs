@@ -2,6 +2,7 @@
 
 use std::{
     env,
+    io::{self, Write as _},
     path::{self, Path},
     process::ExitCode,
     time::Duration,
@@ -23,7 +24,7 @@ use skylog_core::{
 
 use crate::{
     args::{Options, Start},
-    bench, fonts, highlighters, instance,
+    bench, find_bar, fonts, go_to_line, highlighters, instance,
     keys::system_key,
     log_view::{self, LogView},
     main_view::MainView,
@@ -119,7 +120,10 @@ pub fn run(mut options: Options) -> ExitCode {
     // gpui would run on without a window.
     let is_set = |name| var(name).is_some_and(|value| !value.is_empty());
     if cfg!(target_os = "linux") && !is_set("WAYLAND_DISPLAY") && !is_set("DISPLAY") {
-        eprintln!("skylog: no display to open a window on: set WAYLAND_DISPLAY or DISPLAY");
+        let _ = writeln!(
+            io::stderr(),
+            "skylog: no display to open a window on: set WAYLAND_DISPLAY or DISPLAY"
+        );
         return ExitCode::FAILURE;
     }
     let application = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
@@ -149,7 +153,7 @@ pub fn run(mut options: Options) -> ExitCode {
         let window = open(options, cx);
         cx.spawn(async move |cx| {
             if let Err(error) = window.await {
-                eprintln!("skylog: cannot open a window: {error:#}");
+                let _ = writeln!(io::stderr(), "skylog: cannot open a window: {error:#}");
                 cx.update(|cx| instance::quit(cx));
             }
         })
@@ -200,6 +204,8 @@ pub fn init(cx: &mut App) {
     rule_store::init(cx);
     log_view::bind_keys(cx);
     highlighters::bind_keys(cx);
+    find_bar::bind_keys(cx);
+    go_to_line::bind_keys(cx);
     cx.bind_keys([
         system_key("secondary-o", Open, None, cx),
         system_key("secondary-shift-o", OpenInThisTab, None, cx),
@@ -476,7 +482,7 @@ fn start_bench(
     view.update(cx, |view, cx| view.scroll_to(middle, cx));
     bench::run(view, duration, window, |results, cx| {
         for (name, times) in results {
-            println!("{name}: {times}");
+            let _ = writeln!(io::stdout(), "{name}: {times}");
         }
         cx.quit();
     });
@@ -485,7 +491,10 @@ fn start_bench(
     let timer = cx.background_executor().timer(duration + BENCH_GRACE);
     cx.spawn(async move |_| {
         timer.await;
-        eprintln!("skylog: too few frames to measure. Is the window visible?");
+        let _ = writeln!(
+            io::stderr(),
+            "skylog: too few frames to measure. Is the window visible?"
+        );
         // Not `quit`, which would report success.
         std::process::exit(1);
     })

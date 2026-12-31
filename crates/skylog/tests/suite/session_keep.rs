@@ -11,11 +11,12 @@ use gpui_kit::TestAppContext;
 use skylog::args::Options;
 use skylog_core::session::{ChipSession, Session, TabSession, stamp};
 
-use crate::files::{temp_dir, write_file};
+use crate::files::{build_and_logs, make_current_folder_anew, run_in, temp_dir, write_file};
 use crate::filter_ui::{Chip, Ui, Way, file, keep_drop};
 use crate::find_ui::Find as _;
 use crate::follow_ui::{
-    FOLLOW_KEY, Log, WATCH, follow, init_unwatched, on, rest, wait_until_shown, watch, window_on,
+    FOLLOW_KEY, Log, WATCH, assert_follow, follow, init_unwatched, on, rest, wait_until_shown,
+    watch, window_on,
 };
 use crate::marks_ui::{Marks as _, TOGGLE_KEY};
 use crate::scan_ui::Mode;
@@ -24,7 +25,7 @@ use crate::session_ui::{
     init_kept, keep, names_in, off, open, session, start, tab,
 };
 use crate::split_ui::{Pane, Split as _};
-use crate::tabs_ui::{CLOSE_KEY, Tabs as _, log_files};
+use crate::tabs_ui::{CLOSE_KEY, OPEN_HERE_KEY, OPEN_KEY, Tabs as _, log_files};
 
 /// `session` with the place that the window has now.
 fn placed(ui: &mut Ui, session: &Session) -> Session {
@@ -291,6 +292,50 @@ async fn ac6_a_path_is_kept_from_the_root(cx: &mut TestAppContext) {
     );
 }
 
+/// Opened in each way there is: with a start, in a new tab and in the tab in
+/// front.
+#[gpui_kit::test]
+#[ignore = "run by logs_stay_in_the_session_when_the_folder_of_the_start_is_made_anew"]
+async fn from_a_folder_that_is_made_anew(cx: &mut TestAppContext) {
+    let paths = ["a", "b", "c"].map(|name| PathBuf::from(format!("../logs/{name}.log")));
+    let kept = Kept::new();
+    let mut ui = first_app(&kept.path, &paths[..2], cx).await;
+    ui.choose_with(OPEN_KEY, &[&paths[2]]);
+    ui.wait_for_tabs(&["a.log", "b.log", "c.log"], 2).await;
+    ui.go_to_tab(1);
+    ui.choose_with(OPEN_HERE_KEY, &[&paths[2]]);
+    ui.wait_for_tabs(&["a.log", "c.log", "c.log"], 1).await;
+    ui.go_to_tab(0);
+    ui.press_margin(Pane::Upper, 5);
+    let marks = |session: Session| {
+        let tabs = session.tabs.into_iter();
+        tabs.map(|tab| tab.marks).collect::<Vec<_>>()
+    };
+    let expected = vec![vec![(5, 5)], vec![], vec![]];
+    ui.assert_saves(&kept, expected, marks, "a mark").await;
+
+    let around = make_current_folder_anew();
+    ui.press_margin(Pane::Upper, 7);
+    let expected = vec![vec![(5, 5), (7, 7)], vec![], vec![]];
+    ui.assert_saves(&kept, expected, marks, "the folder is another one")
+        .await;
+    end(ui);
+
+    let logs = ["a", "c"].map(|name| around.join(format!("logs/{name}.log")));
+    let mut ui = start(&kept.path, cx).await;
+    ui.wait_until_back(&logs, 0, &[], "the next start").await;
+    ui.assert_marked(&[5, 7], "the next start");
+    end(ui);
+}
+
+/// `cd build; skylog ../logs/a.log`, and then `rm -rf build; mkdir build`.
+#[test]
+fn logs_stay_in_the_session_when_the_folder_of_the_start_is_made_anew() {
+    let dir = build_and_logs();
+    let test = "session_keep::from_a_folder_that_is_made_anew";
+    run_in(&dir.path().join("build"), test);
+}
+
 /// The stamp is that of the file when the session is written, not when it was
 /// opened.
 #[gpui_kit::test]
@@ -465,6 +510,89 @@ async fn ac9_the_file_is_not_written_while_nothing_changes(cx: &mut TestAppConte
     ui.assert_untouched(&kept, &before, "a search").await;
 }
 
+/// With `Follow` the top lines move with every line that comes, and no start
+/// goes to them. In a tab in front and in one behind it.
+#[gpui_kit::test]
+async fn the_file_is_not_written_for_lines_that_come_with_follow(cx: &mut TestAppContext) {
+    let mut logs = ["a.log", "b.log"].map(|name| Log::new(name, &keep_drop(1_000)));
+    let kept = Kept::new();
+    init_unwatched(cx);
+    watch(cx);
+    keep(&kept.path, cx);
+    let mut ui = open(file(&logs[0].path), cx).await;
+    wait_until_shown(&mut ui, &logs[0].path, &[]).await;
+    ui.wait_for_log_focus().await;
+    let chips = [Chip::include("keep")];
+    ui.add(&chips[0]);
+    ui.press("escape");
+    follow(&mut ui);
+    ui.open_tabs(&[logs[1].path.clone()]).await;
+    ui.go_to_tab(0);
+    ui.show(0, &logs[0].path, &on(&chips)).await;
+    ui.long_rest().await;
+    let before = kept.written();
+    let tops = ui.tops();
+
+    let lines = "keep late\n".repeat(20);
+    logs[0].append(&lines);
+    ui.show(0, &logs[0].path, &on(&chips)).await;
+    let moved = ui.tops();
+    assert!(moved.0 > tops.0 && moved.1 > tops.1, "both panes moved on");
+    ui.assert_untouched(&kept, &before, "lines came in front")
+        .await;
+
+    // Everything else is still saved, and the top lines with it.
+    ui.press_margin(Pane::Upper, moved.0 + 1);
+    let marks = |session: Session| session.tabs[0].marks.clone();
+    let mark = (moved.0 + 1, moved.0 + 1);
+    ui.assert_saves(&kept, vec![mark], marks, "a mark").await;
+    ui.go_to_tab(1);
+    let front = |session: Session| session.front;
+    ui.assert_saves(&kept, 1, front, "the other tab").await;
+    let before = kept.written();
+    logs[0].append(&lines);
+    ui.idle(WATCH).await;
+    ui.assert_untouched(&kept, &before, "lines came behind")
+        .await;
+
+    // Without `Follow` a start goes to the top lines.
+    ui.go_to_tab(0);
+    ui.show(0, &logs[0].path, &on(&chips)).await;
+    ui.press(FOLLOW_KEY);
+    assert_follow(&mut ui, false, "switched off");
+    let (upper, lower) = ui.tops();
+    assert!(upper > moved.0, "the pane went on behind the other tab");
+    end_at_once(cx);
+    let tab = &kept.read().tabs[0];
+    let found = (tab.follow, tab.top, tab.lower_top);
+    assert_eq!(found, (false, upper, lower), "switched off before the quit");
+}
+
+/// A log of last time that is shorter than that is another one.
+#[gpui_kit::test]
+async fn a_quit_saves_how_long_a_log_is_that_grew_with_follow(cx: &mut TestAppContext) {
+    let mut log = Log::new("a.log", &keep_drop(1_000));
+    let kept = Kept::new();
+    init_unwatched(cx);
+    watch(cx);
+    keep(&kept.path, cx);
+    let mut ui = open(file(&log.path), cx).await;
+    wait_until_shown(&mut ui, &log.path, &[]).await;
+    ui.wait_for_log_focus().await;
+    follow(&mut ui);
+    ui.long_rest().await;
+    log.append(&"keep late\n".repeat(20));
+    ui.show(0, &log.path, &[]).await;
+    let (top, _) = ui.tops();
+    end_at_once(cx);
+    let expected = TabSession {
+        follow: true,
+        top,
+        ..tab(&log.path)
+    };
+    assert_eq!(kept.read().tabs, [expected]);
+}
+
 /// Nor does a start change it, also for a tab that did not come to the front
 /// since.
 #[gpui_kit::test]
@@ -569,6 +697,25 @@ async fn the_last_change_is_in_the_file_before_the_app_ends(cx: &mut TestAppCont
     end_at_once(cx);
     assert_eq!(kept.read().tabs[0].marks, [(5, 5)], "the marks");
     assert_eq!(kept.names(), ["session.json"], "what is beside it");
+}
+
+/// It has the paths of the logs, which may be for the user alone.
+#[gpui_kit::test]
+async fn the_file_keeps_its_mode(cx: &mut TestAppContext) {
+    let (_dir, paths) = log_files(1);
+    let kept = Kept::new();
+    let mode = || fs::metadata(&kept.path).unwrap().permissions().mode() & 0o777;
+    let mut ui = first_app(&kept.path, &paths, cx).await;
+    ui.long_rest().await;
+    fs::set_permissions(&kept.path, Permissions::from_mode(0o600)).unwrap();
+    ui.press_margin(Pane::Upper, 5);
+    let marks = |session: Session| session.tabs[0].marks.clone();
+    ui.assert_saves(&kept, vec![(5, 5)], marks, "a mark").await;
+    assert_eq!(format!("{:o}", mode()), "600", "while the app runs");
+    ui.press_margin(Pane::Upper, 7);
+    end_at_once(cx);
+    assert_eq!(kept.read().tabs[0].marks, [(5, 5), (7, 7)], "at the quit");
+    assert_eq!(format!("{:o}", mode()), "600", "after the quit");
 }
 
 /// An app that was killed as it wrote the file leaves the new one behind.

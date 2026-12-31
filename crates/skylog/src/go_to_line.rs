@@ -1,8 +1,8 @@
 //! The dialog that asks for a line to go to, and how what was typed is read.
 
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, FocusHandle, Focusable, IntoElement, Render,
-    SharedString, Subscription, Window,
+    App, AppContext as _, Context, Entity, FocusHandle, Focusable, IntoElement, KeyBinding,
+    NoAction, Render, SharedString, Subscription, Window,
     component::{
         ActiveTheme as _,
         input::{Input, InputEvent, InputState},
@@ -20,6 +20,16 @@ pub const TITLE: &str = "Go to Line";
 pub const FIELD: &str = "Line";
 /// What is said when the text is not a line number.
 pub const INVALID: &str = "Enter a line number, such as 1200.";
+
+/// The key context around `Cancel`.
+pub(crate) const CANCEL_CONTEXT: &str = "GoToLineCancel";
+
+/// Registers the keys of the dialog. Call once at startup.
+pub(crate) fn bind_keys(cx: &mut App) {
+    // A dialog takes Enter for its own, which goes to the line. On `Cancel` it
+    // is for the button.
+    cx.bind_keys([KeyBinding::new("enter", NoAction, Some(CANCEL_CONTEXT))]);
+}
 
 /// The line number in `typed`, counted from 1. Spaces around it and commas
 /// anywhere in it are left out. A number too large for 64 bits is

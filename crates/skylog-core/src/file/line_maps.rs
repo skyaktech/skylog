@@ -28,15 +28,23 @@ pub(super) struct LineMap {
 impl LineMap {
     /// The last checkpoint at or before `column`.
     pub fn checkpoint_before(&self, column: u64) -> Checkpoint {
-        let after = self
-            .checkpoints
-            .partition_point(|point| point.column <= column);
-        self.checkpoints[after.max(1) - 1]
+        checkpoint_before(&self.checkpoints, column)
     }
 
     fn bytes(&self) -> usize {
         size_of::<Self>() + self.checkpoints.len() * size_of::<Checkpoint>()
     }
+}
+
+/// The last of the `checkpoints` of a line at or before `column`. For column 0
+/// it is the start of the line, though there can be later ones at column 0:
+/// the characters without a width before them would be lost.
+pub(super) fn checkpoint_before(checkpoints: &[Checkpoint], column: u64) -> Checkpoint {
+    if column == 0 {
+        return checkpoints[0];
+    }
+    let after = checkpoints.partition_point(|point| point.column <= column);
+    checkpoints[after.max(1) - 1]
 }
 
 /// Which line a map is of.

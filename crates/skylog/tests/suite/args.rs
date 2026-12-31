@@ -126,6 +126,24 @@ fn ac2_mistakes_of_today_are_explained_as_today() {
     }
 }
 
+/// More than the system can wait for: the bench would end at once, or crash.
+#[test]
+fn a_bench_of_too_many_seconds_is_a_mistake() {
+    let most = 1_000_000_000;
+    let lines = 1_000_000_000;
+    assert_eq!(
+        parse_line(&format!("--bench {most}")),
+        run(Start::Generated { lines }, Some(most))
+    );
+    for seconds in [most + 1, 10_000_000_000, u64::MAX - 3, u64::MAX] {
+        assert_eq!(
+            parse_line(&format!("--bench {seconds}")),
+            Err("--bench needs at most 1000000000 seconds".to_string()),
+            "for {seconds}"
+        );
+    }
+}
+
 #[test]
 fn ac3_the_usage_names_every_argument() {
     for name in ["FILE", "--lines", "--bench", "--help"] {
