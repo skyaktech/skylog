@@ -115,6 +115,20 @@ fn the_icons_in_the_binary_have_their_notices() {
     }
 }
 
+/// The table of colors in the binary is that of shadcn/ui, under MIT.
+/// `gpui-component`, which brings it, only says `Apache-2.0` in its manifest
+/// and has no license for it.
+#[test]
+fn the_colors_in_the_binary_have_their_notice() {
+    let file = licenses_file();
+    let notice = "Copyright (c) 2023 shadcn";
+    let (_, after) = file
+        .split_once(notice)
+        .unwrap_or_else(|| panic!("the file does not have: {notice}"));
+    let permission = "Permission is hereby granted, free of charge, to any";
+    assert!(after.trim_start().starts_with(permission), "no license");
+}
+
 // AC-16
 
 #[test]

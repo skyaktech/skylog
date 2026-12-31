@@ -2,8 +2,8 @@
 # Writes THIRD-PARTY-LICENSES.txt: the crates skylog is built from, with their
 # licenses. Run it when a dependency has changed. The settings are in
 # about.toml, the template is about.hbs, both beside this script. At the end
-# come the icons of Lucide and the file of KDE that crates have, with their
-# licenses.
+# come the icons of Lucide, the colors of shadcn/ui and the file of KDE that
+# crates have, with their licenses.
 set -euo pipefail
 unset CDPATH
 cd "$(dirname "$0")/.."
@@ -37,14 +37,25 @@ for crate in $gaps; do
   }
 done
 
+# Prints the folder of the crate $1 that skylog is built with.
+folder_of() {
+  cargo metadata --locked --offline --format-version 1 |
+    sed -n 's/.*"manifest_path":"\([^"]*\/'"$1"'-[0-9][^"/]*\)\/Cargo.toml".*/\1/p'
+}
+
 # cargo-about does not know of the icons in it: the crate says that it is under
 # Apache-2.0. Read from the crate that skylog is built with, so that it is the
 # text of these icons.
-crate="$(cargo metadata --locked --offline --format-version 1 |
-  sed -n 's/.*"manifest_path":"\([^"]*\/gpui-kit-assets-[^"/]*\)\/Cargo.toml".*/\1/p')"
-lucide="$crate/LICENSE-LUCIDE"
+lucide="$(folder_of gpui-kit-assets)/LICENSE-LUCIDE"
 [ -s "$lucide" ] || {
   echo "gpui-kit-assets has no LICENSE-LUCIDE any more: look where its icons come from, and under which license" >&2
+  exit 1
+}
+# Nor of the colors, for which the crate has no license file. The one in
+# scripts is LICENSE.md of the commit that the table names.
+colors="$(folder_of gpui-component)/src/theme/default-colors.json"
+grep -qF '"https://github.com/shadcn-ui/ui/' "$colors" || {
+  echo "gpui-component does not say any more that its colors are of shadcn/ui: look where they come from, and under which license" >&2
   exit 1
 }
 
@@ -61,6 +72,17 @@ https://github.com/lucide-icons/lucide. They are part of skylog:
 
 END
   cat "$lucide"
+  cat <<'END'
+
+================================================================================
+The colors of shadcn/ui
+================================================================================
+
+The crate gpui-component has the table of colors of shadcn/ui,
+https://github.com/shadcn-ui/ui. It is part of skylog:
+
+END
+  cat scripts/shadcn-ui-LICENSE.txt
   # cargo-about does not know of it: the crate says that it is under MIT.
   cat <<'END'
 
