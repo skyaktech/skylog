@@ -30,7 +30,9 @@ pub use follow::{FollowOptions, Following, Status};
 use index::Index;
 use indexing::Task;
 pub use indexing::{IndexError, Indexing, Progress};
-use line_maps::{LONG_LINE, LineMap, LineMaps, MAX_CHECKPOINTS, MapKey, SPACING};
+use line_maps::{
+    LONG_LINE, LineMap, LineMaps, MAX_CHECKPOINTS, MapKey, SPACING, checkpoint_before,
+};
 
 const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
 /// Bytes of a long line read at a time when it is read only as far as
@@ -699,11 +701,10 @@ impl Reading {
     /// `column` up to where `reached` is true.
     fn map_from(&self, column: u64) -> LineMap {
         let checkpoints = &self.line.counter.checkpoints;
-        let after = checkpoints.partition_point(|point| point.column <= column);
         LineMap {
             end: self.line.end,
             columns: self.line.counter.column,
-            checkpoints: vec![checkpoints[after.max(1) - 1]],
+            checkpoints: vec![checkpoint_before(checkpoints, column)],
         }
     }
 }

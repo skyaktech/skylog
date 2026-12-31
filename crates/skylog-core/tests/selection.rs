@@ -281,6 +281,23 @@ fn ac13_wide_characters_and_accents_come_whole() {
     });
 }
 
+/// 30 KB at column 0, in a long line, of which not every column is kept.
+#[test]
+fn ac13_characters_without_a_width_at_the_start_of_a_long_line_come_whole() {
+    let line = format!("{}|text", "\u{200b}".repeat(10_000));
+    each_source(format!("{line}\nnext\n").as_bytes(), |name, source| {
+        let text = |from, to| {
+            let range = place(0, from)..place(0, to);
+            selection::text(source, range, COPY_LIMIT).expect("it can be read")
+        };
+        // Only the lengths: a difference would print it all.
+        assert_eq!(text(0, u64::MAX).len(), line.len(), "{name}: the line");
+        assert!(text(0, u64::MAX) == line, "{name}: the line");
+        assert!(text(0, 1) == line[..30_001], "{name}: the first column");
+        assert_eq!(text(1, 3), "te", "{name}: columns 1 to 3");
+    });
+}
+
 #[test]
 fn ac13_whole_lines_have_no_newline_at_the_end() {
     each_source(b"one\ntwo\nthree\n", |name, source| {
