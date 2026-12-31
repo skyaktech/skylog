@@ -571,6 +571,25 @@ async fn the_last_change_is_in_the_file_before_the_app_ends(cx: &mut TestAppCont
     assert_eq!(kept.names(), ["session.json"], "what is beside it");
 }
 
+/// It has the paths of the logs, which may be for the user alone.
+#[gpui_kit::test]
+async fn the_file_keeps_its_mode(cx: &mut TestAppContext) {
+    let (_dir, paths) = log_files(1);
+    let kept = Kept::new();
+    let mode = || fs::metadata(&kept.path).unwrap().permissions().mode() & 0o777;
+    let mut ui = first_app(&kept.path, &paths, cx).await;
+    ui.long_rest().await;
+    fs::set_permissions(&kept.path, Permissions::from_mode(0o600)).unwrap();
+    ui.press_margin(Pane::Upper, 5);
+    let marks = |session: Session| session.tabs[0].marks.clone();
+    ui.assert_saves(&kept, vec![(5, 5)], marks, "a mark").await;
+    assert_eq!(format!("{:o}", mode()), "600", "while the app runs");
+    ui.press_margin(Pane::Upper, 7);
+    end_at_once(cx);
+    assert_eq!(kept.read().tabs[0].marks, [(5, 5), (7, 7)], "at the quit");
+    assert_eq!(format!("{:o}", mode()), "600", "after the quit");
+}
+
 /// An app that was killed as it wrote the file leaves the new one behind.
 #[gpui_kit::test]
 async fn what_an_earlier_app_left_behind_is_removed(cx: &mut TestAppContext) {
