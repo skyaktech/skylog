@@ -1238,7 +1238,11 @@ impl MainView {
             .keeping
             .as_mut()
             .is_some_and(|keeping| mem::take(&mut keeping.due));
-        let save = if is_due { self.save_last(cx) } else { None };
+        let save = if is_due {
+            self.save_unless(brings_back_the_same, cx)
+        } else {
+            None
+        };
         if save.is_none()
             && let Some(keeping) = &mut self.keeping
         {
@@ -1247,11 +1251,23 @@ impl MainView {
         save
     }
 
-    /// The session if it is another one than the file has, or gets.
+    /// The session if it is another one than the file has, or gets. For the end
+    /// of the window or the app: with `Follow` too, lines that came are a
+    /// change then, so that the file has how long the log is now.
     pub(crate) fn save_last(&mut self, cx: &mut App) -> Option<session_store::Save> {
+        self.save_unless(Session::eq, cx)
+    }
+
+    /// The session, unless `is_saved` finds that it and the one that the file
+    /// has, or gets, are the same.
+    fn save_unless(
+        &mut self,
+        is_saved: fn(&Session, &Session) -> bool,
+        cx: &mut App,
+    ) -> Option<session_store::Save> {
         let keeping = self.keeping.as_ref().filter(|keeping| !keeping.returning)?;
         let session = self.session(keeping.place, cx);
-        if session == keeping.last {
+        if is_saved(&session, &keeping.last) {
             return None;
         }
         if let Some(keeping) = &mut self.keeping {
@@ -3926,6 +3942,23 @@ fn open_all(
         }
     }
     (files, front)
+}
+
+/// Whether a start does the same with both. A tab with `Follow` starts at its
+/// ends, so its top lines, which move with every line that comes, do not count.
+fn brings_back_the_same(one: &Session, other: &Session) -> bool {
+    let is_same = |(one, other): (&TabSession, &TabSession)| {
+        one == other
+            || one.follow
+                && *one
+                    == TabSession {
+                        top: one.top,
+                        lower_top: one.lower_top,
+                        ..other.clone()
+                    }
+    };
+    (one.window, one.front, one.tabs.len()) == (other.window, other.front, other.tabs.len())
+        && one.tabs.iter().zip(&other.tabs).all(is_same)
 }
 
 /// Where the window is, and how large what is in it. `None` while it fills

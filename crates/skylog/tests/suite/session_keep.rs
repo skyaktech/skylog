@@ -15,7 +15,8 @@ use crate::files::{build_and_logs, make_current_folder_anew, run_in, temp_dir, w
 use crate::filter_ui::{Chip, Ui, Way, file, keep_drop};
 use crate::find_ui::Find as _;
 use crate::follow_ui::{
-    FOLLOW_KEY, Log, WATCH, follow, init_unwatched, on, rest, wait_until_shown, watch, window_on,
+    FOLLOW_KEY, Log, WATCH, assert_follow, follow, init_unwatched, on, rest, wait_until_shown,
+    watch, window_on,
 };
 use crate::marks_ui::{Marks as _, TOGGLE_KEY};
 use crate::scan_ui::Mode;
@@ -507,6 +508,89 @@ async fn ac9_the_file_is_not_written_while_nothing_changes(cx: &mut TestAppConte
     ui.wait_hit(Pane::Upper, 5, 0..6, "the search").await;
     assert_eq!(ui.tops(), (1, Some(1)), "the test needs panes that stay");
     ui.assert_untouched(&kept, &before, "a search").await;
+}
+
+/// With `Follow` the top lines move with every line that comes, and no start
+/// goes to them. In a tab in front and in one behind it.
+#[gpui_kit::test]
+async fn the_file_is_not_written_for_lines_that_come_with_follow(cx: &mut TestAppContext) {
+    let mut logs = ["a.log", "b.log"].map(|name| Log::new(name, &keep_drop(1_000)));
+    let kept = Kept::new();
+    init_unwatched(cx);
+    watch(cx);
+    keep(&kept.path, cx);
+    let mut ui = open(file(&logs[0].path), cx).await;
+    wait_until_shown(&mut ui, &logs[0].path, &[]).await;
+    ui.wait_for_log_focus().await;
+    let chips = [Chip::include("keep")];
+    ui.add(&chips[0]);
+    ui.press("escape");
+    follow(&mut ui);
+    ui.open_tabs(&[logs[1].path.clone()]).await;
+    ui.go_to_tab(0);
+    ui.show(0, &logs[0].path, &on(&chips)).await;
+    ui.long_rest().await;
+    let before = kept.written();
+    let tops = ui.tops();
+
+    let lines = "keep late\n".repeat(20);
+    logs[0].append(&lines);
+    ui.show(0, &logs[0].path, &on(&chips)).await;
+    let moved = ui.tops();
+    assert!(moved.0 > tops.0 && moved.1 > tops.1, "both panes moved on");
+    ui.assert_untouched(&kept, &before, "lines came in front")
+        .await;
+
+    // Everything else is still saved, and the top lines with it.
+    ui.press_margin(Pane::Upper, moved.0 + 1);
+    let marks = |session: Session| session.tabs[0].marks.clone();
+    let mark = (moved.0 + 1, moved.0 + 1);
+    ui.assert_saves(&kept, vec![mark], marks, "a mark").await;
+    ui.go_to_tab(1);
+    let front = |session: Session| session.front;
+    ui.assert_saves(&kept, 1, front, "the other tab").await;
+    let before = kept.written();
+    logs[0].append(&lines);
+    ui.idle(WATCH).await;
+    ui.assert_untouched(&kept, &before, "lines came behind")
+        .await;
+
+    // Without `Follow` a start goes to the top lines.
+    ui.go_to_tab(0);
+    ui.show(0, &logs[0].path, &on(&chips)).await;
+    ui.press(FOLLOW_KEY);
+    assert_follow(&mut ui, false, "switched off");
+    let (upper, lower) = ui.tops();
+    assert!(upper > moved.0, "the pane went on behind the other tab");
+    end_at_once(cx);
+    let tab = &kept.read().tabs[0];
+    let found = (tab.follow, tab.top, tab.lower_top);
+    assert_eq!(found, (false, upper, lower), "switched off before the quit");
+}
+
+/// A log of last time that is shorter than that is another one.
+#[gpui_kit::test]
+async fn a_quit_saves_how_long_a_log_is_that_grew_with_follow(cx: &mut TestAppContext) {
+    let mut log = Log::new("a.log", &keep_drop(1_000));
+    let kept = Kept::new();
+    init_unwatched(cx);
+    watch(cx);
+    keep(&kept.path, cx);
+    let mut ui = open(file(&log.path), cx).await;
+    wait_until_shown(&mut ui, &log.path, &[]).await;
+    ui.wait_for_log_focus().await;
+    follow(&mut ui);
+    ui.long_rest().await;
+    log.append(&"keep late\n".repeat(20));
+    ui.show(0, &log.path, &[]).await;
+    let (top, _) = ui.tops();
+    end_at_once(cx);
+    let expected = TabSession {
+        follow: true,
+        top,
+        ..tab(&log.path)
+    };
+    assert_eq!(kept.read().tabs, [expected]);
 }
 
 /// Nor does a start change it, also for a tab that did not come to the front
