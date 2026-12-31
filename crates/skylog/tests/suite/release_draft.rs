@@ -25,6 +25,7 @@ const START: [&str; 3] = ["gh", "workflow", "run"];
 const TRY: [&str; 4] = ["gh", "workflow", "run", "try-download.yml"];
 const BUILD: [&str; 1] = ["make-download"];
 const GET_LINUX: [&str; 1] = ["get-linux-downloads"];
+const NOTES: &str = ".github/release-notes.md";
 
 /// As `gh` does it: a release that is not there, and files that have to be.
 const GH: &str = r#"
@@ -442,6 +443,47 @@ fn m8_3_ac10_ci_that_does_not_start() {
     let start = only(&calls, &TRY);
     assert!(create < start, "{calls:#?}");
     trial.assert_create(&calls[create], "1.2.3");
+}
+
+/// A repository in which `then` is done while CI builds the files for Linux,
+/// which takes half an hour. The commit before the last has other notes.
+#[track_caller]
+fn while_ci_builds(then: &str) -> Trial {
+    let trial = Trial::new();
+    let get = trial.repo().join("scripts/get-linux-downloads.sh");
+    let text = fs::read_to_string(&get).unwrap().replace("exec ", "");
+    let folder = r#"cd "$(dirname "$0")/..""#;
+    fs::write(&get, format!("{text}{folder}\n{then}\n")).unwrap();
+    fs::write(trial.repo().join(NOTES), "New notes\n").unwrap();
+    trial.git(&["commit", "-q", "-a", "-m", "second"]);
+    trial.git(&["push", "-q"]);
+    trial
+}
+
+#[test]
+fn a_draft_never_has_the_notes_of_another_commit() {
+    for then in [
+        "git switch -q --detach HEAD~1",
+        "echo more >>.github/release-notes.md",
+        "rm .github/release-notes.md",
+    ] {
+        let trial = while_ci_builds(then);
+        let output = trial.draft("1.2.3");
+        assert!(!output.status.success(), "{then}: {output:?}");
+        let message = message(&output);
+        assert!(message.contains(NOTES), "{then}: {message}");
+        assert!(trial.has_call(&GET_LINUX), "{then}: refused before that");
+        for words in [&CREATE[..], &TRY] {
+            assert!(!trial.has_call(words), "{then}: {words:?}");
+        }
+    }
+}
+
+/// The draft has nothing else of the checkout by then.
+#[test]
+fn other_work_while_ci_builds_does_not_stop_the_draft() {
+    let trial = while_ci_builds("echo '# changed' >>Cargo.toml");
+    trial.assert_drafted(&trial.draft("1.2.3"), "1.2.3");
 }
 
 // AC-11

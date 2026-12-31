@@ -63,6 +63,11 @@ changed="$(changes)"
 
 scripts/get-linux-downloads.sh "$version" "$commit" target/download ||
   fail "the files for Linux could not be got. What went wrong is above. Nothing was uploaded."
+# That took long, and somebody may have gone on working here. All else of the
+# draft was made before.
+notes=.github/release-notes.md
+git diff --quiet "$commit" -- "$notes" ||
+  fail "$notes is no longer that of the commit, and the draft would have the wrong notes. Nothing was uploaded. Bring it back, and start again."
 
 # GitHub makes the tag when the draft is published.
 files=("target/download/Skylog-$version.zip")
@@ -70,7 +75,7 @@ for arch in x86_64 aarch64; do
   files+=("target/download/Skylog-$version-linux-$arch".{tar.gz,AppImage})
 done
 gh release create "$tag" "${files[@]}" --draft --target "$commit" \
-  --title "Skylog $version" --notes-file .github/release-notes.md --generate-notes ||
+  --title "Skylog $version" --notes-file "$notes" --generate-notes ||
   fail "the upload failed. If GitHub shows a draft $tag, delete it, and start again."
 gh workflow run try-download.yml --ref main -f "tag=$tag" ||
   fail "the draft $tag is on GitHub, but CI did not start to try it. Start it by hand: $runs"
