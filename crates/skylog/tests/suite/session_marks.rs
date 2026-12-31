@@ -19,7 +19,7 @@ use crate::session_ui::{
     tenth_lines, tenths,
 };
 use crate::split_ui::Pane;
-use crate::tabs_ui::Tabs as _;
+use crate::tabs_ui::{OPEN_HERE_KEY, Tabs as _};
 
 /// The most ranges of marks that are kept.
 const MOST: u64 = 10_000;
@@ -187,6 +187,38 @@ async fn marks_stay_when_the_file_was_away_during_a_save(cx: &mut TestAppContext
     for away in [Away::Renamed, Away::Unreadable] {
         assert_kept_when_away(away, cx).await;
     }
+}
+
+/// The session has the file twice, and both tabs need its stamp of before.
+#[gpui_kit::test]
+async fn marks_stay_when_a_file_with_two_tabs_was_away_during_two_saves(cx: &mut TestAppContext) {
+    let dir = temp_dir();
+    let paths = [tenths(&dir, "a.log"), tenths(&dir, "b.log")];
+    let kept = Kept::new();
+    let mut ui = first_app(&kept.path, &paths, cx).await;
+    ui.open_tabs(&[tenths(&dir, "c.log")]).await;
+    ui.choose_with(OPEN_HERE_KEY, &[&paths[0]]);
+    ui.wait_for_tabs(&["a.log", "b.log", "a.log"], 2).await;
+    ui.go_to_tab(0);
+    ui.press_margin(Pane::Upper, 5);
+    ui.assert_saves(&kept, vec![(5, 5)], marks_of(0), "a mark")
+        .await;
+
+    let beside = dir.path().join("away.log");
+    fs::rename(&paths[0], &beside).unwrap();
+    ui.go_to_tab(1);
+    for (line, marks) in [(2, vec![(2, 2)]), (4, vec![(2, 2), (4, 4)])] {
+        ui.press_margin(Pane::Upper, line);
+        ui.assert_saves(&kept, marks, marks_of(1), "the file is away")
+            .await;
+    }
+    fs::rename(&beside, &paths[0]).unwrap();
+    end(ui);
+
+    let mut ui = start(&kept.path, cx).await;
+    ui.wait_until_back(&paths, 1, &[], "a start").await;
+    ui.show(0, &paths[0], &[]).await;
+    ui.assert_marked(&[5], "the file is as it was");
 }
 
 /// As [`assert_kept_when_away`], but another file is there when the app
