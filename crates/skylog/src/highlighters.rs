@@ -21,13 +21,10 @@ use gpui_kit::{
     prelude::*,
     px,
 };
-use skylog_core::{
-    filter::PatternError,
-    rules::{MAX_RULES, Rule, RuleColor},
-};
+use skylog_core::rules::{MAX_RULES, Rule, RuleColor};
 
 use crate::{
-    filter_bar::{invalid, paste, toggle},
+    filter_bar::{paste, toggle},
     rule_store::{self, Rules},
 };
 
@@ -190,11 +187,9 @@ impl Form {
         if *rule == before {
             return;
         }
-        let on = rule.on;
         rule_store::set_rules(rules, cx);
         // The row may have got higher by the message.
-        let error = cx.global::<Rules>().error(n);
-        if message(on, error).is_some() {
+        if message(n, cx.global::<Rules>()).is_some() {
             self.scroll.scroll_to_item(n);
         }
     }
@@ -264,14 +259,14 @@ impl Form {
         rule_store::set_rules(rules, cx);
     }
 
-    /// The row of rule `n` of `count`. `error` tells why its pattern cannot
+    /// The row of rule `n` of `count`. `message` tells why its pattern cannot
     /// be used.
     fn row(
         &self,
         n: usize,
         count: usize,
         rule: &Rule,
-        error: Option<&PatternError>,
+        message: Option<SharedString>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
@@ -353,7 +348,6 @@ impl Form {
                         .when(selected, |dot| dot.border_2().border_color(foreground)),
                 )
         });
-        let message = message(rule.on, error);
         v_flex()
             .id((RULE, n))
             .test_support()
@@ -398,12 +392,12 @@ impl Form {
     }
 }
 
-/// What the row of a rule tells of `error`, if the rule is `on`. An empty text
-/// is no error: it is yet to be typed.
-fn message(on: bool, error: Option<&PatternError>) -> Option<SharedString> {
-    error
-        .filter(|error| on && **error != PatternError::Empty)
-        .map(|error| invalid(error.clone()))
+/// Why the pattern of rule `n` cannot be used, if the rule is on. An empty
+/// text is no error: it is yet to be typed.
+fn message(n: usize, rules: &Rules) -> Option<SharedString> {
+    let rule = rules.list().get(n)?;
+    let error = rules.error(n)?;
+    (rule.on && !rule.text.is_empty()).then(|| error.clone())
 }
 
 /// The first of the colors that the fewest rules have.
@@ -416,18 +410,18 @@ fn free_color(rules: &[Rule]) -> RuleColor {
 
 impl Render for Form {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (rules, errors): (Vec<Rule>, Vec<Option<PatternError>>) = {
+        let (rules, messages): (Vec<Rule>, Vec<Option<SharedString>>) = {
             let rules = cx.global::<Rules>();
-            let errors = (0..self.fields.len()).map(|n| rules.error(n).cloned());
-            (rules.list().to_vec(), errors.collect())
+            let messages = (0..self.fields.len()).map(|n| message(n, rules));
+            (rules.list().to_vec(), messages.collect())
         };
         let count = rules.len();
         // The fields follow at once when the rules change, see `new`.
         let rows: Vec<_> = rules
             .iter()
-            .zip(&errors)
+            .zip(messages)
             .enumerate()
-            .map(|(n, (rule, error))| self.row(n, count, rule, error.as_ref(), cx))
+            .map(|(n, (rule, message))| self.row(n, count, rule, message, cx))
             .collect();
         let height = window.viewport_size().height;
         let max_height = (height - px(HEIGHT_OF_REST)).min(height * MAX_HEIGHT);

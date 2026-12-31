@@ -735,6 +735,34 @@ async fn a_pasted_text_with_a_tab_is_found(cx: &mut TestAppContext) {
     }
 }
 
+const TOO_LONG: &str = "Text is longer than 10,000 bytes";
+
+#[gpui_kit::test]
+async fn a_text_over_10_000_bytes_is_not_looked_for(cx: &mut TestAppContext) {
+    let fits: String = (0..2_000).map(|n| format!("{n:05}")).collect();
+    let long = format!("{fits}k");
+    let lines = format!("one\n{fits}\n{long}\n");
+    let (_dir, mut ui) = split_file("long.log", lines.as_bytes(), 3, cx).await;
+    for (regex, case) in [(false, false), (false, true), (true, false), (true, true)] {
+        ui.empty_find();
+        ui.set_find_toggles(regex, case);
+        ui.paste_find("one");
+        ui.wait_hit(Pane::Upper, 1, 0..3, "a short text").await;
+        ui.paste_find(&long);
+        assert_eq!(ui.notice(), TOO_LONG, "pasted");
+        ui.press("enter");
+        ui.idle(WATCH).await;
+        assert_eq!(ui.notice(), TOO_LONG, "after Enter");
+        assert_eq!(ui.hit_in(Pane::Upper), Some((1, 0..3)), "it was looked for");
+        ui.press("backspace");
+        ui.wait_hit(Pane::Upper, 2, 0..10_000, "10,000 bytes").await;
+        assert_eq!(ui.notice(), "", "10,000 bytes");
+        // Typed on to more than that.
+        ui.type_text("k");
+        assert_eq!(ui.notice(), TOO_LONG, "typed");
+    }
+}
+
 // AC-15
 
 #[gpui_kit::test]

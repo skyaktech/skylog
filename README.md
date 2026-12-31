@@ -281,7 +281,7 @@ The window follows the light and dark mode of macOS, also when it changes while 
 
 - Skylog reads UTF-8, and shows what is not valid as replacement characters. For a file in UTF-16 it says that it cannot read it yet.
 - Regular expressions have no lookaround.
-- Filters, the find bar and highlighters look only at the first 4 MiB of a line.
+- Filters, the find bar and highlighters look only at the first 4 MiB of a line. They take a text or regular expression of at most 10,000 bytes: a longer one stays in the field, but it is not looked for, and a message says so.
 - There can be 32 highlighter rules, in eight colors.
 - Watching a file cannot be switched off, and how often it is checked cannot be set.
 - A followed file that is rewritten in place is loaded again only if it gets shorter, or if its first 1,024 bytes or the last 1,024 of what was read change.

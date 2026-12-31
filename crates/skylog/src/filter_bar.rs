@@ -61,6 +61,11 @@ const PROGRESS_HEIGHT: f32 = 3.;
 /// What a chip with `Match case` shows after its text.
 const CASE_MARK: &str = "Aa";
 
+/// The most bytes of text that a field makes a pattern of. The window stands
+/// still while one is made, for about a second with a text of 1 MB.
+const MAX_TEXT: usize = 10_000;
+const TOO_LONG: &str = "Text is longer than 10,000 bytes";
+
 /// The label of the field.
 const FIELD_LABEL: &str = "Filter";
 /// The chips area is at most this part of the window high.
@@ -334,7 +339,7 @@ impl FilterBar {
     pub fn bring_back(&mut self, chips: &[ChipSession]) {
         self.chips.clear();
         for chip in chips {
-            let Ok(pattern) = Pattern::new(&chip.text, chip.regex, chip.match_case) else {
+            let Ok(pattern) = pattern(&chip.text, chip.regex, chip.match_case) else {
                 continue;
             };
             let version = self.version();
@@ -647,16 +652,16 @@ impl FilterBar {
 
 /// The pattern of a text in a field, or why it cannot be used.
 pub(crate) fn pattern(text: &str, regex: bool, case: bool) -> Result<Pattern, SharedString> {
-    Pattern::new(text, regex, case).map_err(invalid)
-}
-
-/// Tells why the text in a field cannot be used.
-pub(crate) fn invalid(error: PatternError) -> SharedString {
-    let reason = match error {
-        PatternError::Invalid(reason) => reason,
-        PatternError::Empty => error.to_string(),
-    };
-    format!("Invalid regex: {reason}").into()
+    if text.len() > MAX_TEXT {
+        return Err(TOO_LONG.into());
+    }
+    Pattern::new(text, regex, case).map_err(|error| {
+        let reason = match error {
+            PatternError::Invalid(reason) => reason,
+            PatternError::Empty => error.to_string(),
+        };
+        format!("Invalid regex: {reason}").into()
+    })
 }
 
 /// Pastes `text` in a field whose toggle `Regex` is `regex`: without the line

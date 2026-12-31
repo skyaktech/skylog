@@ -457,6 +457,48 @@ async fn a_pasted_text_without_a_tab_stays_as_it_is(cx: &mut TestAppContext) {
     }
 }
 
+// The most text
+
+const TOO_LONG: &str = "Text is longer than 10,000 bytes";
+
+#[gpui_kit::test]
+async fn a_text_over_10_000_bytes_makes_no_chip(cx: &mut TestAppContext) {
+    let (_dir, mut ui) = Ui::table(cx).await;
+    // 5,000 characters, 10,000 bytes.
+    let fits = "é".repeat(5_000);
+    for (regex, case) in [(false, false), (false, true), (true, false), (true, true)] {
+        ui.set_toggles(regex, case);
+        ui.focus_field();
+        ui.set_clipboard(&fits);
+        ui.press("secondary-v");
+        ui.type_text("x");
+        for way in [Way::Enter, Way::ShiftEnter] {
+            ui.submit(way);
+            assert!(ui.shows(TOO_LONG), "{way:?} gave no message");
+            assert_eq!(ui.chip_count(), 0, "{way:?}");
+        }
+        assert_eq!(ui.field(), format!("{fits}x"), "the text stays");
+        ui.press("backspace");
+        assert!(!ui.shows(TOO_LONG), "the message is there after a change");
+        ui.submit(Way::Enter);
+        assert_eq!(ui.chip_count(), 1, "10,000 bytes");
+        ui.remove_all();
+    }
+}
+
+#[gpui_kit::test]
+async fn a_chip_changed_to_a_text_over_10_000_bytes_stays(cx: &mut TestAppContext) {
+    let (_dir, mut ui) = Ui::table(cx).await;
+    ui.add(&Chip::include("disk"));
+    ui.double_click_chip(0);
+    ui.set_clipboard(&"a\t".repeat(4_000));
+    ui.press("secondary-v");
+    // 8,000 bytes, but 12,000 with `\\t` for each tab.
+    ui.submit(Way::Enter);
+    assert!(ui.shows(TOO_LONG), "no message");
+    assert_eq!(ui.labels(), ["Include disk"]);
+}
+
 // The chips
 
 #[gpui_kit::test]

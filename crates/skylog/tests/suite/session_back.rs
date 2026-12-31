@@ -13,7 +13,8 @@ use crate::follow_ui::{
 use crate::match_ui::Colors as _;
 use crate::scan_ui::Mode;
 use crate::session_ui::{
-    Kept, Sessions as _, assert_stays_empty, chip, end, first_app, off, open, session, start, tab,
+    Kept, Sessions as _, assert_stays_empty, chip, end, first_app, init_kept, off, open, session,
+    start, tab,
 };
 use crate::split_ui::Split as _;
 use crate::tabs_ui::{Tabs as _, assert_as_fresh_window_of, log_files};
@@ -189,6 +190,27 @@ async fn ac13_chips_mode_and_follow(cx: &mut TestAppContext) {
     assert_as_fresh_window_of(&mut other, &mut ui, &paths[0], &first, "the first tab").await;
     ui.show(1, &paths[1], &second).await;
     assert_as_fresh_window_of(&mut other, &mut ui, &paths[1], &second, "the second tab").await;
+}
+
+#[gpui_kit::test]
+async fn a_chip_with_a_text_over_10_000_bytes_is_left_out(cx: &mut TestAppContext) {
+    let dir = temp_dir();
+    let path = write_file(&dir, "a.log", &numbered("a", 30));
+    let kept = Kept::with(&session(
+        0,
+        vec![TabSession {
+            chips: vec![
+                chip(&Chip::include(&"k".repeat(10_001)), 0),
+                chip(&Chip::include("a 1"), 1),
+            ],
+            ..tab(&path)
+        }],
+    ));
+    init_kept(&kept.path, cx);
+    let mut ui = start(&kept.path, cx).await;
+    ui.wait_until_back(&[path], 0, &on(&[Chip::include("a 1")]), "a start")
+        .await;
+    assert_eq!(ui.labels(), ["Include a 1"]);
 }
 
 /// `split` and in place once more, with every chip on: what is shown is worked

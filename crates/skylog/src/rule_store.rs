@@ -12,13 +12,14 @@ use std::{
     sync::Arc,
 };
 
-use gpui_kit::{App, AppContext as _, Global, Subscription, Task, Window};
+use gpui_kit::{App, AppContext as _, Global, SharedString, Subscription, Task, Window};
 use skylog_core::{
-    filter::{Pattern, PatternError},
+    filter::Pattern,
     rules::{MAX_RULES, Rule, from_json, to_json},
 };
 
 use crate::{
+    filter_bar::pattern,
     highlighters,
     kept_file::{KeptFile, When, run_last},
     log_view::{Highlight, RuleColors},
@@ -38,7 +39,7 @@ const LINE_OPACITY: f32 = 0.18;
 pub(crate) struct Rules {
     rules: Vec<Rule>,
     /// Of each rule, or why it cannot be used.
-    patterns: Vec<Result<Pattern, PatternError>>,
+    patterns: Vec<Result<Pattern, SharedString>>,
     /// What the rules that count color.
     colors: Rc<RuleColors>,
 }
@@ -58,7 +59,7 @@ impl Rules {
                     .position(|other| looks_for(other) == looks_for(rule));
                 match same {
                     Some(n) => earlier.patterns[n].clone(),
-                    None => rule.pattern(),
+                    None => pattern(&rule.text, rule.regex, rule.match_case),
                 }
             })
             .collect();
@@ -89,7 +90,7 @@ impl Rules {
     }
 
     /// Why the pattern of rule `n` cannot be used.
-    pub fn error(&self, n: usize) -> Option<&PatternError> {
+    pub fn error(&self, n: usize) -> Option<&SharedString> {
         self.patterns.get(n)?.as_ref().err()
     }
 
