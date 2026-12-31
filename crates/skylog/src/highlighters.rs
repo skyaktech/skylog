@@ -21,13 +21,10 @@ use gpui_kit::{
     prelude::*,
     px,
 };
-use skylog_core::{
-    filter::PatternError,
-    rules::{MAX_RULES, Rule, RuleColor},
-};
+use skylog_core::rules::{MAX_RULES, Rule, RuleColor};
 
 use crate::{
-    filter_bar::{invalid, toggle, without_outer_breaks},
+    filter_bar::{paste, toggle},
     rule_store::{self, Rules},
 };
 
@@ -190,13 +187,33 @@ impl Form {
         if *rule == before {
             return;
         }
-        let on = rule.on;
         rule_store::set_rules(rules, cx);
         // The row may have got higher by the message.
-        let error = cx.global::<Rules>().error(n);
-        if message(on, error).is_some() {
+        if message(n, cx.global::<Rules>()).is_some() {
             self.scroll.scroll_to_item(n);
         }
+    }
+
+    /// Tells whether it took the paste in the field of rule `n`, see [`paste`].
+    fn paste(&mut self, n: usize, text: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(rule) = cx.global::<Rules>().list().get(n) else {
+            return false;
+        };
+        let (regex, input) = (rule.regex, self.fields[n].input.clone());
+        let Some(regex) = paste(&input, text, regex, window, cx) else {
+            return false;
+        };
+        // Both at once: the text is never looked for the other way.
+        let text = input.read(cx).value().to_string();
+        self.change(
+            n,
+            |rule| {
+                rule.text = text;
+                rule.regex = regex;
+            },
+            cx,
+        );
+        true
     }
 
     /// Adds a rule at the end, and gives the keys to its field.
@@ -242,14 +259,14 @@ impl Form {
         rule_store::set_rules(rules, cx);
     }
 
-    /// The row of rule `n` of `count`. `error` tells why its pattern cannot
+    /// The row of rule `n` of `count`. `message` tells why its pattern cannot
     /// be used.
     fn row(
         &self,
         n: usize,
         count: usize,
         rule: &Rule,
-        error: Option<&PatternError>,
+        message: Option<SharedString>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
@@ -266,16 +283,15 @@ impl Form {
             .id(PATTERN)
             .aria_label("Pattern")
             .small()
-            // A paste with line breaks at its ends leaves them out.
             .on_paste({
-                let input = input.clone();
+                let this = cx.weak_entity();
                 move |clipboard, window, cx| {
-                    let text = clipboard.text().as_deref().and_then(without_outer_breaks);
-                    let pasted = text.is_some();
-                    if let Some(text) = text {
-                        input.update(cx, |input, cx| input.replace(text, window, cx));
-                    }
-                    pasted
+                    let Some(text) = clipboard.text() else {
+                        return false;
+                    };
+                    this.upgrade().is_some_and(|form| {
+                        form.update(cx, |form, cx| form.paste(n, &text, window, cx))
+                    })
                 }
             });
         let button = |id, icon: IconName, label| {
@@ -332,7 +348,6 @@ impl Form {
                         .when(selected, |dot| dot.border_2().border_color(foreground)),
                 )
         });
-        let message = message(rule.on, error);
         v_flex()
             .id((RULE, n))
             .test_support()
@@ -377,12 +392,12 @@ impl Form {
     }
 }
 
-/// What the row of a rule tells of `error`, if the rule is `on`. An empty text
-/// is no error: it is yet to be typed.
-fn message(on: bool, error: Option<&PatternError>) -> Option<SharedString> {
-    error
-        .filter(|error| on && **error != PatternError::Empty)
-        .map(|error| invalid(error.clone()))
+/// Why the pattern of rule `n` cannot be used, if the rule is on. An empty
+/// text is no error: it is yet to be typed.
+fn message(n: usize, rules: &Rules) -> Option<SharedString> {
+    let rule = rules.list().get(n)?;
+    let error = rules.error(n)?;
+    (rule.on && !rule.text.is_empty()).then(|| error.clone())
 }
 
 /// The first of the colors that the fewest rules have.
@@ -395,18 +410,18 @@ fn free_color(rules: &[Rule]) -> RuleColor {
 
 impl Render for Form {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (rules, errors): (Vec<Rule>, Vec<Option<PatternError>>) = {
+        let (rules, messages): (Vec<Rule>, Vec<Option<SharedString>>) = {
             let rules = cx.global::<Rules>();
-            let errors = (0..self.fields.len()).map(|n| rules.error(n).cloned());
-            (rules.list().to_vec(), errors.collect())
+            let messages = (0..self.fields.len()).map(|n| message(n, rules));
+            (rules.list().to_vec(), messages.collect())
         };
         let count = rules.len();
         // The fields follow at once when the rules change, see `new`.
         let rows: Vec<_> = rules
             .iter()
-            .zip(&errors)
+            .zip(messages)
             .enumerate()
-            .map(|(n, (rule, error))| self.row(n, count, rule, error.as_ref(), cx))
+            .map(|(n, (rule, message))| self.row(n, count, rule, message, cx))
             .collect();
         let height = window.viewport_size().height;
         let max_height = (height - px(HEIGHT_OF_REST)).min(height * MAX_HEIGHT);

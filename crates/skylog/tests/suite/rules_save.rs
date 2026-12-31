@@ -153,6 +153,23 @@ async fn ac17_the_rules_come_from_the_file(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn a_rule_of_the_file_with_a_text_over_10_000_bytes(cx: &mut TestAppContext) {
+    let dir = temp_dir();
+    let rules = [rule(&"k".repeat(10_001), Red), rule("disk", Blue)];
+    let path = write_file(&dir, FILE, to_json(&rules).as_bytes());
+    let mut ui = start(&path, cx).await;
+    assert_eq!(ui.rules(), rules);
+    ui.open_highlighters();
+    let messages: Vec<_> = ui
+        .shown_rules()
+        .into_iter()
+        .map(|row| row.message)
+        .collect();
+    let message = "Text is longer than 10,000 bytes".to_string();
+    assert_eq!(messages, [Some(message), None]);
+}
+
+#[gpui_kit::test]
 async fn ac17_no_file(cx: &mut TestAppContext) {
     let dir = temp_dir();
     let mut ui = start(&dir.path().join("deep").join(FILE), cx).await;

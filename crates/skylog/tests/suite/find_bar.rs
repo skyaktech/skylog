@@ -326,6 +326,25 @@ async fn ac4_a_tab_and_a_long_text_are_not_put_in(cx: &mut TestAppContext) {
     assert_eq!(ui.find_toggles(), (false, false), "1,000 bytes");
 }
 
+#[gpui_kit::test]
+async fn a_byte_that_is_not_utf_8_is_not_put_in(cx: &mut TestAppContext) {
+    // In Latin-1, and a replacement sign that is in the file.
+    let lines = b"user caf\xe9 logged in\nuser caf\xef\xbf\xbd logged in\n";
+    let (_dir, mut ui) = split_file("latin.log", lines, 2, cx).await;
+    ui.open_find();
+    ui.set_find_toggles(true, false);
+    ui.paste_find("kept");
+    ui.press("escape");
+    for number in [1, 2] {
+        let (from, to) = (ui.on_text(number, 0), ui.on_text(number, 10));
+        ui.drag(from, to);
+        let (line, columns) = ui.hit_in(Pane::Upper).expect("the drag selected nothing");
+        assert_eq!(line, number);
+        assert!(columns.contains(&8), "line {number}: only {columns:?}");
+        assert_keeps(&mut ui, &format!("line {number}"));
+    }
+}
+
 // AC-5
 
 #[gpui_kit::test]
@@ -711,6 +730,55 @@ async fn line_breaks_at_the_start_of_a_paste_are_left_out(cx: &mut TestAppContex
         ui.press("secondary-v");
         assert_eq!(ui.find_text(), "error disk", "pasted {text:?}");
         ui.wait_hit(Pane::Upper, 2, 0..10, "pasted").await;
+    }
+}
+
+#[gpui_kit::test]
+async fn a_pasted_text_with_a_tab_is_found(cx: &mut TestAppContext) {
+    let lines = b"ERRORdisk a.b\nERROR\tdisk axb\nERROR\tdisk a.b\n";
+    let (_dir, mut ui) = split_file("tab.log", lines, 3, cx).await;
+    ui.click_number(3);
+    assert_eq!(ui.copy().await, "ERROR\tdisk a.b");
+    // With `Regex` on it is still just this text.
+    for regex in [false, true] {
+        ui.empty_find();
+        ui.set_find_toggles(regex, false);
+        ui.press("secondary-v");
+        assert_eq!(ui.find_text(), r"ERROR\tdisk a\.b", "Regex was {regex}");
+        assert_eq!(ui.find_toggles(), (true, false), "Regex was {regex}");
+        ui.wait_until("the line of the hit", Some(3), |ui| {
+            ui.hit_in(Pane::Upper).map(|(number, _)| number)
+        })
+        .await;
+        assert_eq!(ui.notice(), "", "Regex was {regex}");
+    }
+}
+
+const TOO_LONG: &str = "Text is longer than 10,000 bytes";
+
+#[gpui_kit::test]
+async fn a_text_over_10_000_bytes_is_not_looked_for(cx: &mut TestAppContext) {
+    let fits: String = (0..2_000).map(|n| format!("{n:05}")).collect();
+    let long = format!("{fits}k");
+    let lines = format!("one\n{fits}\n{long}\n");
+    let (_dir, mut ui) = split_file("long.log", lines.as_bytes(), 3, cx).await;
+    for (regex, case) in [(false, false), (false, true), (true, false), (true, true)] {
+        ui.empty_find();
+        ui.set_find_toggles(regex, case);
+        ui.paste_find("one");
+        ui.wait_hit(Pane::Upper, 1, 0..3, "a short text").await;
+        ui.paste_find(&long);
+        assert_eq!(ui.notice(), TOO_LONG, "pasted");
+        ui.press("enter");
+        ui.idle(WATCH).await;
+        assert_eq!(ui.notice(), TOO_LONG, "after Enter");
+        assert_eq!(ui.hit_in(Pane::Upper), Some((1, 0..3)), "it was looked for");
+        ui.press("backspace");
+        ui.wait_hit(Pane::Upper, 2, 0..10_000, "10,000 bytes").await;
+        assert_eq!(ui.notice(), "", "10,000 bytes");
+        // Typed on to more than that.
+        ui.type_text("k");
+        assert_eq!(ui.notice(), TOO_LONG, "typed");
     }
 }
 

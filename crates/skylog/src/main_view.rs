@@ -2170,7 +2170,10 @@ impl Tab {
             return None;
         }
         let text = selection::text(view.source().as_ref(), range, FIND_LIMIT).ok()?;
-        (!text.is_empty() && !text.contains(char::is_control)).then_some(text)
+        // The replacement character stands for bytes that are not UTF-8, which
+        // it does not match itself.
+        let is_odd = |c: char| c.is_control() || c == char::REPLACEMENT_CHARACTER;
+        (!text.is_empty() && !text.contains(is_odd)).then_some(text)
     }
 
     /// Cmd-G and Cmd-Shift-G: to the next hit or the previous one, with the

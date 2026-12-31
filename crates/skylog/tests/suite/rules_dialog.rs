@@ -10,7 +10,8 @@ use gpui_kit::{
 use skylog::{
     app,
     highlighters::{
-        ADD, COLORS, DONE, DOWN, MATCH_CASE, MESSAGE, ON, REGEX, REMOVE, RULE, UP, WHOLE_LINE,
+        ADD, COLORS, DONE, DOWN, MATCH_CASE, MESSAGE, ON, PATTERN, REGEX, REMOVE, RULE, UP,
+        WHOLE_LINE,
     },
 };
 use skylog_core::rules::{MAX_RULES, Rule, RuleColor, from_json};
@@ -25,7 +26,7 @@ use crate::rules_ui::{
     whole,
 };
 use crate::scan_ui::empty;
-use crate::split_ui::{Pane, Split as _, menu_items};
+use crate::split_ui::{Pane, Split as _, menu_items, split_file};
 
 use RuleColor::{Blue, Green, Orange, Pink, Purple, Red, Teal, Yellow};
 
@@ -293,6 +294,22 @@ async fn line_breaks_at_both_ends_of_a_paste_are_left_out(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
+async fn a_pasted_text_with_a_tab_becomes_a_regex(cx: &mut TestAppContext) {
+    let rules = [rule("first", Red), rule("(", Orange)];
+    let (_dir, mut ui) = dialog_with(&rules, cx).await;
+    ui.click_in_rule(1, PATTERN);
+    ui.press("end");
+    ui.set_clipboard("a.b\tc\n");
+    ui.press("secondary-v");
+    let pasted = regex(rule(r"\(a\.b\tc", Orange));
+    ui.assert_rules(&[rules[0].clone(), pasted], "pasted after a text");
+    assert_eq!(ui.shown_rules()[1].message, None);
+    ui.press("secondary-v");
+    let twice = regex(rule(r"\(a\.b\tca\.b\tc", Orange));
+    ui.assert_rules(&[rules[0].clone(), twice], "pasted after a regex");
+}
+
+#[gpui_kit::test]
 async fn ac25_the_switch_and_the_toggles(cx: &mut TestAppContext) {
     let mut rules = three();
     let (_dir, mut ui) = dialog_with(&rules, cx).await;
@@ -480,6 +497,29 @@ async fn ac28_the_message_of_a_rule_at_the_lower_edge_is_in_sight(cx: &mut TestA
         assert_message_in_sight(&mut ui, last, &format!("rule {last}, {height} px high"));
         ui.click_in_rule(last, REGEX);
     }
+}
+
+#[gpui_kit::test]
+async fn a_text_over_10_000_bytes_colors_nothing(cx: &mut TestAppContext) {
+    let (_dir, mut ui) = split_file("disk.log", b"disk\n", 1, cx).await;
+    ui.set_rules(&[regex(rule("", Red))]);
+    ui.open_highlighters();
+    // A regex of 10,000 bytes.
+    let fits = format!("disk|{}", "k".repeat(9_995));
+    ui.click_in_rule(0, PATTERN);
+    ui.set_clipboard(&fits);
+    ui.press("secondary-v");
+    assert_eq!(messages(&mut ui), [None], "10,000 bytes");
+    ui.assert_matched(Pane::Upper, &[(1, &[(0..4, Red)])], "10,000 bytes");
+    ui.type_text("k");
+    let message = [Some("Text is longer than 10,000 bytes".to_string())];
+    for id in [MATCH_CASE, REGEX, MATCH_CASE] {
+        assert_eq!(messages(&mut ui), message, "before {id}");
+        ui.assert_matched(Pane::Upper, &[], &format!("before {id}"));
+        ui.click_in_rule(0, id);
+    }
+    assert_eq!(messages(&mut ui), message, "without `Regex`");
+    assert_eq!(ui.rules()[0].text, format!("{fits}k"), "the text stays");
 }
 
 #[gpui_kit::test]

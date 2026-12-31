@@ -8,7 +8,7 @@
 use gpui_kit::{
     Role, ScrollDelta, TestAppContext, component::ThemeMode, point, px, test::TestWindowExt as _,
 };
-use skylog::filter_bar::{BAR, CHIP, EXCLUDE, FIELD, INCLUDE, MATCH_CASE, REGEX, SWITCH};
+use skylog::filter_bar::{BAR, CHIP, EXCLUDE, FIELD, INCLUDE, MATCH_CASE, REGEX, REMOVE, SWITCH};
 use skylog_core::filter::{Case, Pattern, PatternError};
 
 use crate::files::{huge_file, numbered, temp_dir, write_file};
@@ -349,6 +349,42 @@ async fn ac8_escape_takes_the_message_away(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn escape_with_the_keys_on_a_toggle_a_button_or_a_chip(cx: &mut TestAppContext) {
+    let (_dir, mut ui) = Ui::table(cx).await;
+    let chip = Chip::include("error").case();
+    ui.add(&chip);
+    ui.set_toggles(true, false);
+    for (tabs, id) in (1..).zip([REGEX, MATCH_CASE, INCLUDE, EXCLUDE, SWITCH, REMOVE]) {
+        // While the chip is changed, with a message.
+        ui.double_click_chip(0);
+        ui.enter("(", true, true, Way::Enter);
+        assert!(ui.message().is_some(), "no message");
+        for _ in 0..tabs {
+            ui.press("tab");
+        }
+        let focused = ui.read(|window, _| {
+            if [SWITCH, REMOVE].contains(&id) {
+                window.within((CHIP, 0usize)).find(id).focused()
+            } else {
+                window.find(id).focused()
+            }
+        });
+        assert_eq!(focused, Some(true), "{tabs} times Tab: {id} has no keys");
+        ui.press("escape");
+        assert_eq!(ui.field(), "", "Escape on {id}");
+        ui.wait_for_log_focus().await;
+        assert_eq!(ui.message(), None, "Escape on {id}");
+        assert_eq!(ui.toggles(), (true, false), "Escape on {id}");
+        assert_eq!(ui.labels(), [chip.label()], "Escape on {id}");
+        // The change is over.
+        ui.add(&Chip::include("disk"));
+        assert_eq!(ui.chip_count(), 2, "Escape on {id}");
+        ui.remove_chip(1);
+        ui.set_toggles(true, false);
+    }
+}
+
+#[gpui_kit::test]
 async fn ac9_line_breaks_at_the_end_of_a_paste_are_left_out(cx: &mut TestAppContext) {
     let dir = temp_dir();
     let path = write_file(&dir, "disk.log", b"INFO start\nERROR disk\nWARN slow\n");
@@ -390,6 +426,113 @@ async fn line_breaks_at_the_start_of_a_paste_are_left_out(cx: &mut TestAppContex
     ui.focus_field();
     ui.press("secondary-v");
     assert_eq!(ui.field(), "  disk ");
+}
+
+#[gpui_kit::test]
+async fn a_pasted_text_with_a_tab_finds_its_line(cx: &mut TestAppContext) {
+    let dir = temp_dir();
+    let lines = b"ERRORdisk (a.b)\nERROR\tdisk (a.b)\nERROR\tdisk (axb)\n";
+    let path = write_file(&dir, "tab.log", lines);
+    let mut ui = Ui::start(file(&path), cx).await;
+    ui.wait_until_indexed("3 lines", &path).await;
+    ui.click_number(2);
+    assert_eq!(ui.copy().await, "ERROR\tdisk (a.b)");
+    // With `Regex` on it is still just this text.
+    for regex in [false, true] {
+        ui.remove_all();
+        ui.set_toggles(regex, false);
+        ui.focus_field();
+        ui.press("secondary-v");
+        assert_eq!(ui.field(), r"ERROR\tdisk \(a\.b\)", "Regex was {regex}");
+        assert_eq!(ui.toggles(), (true, false), "Regex was {regex}");
+        ui.submit(Way::Enter);
+        ui.wait_for_shown(&[2]).await;
+    }
+}
+
+#[gpui_kit::test]
+async fn a_text_with_a_tab_pasted_into_other_text(cx: &mut TestAppContext) {
+    let (_dir, mut ui) = Ui::table(cx).await;
+    // What was typed as a text stays one, and what was a regex stays that.
+    for (regex, expected) in [(false, r"\[1\]a\tb\.!"), (true, r"[1]a\tb\.!")] {
+        ui.clear();
+        ui.set_toggles(regex, true);
+        ui.focus_field();
+        ui.type_text("[1]xx");
+        ui.press("shift-left");
+        ui.press("shift-left");
+        ui.set_clipboard("a\tb.\n");
+        ui.press("secondary-v");
+        ui.type_text("!");
+        assert_eq!(ui.field(), expected, "Regex was {regex}");
+        assert_eq!(ui.toggles(), (true, true), "Regex was {regex}");
+    }
+    // With text after it. Typing goes on right behind the paste.
+    ui.clear();
+    ui.set_toggles(false, false);
+    ui.focus_field();
+    ui.type_text("a.b.");
+    ui.press("left");
+    ui.press("left");
+    ui.set_clipboard("\t");
+    ui.press("secondary-v");
+    ui.type_text("-");
+    assert_eq!(ui.field(), r"a\.\t-b\.");
+}
+
+#[gpui_kit::test]
+async fn a_pasted_text_without_a_tab_stays_as_it_is(cx: &mut TestAppContext) {
+    let (_dir, mut ui) = Ui::table(cx).await;
+    for text in ["a.b (c)", "a.b (c)\n"] {
+        ui.clear();
+        ui.set_clipboard(text);
+        ui.focus_field();
+        ui.press("secondary-v");
+        assert_eq!(ui.field(), "a.b (c)", "pasted {text:?}");
+        assert_eq!(ui.toggles(), (false, false), "pasted {text:?}");
+    }
+}
+
+// The most text
+
+const TOO_LONG: &str = "Text is longer than 10,000 bytes";
+
+#[gpui_kit::test]
+async fn a_text_over_10_000_bytes_makes_no_chip(cx: &mut TestAppContext) {
+    let (_dir, mut ui) = Ui::table(cx).await;
+    // 5,000 characters, 10,000 bytes.
+    let fits = "é".repeat(5_000);
+    for (regex, case) in [(false, false), (false, true), (true, false), (true, true)] {
+        ui.set_toggles(regex, case);
+        ui.focus_field();
+        ui.set_clipboard(&fits);
+        ui.press("secondary-v");
+        ui.type_text("x");
+        for way in [Way::Enter, Way::ShiftEnter] {
+            ui.submit(way);
+            assert!(ui.shows(TOO_LONG), "{way:?} gave no message");
+            assert_eq!(ui.chip_count(), 0, "{way:?}");
+        }
+        assert_eq!(ui.field(), format!("{fits}x"), "the text stays");
+        ui.press("backspace");
+        assert!(!ui.shows(TOO_LONG), "the message is there after a change");
+        ui.submit(Way::Enter);
+        assert_eq!(ui.chip_count(), 1, "10,000 bytes");
+        ui.remove_all();
+    }
+}
+
+#[gpui_kit::test]
+async fn a_chip_changed_to_a_text_over_10_000_bytes_stays(cx: &mut TestAppContext) {
+    let (_dir, mut ui) = Ui::table(cx).await;
+    ui.add(&Chip::include("disk"));
+    ui.double_click_chip(0);
+    ui.set_clipboard(&"a\t".repeat(4_000));
+    ui.press("secondary-v");
+    // 8,000 bytes, but 12,000 with `\\t` for each tab.
+    ui.submit(Way::Enter);
+    assert!(ui.shows(TOO_LONG), "no message");
+    assert_eq!(ui.labels(), ["Include disk"]);
 }
 
 // The chips

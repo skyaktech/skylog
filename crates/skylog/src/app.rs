@@ -24,7 +24,7 @@ use skylog_core::{
 
 use crate::{
     args::{Options, Start},
-    bench, find_bar, fonts, go_to_line, highlighters, instance,
+    bench, filter_bar, find_bar, fonts, go_to_line, highlighters, instance,
     keys::system_key,
     log_view::{self, LogView},
     main_view::MainView,
@@ -204,6 +204,7 @@ pub fn init(cx: &mut App) {
     rule_store::init(cx);
     log_view::bind_keys(cx);
     highlighters::bind_keys(cx);
+    filter_bar::bind_keys(cx);
     find_bar::bind_keys(cx);
     go_to_line::bind_keys(cx);
     cx.bind_keys([

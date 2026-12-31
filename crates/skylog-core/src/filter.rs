@@ -166,6 +166,12 @@ impl Pattern {
     }
 }
 
+/// A regular expression that matches just `text`. It has `\t` for each tab, so
+/// that a field that holds no tab can hold it.
+pub fn escape(text: &str) -> String {
+    regex::escape(text).replace('\t', r"\t")
+}
+
 /// The size limit of `regex` by default.
 const SIZE_LIMIT: usize = 10 * (1 << 20);
 

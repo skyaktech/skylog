@@ -11,8 +11,8 @@ use std::{
 
 use gpui_kit::{
     Action, App, AppContext as _, Bounds, ClickEvent, Context, Div, Entity, EventEmitter,
-    FocusHandle, Focusable, Hsla, IntoElement, MouseButton, MouseDownEvent, Pixels, Render,
-    SharedString, Subscription, TestSupportExt as _, Window,
+    FocusHandle, Focusable, Hsla, IntoElement, KeyBinding, MouseButton, MouseDownEvent, Pixels,
+    Render, SharedString, Subscription, TestSupportExt as _, Window,
     base::Toggle as BaseToggle,
     component::{
         ActiveTheme as _, IconName, Sizable as _,
@@ -28,7 +28,7 @@ use gpui_kit::{
     px, relative,
 };
 use skylog_core::{
-    filter::{Pattern, PatternError, Role},
+    filter::{Pattern, PatternError, Role, escape},
     session::ChipSession,
 };
 
@@ -61,6 +61,11 @@ const PROGRESS_HEIGHT: f32 = 3.;
 /// What a chip with `Match case` shows after its text.
 const CASE_MARK: &str = "Aa";
 
+/// The most bytes of text that a field makes a pattern of. The window stands
+/// still while one is made, for about a second with a text of 1 MB.
+const MAX_TEXT: usize = 10_000;
+const TOO_LONG: &str = "Text is longer than 10,000 bytes";
+
 /// The label of the field.
 const FIELD_LABEL: &str = "Filter";
 /// The chips area is at most this part of the window high.
@@ -69,6 +74,16 @@ const CHIP_MAX_WIDTH: f32 = 280.;
 
 /// The colors of chips, as hues. Eight that are told apart easily.
 const HUES: [f32; 8] = [210., 30., 130., 0., 270., 180., 320., 55.];
+
+/// The key context of the bar.
+const KEY_CONTEXT: &str = "FilterBar";
+
+/// Registers the keys of the bar. Call once at startup.
+pub(crate) fn bind_keys(cx: &mut App) {
+    // The kit binds it in a field only. Here it is for the toggles, the
+    // buttons and the chips, too.
+    cx.bind_keys([KeyBinding::new("escape", Escape, Some(KEY_CONTEXT))]);
+}
 
 /// What the bar tells `MainView`.
 pub enum BarEvent {
@@ -334,7 +349,7 @@ impl FilterBar {
     pub fn bring_back(&mut self, chips: &[ChipSession]) {
         self.chips.clear();
         for chip in chips {
-            let Ok(pattern) = Pattern::new(&chip.text, chip.regex, chip.match_case) else {
+            let Ok(pattern) = pattern(&chip.text, chip.regex, chip.match_case) else {
                 continue;
             };
             let version = self.version();
@@ -387,7 +402,7 @@ impl FilterBar {
             .update(cx, |input, cx| input.set_value("", window, cx));
     }
 
-    /// Escape in the field.
+    /// Escape, wherever in the bar the keys are.
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.end_editing();
         self.clear_field(window, cx);
@@ -512,15 +527,14 @@ impl FilterBar {
         cx.notify();
     }
 
-    /// A paste with line breaks at its ends leaves them out.
+    /// Tells whether it took the paste, see [`paste`].
     fn paste(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let trimmed = without_outer_breaks(text);
-        let changed = trimmed.is_some();
-        if let Some(trimmed) = trimmed {
-            self.input
-                .update(cx, |input, cx| input.replace(trimmed, window, cx));
-        }
-        changed
+        let Some(regex) = paste(&self.input, text, self.regex, window, cx) else {
+            return false;
+        };
+        self.regex = regex;
+        cx.notify();
+        true
     }
 
     fn render_chip(&self, n: usize, chip: &Chip, cx: &mut Context<Self>) -> impl IntoElement {
@@ -648,23 +662,55 @@ impl FilterBar {
 
 /// The pattern of a text in a field, or why it cannot be used.
 pub(crate) fn pattern(text: &str, regex: bool, case: bool) -> Result<Pattern, SharedString> {
-    Pattern::new(text, regex, case).map_err(invalid)
+    if text.len() > MAX_TEXT {
+        return Err(TOO_LONG.into());
+    }
+    Pattern::new(text, regex, case).map_err(|error| {
+        let reason = match error {
+            PatternError::Invalid(reason) => reason,
+            PatternError::Empty => error.to_string(),
+        };
+        format!("Invalid regex: {reason}").into()
+    })
 }
 
-/// Tells why the text in a field cannot be used.
-pub(crate) fn invalid(error: PatternError) -> SharedString {
-    let reason = match error {
-        PatternError::Invalid(reason) => reason,
-        PatternError::Empty => error.to_string(),
-    };
-    format!("Invalid regex: {reason}").into()
-}
-
-/// A pasted text without the line breaks at its ends, and with spaces for the
-/// others. `None` if it has none at its ends.
-pub(crate) fn without_outer_breaks(text: &str) -> Option<String> {
+/// Pastes `text` in a field whose toggle `Regex` is `regex`: without the line
+/// breaks at its ends, and with spaces for the others. Gives what the toggle
+/// is after that, or `None` if the field is to paste the text by itself.
+///
+/// A field holds no tab. So a text with one goes in as a regex that matches
+/// just this text, and then the toggle is on. What was in the field as a text
+/// is escaped too: it means the same as before.
+pub(crate) fn paste(
+    input: &Entity<InputState>,
+    text: &str,
+    regex: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<bool> {
     let trimmed = text.trim_matches(['\r', '\n']);
-    (trimmed.len() < text.len()).then(|| trimmed.replace("\r\n", " ").replace(['\r', '\n'], " "))
+    let has_tab = trimmed.contains('\t');
+    if trimmed.len() == text.len() && !has_tab {
+        return None;
+    }
+    let pasted = trimmed.replace("\r\n", " ").replace(['\r', '\n'], " ");
+    input.update(cx, |input, cx| {
+        if !has_tab {
+            input.replace(pasted, window, cx);
+        } else if regex {
+            input.replace(escape(&pasted), window, cx);
+        } else {
+            let value = input.value();
+            let selected = input.selected_range();
+            let before = escape(&value[..selected.start]) + &escape(&pasted);
+            let caret = before.len();
+            // In one change, which one undo takes back.
+            input.select_all(window, cx);
+            input.replace(before + &escape(&value[selected.end..]), window, cx);
+            input.set_selected_range(caret..caret, cx);
+        }
+    });
+    Some(regex || has_tab)
 }
 
 /// A toggle beside a field.
@@ -758,6 +804,7 @@ impl Render for FilterBar {
         v_flex()
             .id(BAR)
             .test_support()
+            .key_context(KEY_CONTEXT)
             .flex_shrink_0()
             .max_h(relative(MAX_HEIGHT))
             .overflow_hidden()
