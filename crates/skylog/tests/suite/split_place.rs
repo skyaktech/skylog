@@ -5,7 +5,7 @@
 //! line, from the first, is kept by the chip `keep`. Line numbers are those
 //! on screen, counted from 1.
 
-use gpui_kit::TestAppContext;
+use gpui_kit::{TestAppContext, px, size};
 use skylog_core::selection::TextPosition;
 
 use crate::files::temp_dir;
@@ -443,6 +443,56 @@ async fn ac27_to_split_from_a_scrolled_log_in_place(cx: &mut TestAppContext) {
         .await;
     assert_eq!(ui.column_in(Pane::Lower), Default::default());
     assert_eq!(ui.selection_in(Pane::Lower), None);
+}
+
+/// In place the pane is higher, and cannot be as far down.
+#[gpui_kit::test]
+async fn ac27_to_split_with_a_selected_line_at_the_end(cx: &mut TestAppContext) {
+    let (_dir, mut ui) = split_file("keep.log", &keep_drop(1_000), 1_000, cx).await;
+    ui.switch();
+    ui.add(&Chip::include(r"99\d$").regex());
+    ui.press("escape");
+    ui.wait_for_lines(10).await;
+    ui.click_number_in(Pane::Upper, 1_000);
+    ui.switch();
+    ui.wait_for_lower_count(10).await;
+    ui.idle(3).await;
+    assert_eq!(ui.position_in(Pane::Upper), ui.end_in(Pane::Upper));
+    assert!(ui.numbers_in(Pane::Upper).contains(&1_000));
+}
+
+/// The lower pane was higher when it went.
+#[gpui_kit::test]
+async fn ac27_to_split_at_the_end_with_the_find_bar_opened_in_place(cx: &mut TestAppContext) {
+    let (_dir, mut ui) = kept(1_000, cx).await;
+    ui.switch();
+    ui.press("end");
+    ui.open_find();
+    ui.type_find("999");
+    ui.wait_hit(Pane::Upper, 1_000, 5..8, "in place").await;
+    ui.switch();
+    ui.wait_for_lower_count(334).await;
+    ui.idle(3).await;
+    assert_eq!(ui.position_in(Pane::Lower), ui.end_in(Pane::Lower));
+}
+
+#[gpui_kit::test]
+async fn ac27_to_split_at_the_end_in_a_window_that_got_smaller(cx: &mut TestAppContext) {
+    let (_dir, mut ui) = kept(1_000, cx).await;
+    ui.switch();
+    ui.cx
+        .simulate_window_resize(ui.window, size(px(1100.), px(400.)));
+    ui.press("end");
+    ui.click_number_in(Pane::Upper, 1_000);
+    ui.switch();
+    ui.wait_for_lower_count(334).await;
+    ui.idle(3).await;
+    // The first frame of a new size may round the heights otherwise.
+    let (at, end) = (ui.position_in(Pane::Lower), ui.end_in(Pane::Lower));
+    assert!(
+        at.0 == end.0 && (at.1 - end.1).abs() <= 1.0,
+        "{at:?}, {end:?}"
+    );
 }
 
 #[gpui_kit::test]

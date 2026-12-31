@@ -3716,8 +3716,11 @@ fn place(
         });
         return;
     };
+    // The pane may get another height with the next frame, which sees to it
+    // that the lines go down to its lower edge.
     let viewport = Viewport {
         line_count: source.line_count(),
+        height: 0.,
         ..read.viewport()
     };
     let (position, selection) = kept.place(matches, viewport);
