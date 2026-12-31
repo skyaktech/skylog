@@ -3,12 +3,16 @@
 //! switched off and on, changed and removed. Which lines pass is up to
 //! `MainView`, which tells each chip what to show as its number.
 
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    rc::Rc,
+};
 
 use gpui_kit::{
-    App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
-    IntoElement, MouseButton, MouseDownEvent, Pixels, Render, SharedString, Subscription,
-    TestSupportExt as _, Window,
+    App, AppContext as _, Bounds, ClickEvent, Context, Entity, EventEmitter, FocusHandle,
+    Focusable, Hsla, IntoElement, MouseButton, MouseDownEvent, Pixels, Render, SharedString,
+    Subscription, TestSupportExt as _, Window,
     base::Toggle as BaseToggle,
     component::{
         ActiveTheme as _, IconName, Sizable as _,
@@ -126,6 +130,13 @@ struct Editing {
     toggles: (bool, bool),
 }
 
+/// How wide a chip may be drawn, so that it keeps its place.
+#[derive(Clone, Copy)]
+struct Hold {
+    least: Pixels,
+    most: Pixels,
+}
+
 /// The last click that switched a chip.
 #[derive(Clone, Copy, Debug)]
 pub struct Switched {
@@ -150,13 +161,16 @@ pub struct FilterBar {
     next_version: u64,
     /// What each chip shows of its scan, by version.
     counts: HashMap<u64, ChipStatus>,
-    /// How wide each chip was drawn last, in the order on screen.
-    widths: Rc<RefCell<Vec<Pixels>>>,
-    /// Chips switched off by a click, by version: each keeps its width until
-    /// the pointer leaves the chips, though its number is gone. So a second
-    /// click of a double click still hits it, and no other chip moves while
-    /// the pointer is on its way there.
-    held: HashMap<u64, Pixels>,
+    /// Where each chip was drawn last, in the order on screen.
+    places: Rc<RefCell<Vec<Bounds<Pixels>>>>,
+    /// Where the rows of chips ended then, at the right.
+    row_end: Rc<Cell<Pixels>>,
+    /// Chips switched by a click, by version: each keeps its place until the
+    /// pointer leaves the chips. One switched off keeps its width, though its
+    /// number is gone, so no other chip moves while the pointer is on its way
+    /// there. One switched on stays in its row, though its number is there
+    /// again. So a second click of a double click still hits it.
+    held: HashMap<u64, Hold>,
     switched: Option<Switched>,
     /// Counts the presses of the left button in the bar, to tell whether a
     /// click on something else came after the one that switched a chip.
@@ -191,7 +205,8 @@ impl FilterBar {
             editing: None,
             next_version: 0,
             counts: HashMap::new(),
-            widths: Rc::default(),
+            places: Rc::default(),
+            row_end: Rc::default(),
             held: HashMap::new(),
             switched: None,
             presses: 0,
@@ -416,9 +431,23 @@ impl FilterBar {
         });
         let chip = &mut self.chips[index];
         chip.on = !chip.on;
-        let width = self.widths.borrow().get(index).copied();
-        match width.filter(|_| !chip.on && !event.is_keyboard()) {
-            Some(width) => self.held.insert(version, width),
+        let place = self.places.borrow().get(index).copied();
+        let hold = place.filter(|_| !event.is_keyboard()).map(|place| {
+            if chip.on {
+                Hold {
+                    least: px(0.),
+                    // Places are rounded: with the last pixel it might not fit.
+                    most: self.row_end.get() - place.left() - px(1.),
+                }
+            } else {
+                Hold {
+                    least: place.size.width,
+                    most: px(CHIP_MAX_WIDTH),
+                }
+            }
+        });
+        match hold {
+            Some(hold) => self.held.insert(version, hold),
             None => self.held.remove(&version),
         };
         if earlier.is_some() {
@@ -492,7 +521,7 @@ impl FilterBar {
         } else {
             (bg, muted)
         };
-        let held = self.held.get(&version).copied().filter(|_| !chip.on);
+        let held = self.held.get(&version).copied();
         let strike = chip.role == Role::Exclude;
         let switch = BaseToggle::new(SWITCH)
             .pressed(chip.on)
@@ -507,6 +536,8 @@ impl FilterBar {
             .items_center()
             .gap_1()
             .min_w_0()
+            // A number there is no room for ends before the button.
+            .when(held.is_some(), |switch| switch.overflow_hidden())
             // Over the width a chip holds.
             .flex_grow(1.)
             .pl_2()
@@ -568,7 +599,10 @@ impl FilterBar {
             .capture_any_mouse_down(|_, window, _| window.prevent_default())
             .max_w(px(CHIP_MAX_WIDTH))
             .min_w_0()
-            .when_some(held, |chip, width| chip.min_w(width))
+            .when_some(held, |chip, hold| {
+                chip.min_w(hold.least)
+                    .max_w(hold.most.min(px(CHIP_MAX_WIDTH)))
+            })
             .rounded_md()
             .border_1()
             .when(editing, |chip| chip.border_2().border_dashed())
@@ -719,6 +753,12 @@ impl Render for FilterBar {
             .when(!chips.is_empty(), |bar| {
                 bar.child(
                     div()
+                        .on_children_prepainted({
+                            let row_end = self.row_end.clone();
+                            move |bounds, _, _| {
+                                row_end.set(bounds.first().map_or(px(0.), Bounds::right));
+                            }
+                        })
                         .id("filter-chips")
                         .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                             if !hovered && !this.held.is_empty() {
@@ -734,11 +774,8 @@ impl Render for FilterBar {
                                 .flex_wrap()
                                 .gap_1()
                                 .on_children_prepainted({
-                                    let widths = self.widths.clone();
-                                    move |bounds, _, _| {
-                                        *widths.borrow_mut() =
-                                            bounds.iter().map(|bounds| bounds.size.width).collect();
-                                    }
+                                    let places = self.places.clone();
+                                    move |bounds, _, _| *places.borrow_mut() = bounds
                                 })
                                 .children(chips),
                         ),

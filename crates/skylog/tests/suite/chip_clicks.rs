@@ -8,6 +8,7 @@ use gpui_kit::{
     test::{TestEventExt as _, TestWindowExt as _},
 };
 use skylog::filter_bar::{CHIP, SWITCH};
+use tempfile::TempDir;
 
 use crate::chip_ui::{
     Look, assert_lines_as_before, assert_selections_as_before, click, looks, press_in, rest,
@@ -529,4 +530,104 @@ async fn a_chip_switched_off_with_the_keyboard_gets_narrow_at_once(cx: &mut Test
         "the chip is still {now:?}, {:?} with its number",
         before[0]
     );
+}
+
+// A chip at the end of a row
+
+/// A window with a row of chips and `keep` as the last one in it, which is
+/// chip 4, off, and has no room for its number: at most `room` pixels were
+/// left for the chip. The pointer is on the log.
+async fn off_at_the_end_of_a_row(room: f32, cx: &mut TestAppContext) -> (TempDir, Ui) {
+    let (dir, _, mut ui) = Ui::keep_drop(30_000, cx).await;
+    let width = ui.window_width();
+    // Three chips as wide as a chip gets, and one that leaves that room.
+    for text in ["a", "b", "c"] {
+        ui.add(&Chip::include(&text.repeat(60)));
+    }
+    for length in 1.. {
+        ui.add(&Chip::include(&"d".repeat(length)));
+        if width - f32::from(ui.chip_bounds(3).right()) < room {
+            break;
+        }
+        ui.remove_chip(3);
+    }
+    ui.add(&Chip::include("keep"));
+    ui.press("escape");
+    rest(&mut ui).await;
+    let first = ui.chip_bounds(3).top();
+    assert!(ui.chip_bounds(4).top() > first, "there is room with it");
+    ui.click_chip(4);
+    move_to(&mut ui, px(300.), px(600.));
+    rest(&mut ui).await;
+    assert!(!ui.chip(4).on, "the chip is on");
+    assert_eq!(ui.chip_bounds(4).top(), first, "no room without the number");
+    (dir, ui)
+}
+
+/// Room for most of the number, and for hardly more than the chip without it.
+const ROOMS: [f32; 2] = [130., 100.];
+
+#[gpui_kit::test]
+async fn ac6_a_chip_that_is_off_at_the_end_of_a_row(cx: &mut TestAppContext) {
+    for room in ROOMS {
+        let (_dir, mut ui) = off_at_the_end_of_a_row(room, cx).await;
+        for clicks in [2, 3] {
+            for pace in PACES {
+                let when = format!("{clicks} clicks, {pace} frames between, {room} px");
+                let (chips, before) = (ui.chips(), ui.chip_bounds(4));
+                series(&mut ui, 4, clicks, pace).await;
+                rest(&mut ui).await;
+                assert_eq!(ui.field(), "keep", "{when}: the field");
+                assert_eq!(ui.chips(), chips, "{when}: the chips");
+                assert_eq!(ui.chip_bounds(4).origin, before.origin, "{when}: the chip");
+                ui.press("escape");
+                move_to(&mut ui, px(300.), px(600.));
+                assert_eq!(ui.chip_bounds(4), before, "{when}: with the pointer gone");
+            }
+        }
+        ui.close();
+    }
+}
+
+#[gpui_kit::test]
+async fn a_chip_switched_on_stays_in_its_row_until_the_pointer_leaves_the_chips(
+    cx: &mut TestAppContext,
+) {
+    for room in ROOMS {
+        let (_dir, mut ui) = off_at_the_end_of_a_row(room, cx).await;
+        let before = ui.chip_bounds(4);
+        series(&mut ui, 4, 1, 0).await;
+        rest(&mut ui).await;
+        assert!(ui.chip(4).on, "a click did not switch the chip on");
+        assert_eq!(ui.chip(4).count, "10,000", "{room} px: the number");
+        let now = ui.chip_bounds(4);
+        assert_eq!(now.origin, before.origin, "{room} px: the chip moved");
+        assert!(
+            now.size.width >= before.size.width && f32::from(now.right()) <= ui.window_width(),
+            "{room} px: the chip is {now:?}, and was {before:?}"
+        );
+
+        move_to(&mut ui, px(300.), px(600.));
+        let now = ui.chip_bounds(4);
+        assert!(now.top() > before.top(), "{room} px: still in the row");
+        assert!(
+            now.size.width > before.size.width,
+            "{room} px: the chip is still {now:?}, {before:?} without its number"
+        );
+        ui.close();
+    }
+}
+
+#[gpui_kit::test]
+async fn a_chip_switched_on_with_room_for_its_number_gets_as_wide_as_it_needs(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, mut ui) = thousand(Mode::InPlace, cx).await;
+    let before = three_chips(&mut ui).await;
+    ui.click_chip(0);
+    move_to(&mut ui, px(500.), px(500.));
+    assert!(ui.chip_bounds(0).size.width < before[0].size.width);
+    series(&mut ui, 0, 1, 0).await;
+    rest(&mut ui).await;
+    assert_eq!(ui.chip_bounds(0), before[0], "on again");
 }
