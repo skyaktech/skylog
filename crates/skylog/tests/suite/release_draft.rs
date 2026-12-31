@@ -301,6 +301,25 @@ fn m8_3_ac9_a_new_file_that_is_not_committed() {
     trial.assert_refused_at_once(&trial.draft("1.2.3"), "commit");
 }
 
+/// Git can be set not to show new files, but cargo takes a `build.rs` all the
+/// same.
+#[test]
+fn a_new_file_that_git_is_set_not_to_show_stops_the_release() {
+    let new_file = r#"touch "$(dirname "$0")/../build.rs""#;
+    let trial = Trial::with_build(new_file);
+    trial.git(&["config", "--global", "status.showUntrackedFiles", "no"]);
+    trial.assert_refused(&trial.draft("1.2.3"), "during the build");
+    // It is there from the start now.
+    assert!(trial.repo().join("build.rs").exists());
+    let builds = |trial: &Trial| {
+        let calls = trial.stand_ins.calls();
+        calls.iter().filter(|call| is(call, &BUILD)).count()
+    };
+    assert_eq!(builds(&trial), 1);
+    trial.assert_refused(&trial.draft("1.2.3"), "commit");
+    assert_eq!(builds(&trial), 1, "it was built");
+}
+
 #[test]
 fn m8_3_ac9_a_commit_that_main_does_not_have() {
     let trial = Trial::new();

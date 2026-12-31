@@ -21,9 +21,14 @@ profile="${NOTARY_PROFILE:-skyed}"
 runs="https://github.com/skyaktech/skylog/actions/workflows/try-download.yml"
 cd "$(dirname "$0")/.."
 
+# Whatever the settings of git say, new files count: cargo may build them.
+changes() {
+  git status --porcelain --untracked-files=normal
+}
+
 # All of this before the build, which takes minutes.
-changes="$(git status --porcelain)"
-[ -z "$changes" ] || fail "something is not committed, and the release would not have it. Commit it first."
+changed="$(changes)"
+[ -z "$changed" ] || fail "something is not committed, and the release would not have it. Commit it first."
 # Without the branches that are gone from GitHub.
 git fetch -q --prune origin || fail "git fetch failed, so it is not known what GitHub has."
 commit="$(git rev-parse HEAD)"
@@ -52,8 +57,8 @@ xcrun notarytool history --keychain-profile "$profile" >/dev/null ||
 unset SKYLOG_BINARY
 SIGN_AS="Developer ID Application" scripts/make-download.sh "$version" ||
   fail "the download could not be made. What went wrong is above. Nothing was uploaded."
-changes="$(git status --porcelain)"
-[ -z "$changes" ] && [ "$(git rev-parse HEAD)" = "$commit" ] ||
+changed="$(changes)"
+[ -z "$changed" ] && [ "$(git rev-parse HEAD)" = "$commit" ] ||
   fail "something changed during the build, so the download may not be what the commit has. Start again."
 
 scripts/get-linux-downloads.sh "$version" "$commit" target/download ||
