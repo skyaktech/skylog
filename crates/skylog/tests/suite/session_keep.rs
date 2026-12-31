@@ -11,7 +11,7 @@ use gpui_kit::TestAppContext;
 use skylog::args::Options;
 use skylog_core::session::{ChipSession, Session, TabSession, stamp};
 
-use crate::files::{temp_dir, write_file};
+use crate::files::{build_and_logs, make_current_folder_anew, run_in, temp_dir, write_file};
 use crate::filter_ui::{Chip, Ui, Way, file, keep_drop};
 use crate::find_ui::Find as _;
 use crate::follow_ui::{
@@ -24,7 +24,7 @@ use crate::session_ui::{
     init_kept, keep, names_in, off, open, session, start, tab,
 };
 use crate::split_ui::{Pane, Split as _};
-use crate::tabs_ui::{CLOSE_KEY, Tabs as _, log_files};
+use crate::tabs_ui::{CLOSE_KEY, OPEN_HERE_KEY, OPEN_KEY, Tabs as _, log_files};
 
 /// `session` with the place that the window has now.
 fn placed(ui: &mut Ui, session: &Session) -> Session {
@@ -289,6 +289,50 @@ async fn ac6_a_path_is_kept_from_the_root(cx: &mut TestAppContext) {
         fs::canonicalize(&path).expect("the file is there"),
         fs::canonicalize(&relative).unwrap()
     );
+}
+
+/// Opened in each way there is: with a start, in a new tab and in the tab in
+/// front.
+#[gpui_kit::test]
+#[ignore = "run by logs_stay_in_the_session_when_the_folder_of_the_start_is_made_anew"]
+async fn from_a_folder_that_is_made_anew(cx: &mut TestAppContext) {
+    let paths = ["a", "b", "c"].map(|name| PathBuf::from(format!("../logs/{name}.log")));
+    let kept = Kept::new();
+    let mut ui = first_app(&kept.path, &paths[..2], cx).await;
+    ui.choose_with(OPEN_KEY, &[&paths[2]]);
+    ui.wait_for_tabs(&["a.log", "b.log", "c.log"], 2).await;
+    ui.go_to_tab(1);
+    ui.choose_with(OPEN_HERE_KEY, &[&paths[2]]);
+    ui.wait_for_tabs(&["a.log", "c.log", "c.log"], 1).await;
+    ui.go_to_tab(0);
+    ui.press_margin(Pane::Upper, 5);
+    let marks = |session: Session| {
+        let tabs = session.tabs.into_iter();
+        tabs.map(|tab| tab.marks).collect::<Vec<_>>()
+    };
+    let expected = vec![vec![(5, 5)], vec![], vec![]];
+    ui.assert_saves(&kept, expected, marks, "a mark").await;
+
+    let around = make_current_folder_anew();
+    ui.press_margin(Pane::Upper, 7);
+    let expected = vec![vec![(5, 5), (7, 7)], vec![], vec![]];
+    ui.assert_saves(&kept, expected, marks, "the folder is another one")
+        .await;
+    end(ui);
+
+    let logs = ["a", "c"].map(|name| around.join(format!("logs/{name}.log")));
+    let mut ui = start(&kept.path, cx).await;
+    ui.wait_until_back(&logs, 0, &[], "the next start").await;
+    ui.assert_marked(&[5, 7], "the next start");
+    end(ui);
+}
+
+/// `cd build; skylog ../logs/a.log`, and then `rm -rf build; mkdir build`.
+#[test]
+fn logs_stay_in_the_session_when_the_folder_of_the_start_is_made_anew() {
+    let dir = build_and_logs();
+    let test = "session_keep::from_a_folder_that_is_made_anew";
+    run_in(&dir.path().join("build"), test);
 }
 
 /// The stamp is that of the file when the session is written, not when it was

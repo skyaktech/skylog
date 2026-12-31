@@ -278,8 +278,20 @@ type Replaced = (WeakEntity<LogView>, Subscription);
 struct TabFile {
     /// As it was given.
     path: PathBuf,
+    /// The same from the root. Made only once, as the current folder may be
+    /// removed later, and then no path from there can be told any more.
+    full: PathBuf,
     /// Where it led when the file was opened: see [`real_path`].
     real: PathBuf,
+}
+
+impl TabFile {
+    fn new(path: PathBuf) -> Self {
+        // Fails without a current folder, and then the file cannot be opened.
+        let full = path::absolute(&path).unwrap_or_else(|_| path.clone());
+        let real = real_path(&full);
+        Self { path, full, real }
+    }
 }
 
 /// Files to open, each in a tab.
@@ -930,7 +942,7 @@ impl MainView {
         let there: Vec<PathBuf> = self
             .tabs
             .iter()
-            .filter_map(|tab| Some(tab.file.as_ref()?.path.clone()))
+            .filter_map(|tab| Some(tab.file.as_ref()?.full.clone()))
             .collect();
         let work = cx.background_spawn(async move {
             // Anew, as a link may lead elsewhere by now.
@@ -941,13 +953,10 @@ impl MainView {
             let chosen: Vec<Chosen> = paths
                 .into_iter()
                 .map(|path| {
-                    let real = real_path(&path);
-                    let is_there = there.values().any(|other| *other == real);
-                    let opened = (!is_there).then(|| open(&path, watch.clone()));
-                    Chosen {
-                        file: TabFile { path, real },
-                        opened,
-                    }
+                    let file = TabFile::new(path);
+                    let is_there = there.values().any(|other| *other == file.real);
+                    let opened = (!is_there).then(|| open(&file.path, watch.clone()));
+                    Chosen { file, opened }
                 })
                 .collect();
             (there, chosen)
@@ -975,7 +984,7 @@ impl MainView {
         let tab_with = |tabs: &[Tab], file: &TabFile| {
             tabs.iter().position(|tab| {
                 let has = tab.file.as_ref();
-                has.is_some_and(|has| *there.get(&has.path).unwrap_or(&has.real) == file.real)
+                has.is_some_and(|has| *there.get(&has.full).unwrap_or(&has.real) == file.real)
             })
         };
         // The tab that had one of them closed meanwhile, or has another file.
@@ -1613,8 +1622,7 @@ impl Tab {
         let (Some(file), Some(log)) = (&self.file, &self.log) else {
             return None;
         };
-        let path = path::absolute(&file.path).ok()?;
-        if is_of_this_process(&path) {
+        if is_of_this_process(&file.full) {
             return None;
         }
         let chips = self.bar.read(cx).chips().iter().map(|chip| ChipSession {
@@ -1626,7 +1634,7 @@ impl Tab {
             color: chip.color,
         });
         Some(TabSession {
-            path: path.to_str()?.to_string(),
+            path: file.full.to_str()?.to_string(),
             stamp: NOT_STAMPED,
             chips: chips.collect(),
             in_place: self.in_place,
@@ -2292,9 +2300,9 @@ impl Tab {
     fn open_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<MainView>) {
         let watch = app::watch_options(cx);
         let work = cx.background_spawn(async move {
-            let real = real_path(&path);
-            let opened = open(&path, watch);
-            (TabFile { path, real }, opened)
+            let file = TabFile::new(path);
+            let opened = open(&file.path, watch);
+            (file, opened)
         });
         let id = self.id;
         self.asked = true;
@@ -3888,23 +3896,19 @@ fn open_all(
 ) -> (Vec<Returning>, usize) {
     let mut files: Vec<Returning> = Vec::new();
     let mut place = |path: PathBuf, mut had: Option<TabSession>| {
-        let real = real_path(&path);
-        if let Some(n) = files.iter().position(|other| other.file.real == real) {
+        let file = TabFile::new(path);
+        if let Some(n) = files.iter().position(|other| other.file.real == file.real) {
             return (n, files[n].opened.is_ok());
         }
-        if let Some(had) = had.as_mut().filter(|had| !had.stamp.holds(&path)) {
+        if let Some(had) = had.as_mut().filter(|had| !had.stamp.holds(&file.full)) {
             // Its lines are others now.
             had.marks.clear();
             had.top = 1;
             had.lower_top = None;
         }
-        let opened = open(&path, watch.clone());
+        let opened = open(&file.path, watch.clone());
         let is_open = opened.is_ok();
-        files.push(Returning {
-            file: TabFile { path, real },
-            opened,
-            had,
-        });
+        files.push(Returning { file, opened, had });
         (files.len() - 1, is_open)
     };
     let mut front = 0;
