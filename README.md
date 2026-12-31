@@ -286,6 +286,7 @@ The window follows the light and dark mode of macOS, also when it changes while 
 - Watching a file cannot be switched off, and how often it is checked cannot be set.
 - A followed file that is rewritten in place is loaded again only if it gets shorter, or if its first 1,024 bytes or the last 1,024 of what was read change.
 - No key opens the menus on Linux. The mouse does.
+- On Linux the window comes back with its size, but not at its place.
 
 ## Build it
 

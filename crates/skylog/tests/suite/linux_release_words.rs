@@ -182,9 +182,10 @@ fn m9_4_ac15_the_limits_on_linux_are_among_the_limits() {
     let plan = items(&section(&text_of("PLAN.md"), "Limits on Linux"));
     let limits = items(&section(&readme(), "Limits"));
     assert_eq!(limits.len(), 6 + plan.len(), "{limits:#?}");
-    let words = ["No key opens the menus"];
-    assert_one_has(&plan, &words);
-    assert_one_has(&limits, &words);
+    for words in [["No key opens the menus"], ["not at its place"]] {
+        assert_one_has(&plan, &words);
+        assert_one_has(&limits, &words);
+    }
 }
 
 // AC-16

@@ -156,7 +156,11 @@ fn m8_4_ac11_the_six_limits_of_the_plan() {
     for (file, name, more) in [
         ("PLAN.md", "Limits in v0.1", &[][..]),
         // And those of Linux, since spec M9-4.
-        ("README.md", "Limits", &["No key opens the menus"]),
+        (
+            "README.md",
+            "Limits",
+            &["No key opens the menus", "not at its place"],
+        ),
     ] {
         let words = [&words, more].concat();
         let items = items(&section(&text_of(file), name));
