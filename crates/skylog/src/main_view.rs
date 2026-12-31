@@ -39,7 +39,7 @@ use gpui_kit::{
         status_bar::StatusBar,
         v_flex,
     },
-    container_query, div, font, hsla,
+    container_query, deferred, div, font, hsla,
     prelude::*,
     px,
 };
@@ -106,6 +106,8 @@ const TAB_BAR_HEIGHT: Pixels = px(30.);
 /// smallest window.
 const TAB_MIN_WIDTH: Pixels = px(80.);
 const TAB_MAX_WIDTH: Pixels = px(240.);
+/// Over every dialog, and below what opens over all, as a tooltip.
+const TITLE_BAR_PRIORITY: usize = base::POPUP_PRIORITY - 1;
 /// Shown while `Follow` is on.
 const FOLLOWING: &str = "Following";
 /// Shown where the desktop has no dialog to choose files.
@@ -1417,14 +1419,27 @@ impl MainView {
 }
 
 /// The row at the top of a window on Linux: the menus, in the title bar if Skylog
-/// draws it.
-fn render_menu_row(row: &MenuRow, title: SharedString, window: &Window, cx: &App) -> AnyElement {
+/// draws it. A dialog covers the window, but not that title bar: as one of the
+/// desktop, it moves and closes the window all the time.
+fn render_menu_row(
+    row: &MenuRow,
+    title: SharedString,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
     let menus = div()
         .track_focus(&row.focus_handle)
         .h_full()
         .min_w_0()
         .child(row.bar.clone());
     if let Decorations::Client { .. } = window.window_decorations() {
+        let dialog = window.has_active_dialog(cx);
+        // The dialog has the keys, so no menu opens.
+        let menus = menus.relative().when(dialog, |menus| {
+            menus
+                .opacity(0.5)
+                .child(div().absolute().inset_0().occlude())
+        });
         // In a box of its own, which gives the buttons their room: the title
         // gets what the menus leave.
         let content = h_flex().absolute().inset_0().gap_3().child(menus).child(
@@ -1433,9 +1448,15 @@ fn render_menu_row(row: &MenuRow, title: SharedString, window: &Window, cx: &App
                 .min_w_0()
                 .child(Label::new(title).text_sm().truncate()),
         );
-        return TitleBar::new()
-            .child(div().relative().flex_1().h_full().child(content))
-            .into_any_element();
+        let bar = TitleBar::new().child(div().relative().flex_1().h_full().child(content));
+        return if dialog {
+            // A press on it is none beside the dialog, which would close that.
+            deferred(div().flex_shrink_0().occlude().child(bar))
+                .with_priority(TITLE_BAR_PRIORITY)
+                .into_any_element()
+        } else {
+            bar.into_any_element()
+        };
     }
     let theme = cx.theme();
     h_flex()
