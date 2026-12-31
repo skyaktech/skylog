@@ -510,9 +510,9 @@ impl FilterBar {
         cx.notify();
     }
 
-    /// A paste with line breaks at its end leaves them out.
+    /// A paste with line breaks at its ends leaves them out.
     fn paste(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let trimmed = without_last_breaks(text);
+        let trimmed = without_outer_breaks(text);
         let changed = trimmed.is_some();
         if let Some(trimmed) = trimmed {
             self.input
@@ -658,10 +658,10 @@ pub(crate) fn invalid(error: PatternError) -> SharedString {
     format!("Invalid regex: {reason}").into()
 }
 
-/// A pasted text without the line breaks at its end, and with spaces for the
-/// others. `None` if it has none at its end.
-pub(crate) fn without_last_breaks(text: &str) -> Option<String> {
-    let trimmed = text.trim_end_matches(['\r', '\n']);
+/// A pasted text without the line breaks at its ends, and with spaces for the
+/// others. `None` if it has none at its ends.
+pub(crate) fn without_outer_breaks(text: &str) -> Option<String> {
+    let trimmed = text.trim_matches(['\r', '\n']);
     (trimmed.len() < text.len()).then(|| trimmed.replace("\r\n", " ").replace(['\r', '\n'], " "))
 }
 

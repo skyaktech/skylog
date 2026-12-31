@@ -282,6 +282,17 @@ async fn ac25_each_key_changes_the_rule_at_once(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn line_breaks_at_both_ends_of_a_paste_are_left_out(cx: &mut TestAppContext) {
+    let (_dir, mut ui) = dialog_with(&[rule("", Orange)], cx).await;
+    for text in ["error disk\n", "\nerror disk", "\r\nerror\r\ndisk\r\n"] {
+        ui.type_pattern(0, "");
+        ui.set_clipboard(text);
+        ui.press("secondary-v");
+        ui.assert_rules(&[rule("error disk", Orange)], &format!("pasted {text:?}"));
+    }
+}
+
+#[gpui_kit::test]
 async fn ac25_the_switch_and_the_toggles(cx: &mut TestAppContext) {
     let mut rules = three();
     let (_dir, mut ui) = dialog_with(&rules, cx).await;

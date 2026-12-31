@@ -27,7 +27,7 @@ use skylog_core::{
 };
 
 use crate::{
-    filter_bar::{invalid, toggle, without_last_breaks},
+    filter_bar::{invalid, toggle, without_outer_breaks},
     rule_store::{self, Rules},
 };
 
@@ -266,11 +266,11 @@ impl Form {
             .id(PATTERN)
             .aria_label("Pattern")
             .small()
-            // A paste with line breaks at its end leaves them out.
+            // A paste with line breaks at its ends leaves them out.
             .on_paste({
                 let input = input.clone();
                 move |clipboard, window, cx| {
-                    let text = clipboard.text().as_deref().and_then(without_last_breaks);
+                    let text = clipboard.text().as_deref().and_then(without_outer_breaks);
                     let pasted = text.is_some();
                     if let Some(text) = text {
                         input.update(cx, |input, cx| input.replace(text, window, cx));

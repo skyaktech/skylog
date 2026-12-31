@@ -654,6 +654,18 @@ async fn ac10_line_breaks_at_the_end_of_a_paste_are_left_out(cx: &mut TestAppCon
     }
 }
 
+#[gpui_kit::test]
+async fn line_breaks_at_the_start_of_a_paste_are_left_out(cx: &mut TestAppContext) {
+    let (_dir, mut ui) = table(Mode::Split, cx).await;
+    for text in ["\nerror disk", "\r\nerror disk\r\n", "\n\nerror\ndisk\n"] {
+        ui.empty_find();
+        ui.set_clipboard(text);
+        ui.press("secondary-v");
+        assert_eq!(ui.find_text(), "error disk", "pasted {text:?}");
+        ui.wait_hit(Pane::Upper, 2, 0..10, "pasted").await;
+    }
+}
+
 // AC-15
 
 #[gpui_kit::test]
