@@ -308,7 +308,8 @@ enum Asked {
 /// One of the files of [`Asked::Tabs`] or [`Asked::Request`].
 struct Chosen {
     file: TabFile,
-    /// `None` if a tab had the file when it was asked for.
+    /// `None` if a tab had the file when it was asked for, and could still read
+    /// it.
     opened: Option<Result<Opened, OpenError>>,
 }
 
@@ -939,23 +940,29 @@ impl MainView {
         cx: &mut Context<Self>,
     ) {
         let watch = app::watch_options(cx);
-        let there: Vec<PathBuf> = self
+        let tabs: Vec<(PathBuf, bool)> = self
             .tabs
             .iter()
-            .filter_map(|tab| Some(tab.file.as_ref()?.full.clone()))
+            .filter_map(|tab| Some((tab.file.as_ref()?.full.clone(), tab.is_unreadable())))
             .collect();
         let work = cx.background_spawn(async move {
             // Anew, as a link may lead elsewhere by now.
-            let there: HashMap<PathBuf, PathBuf> = there
-                .into_iter()
-                .map(|path| (path.clone(), real_path(&path)))
+            let there: HashMap<PathBuf, PathBuf> = tabs
+                .iter()
+                .map(|(path, _)| (path.clone(), real_path(path)))
                 .collect();
             let chosen: Vec<Chosen> = paths
                 .into_iter()
                 .map(|path| {
                     let file = TabFile::new(path);
-                    let is_there = there.values().any(|other| *other == file.real);
-                    let opened = (!is_there).then(|| open(&file.path, watch.clone()));
+                    // Of several tabs the first, as in `show_chosen`.
+                    let has = tabs.iter().find(|(path, _)| there[path] == file.real);
+                    let opened = match has {
+                        Some((_, false)) => None,
+                        // By the path of the tab, which may be a link.
+                        Some((path, true)) => Some(open(path, watch.clone())),
+                        None => Some(open(&file.path, watch.clone())),
+                    };
                     Chosen { file, opened }
                 })
                 .collect();
@@ -1008,6 +1015,16 @@ impl MainView {
         let mut failed: Vec<(TabFile, OpenError)> = Vec::new();
         for Chosen { file, opened } in chosen {
             if let Some(n) = tab_with(&self.tabs, &file) {
+                // Its file may be back, but nothing follows it any more. If it
+                // cannot be opened, the tab keeps the lines it has.
+                if let Some(Ok(opened)) = opened
+                    && self.tabs[n].is_unreadable()
+                    && let Some(had) = self.tabs[n].file.take()
+                {
+                    let real = file.real;
+                    let file = TabFile { real, ..had };
+                    self.tabs[n].opened(file, opened, window, cx);
+                }
                 last = Some(n);
                 continue;
             }
@@ -2309,6 +2326,12 @@ impl Tab {
             let hits = log.hits.clone();
             view.update(cx, |view, cx| view.set_hits(hits, cx));
         }
+    }
+
+    /// Whether a read of its file failed, which ended following it.
+    fn is_unreadable(&self) -> bool {
+        let watched = self.log.as_ref().and_then(|log| log.watched.as_ref());
+        watched.is_some_and(|watched| watched.following.error().is_some())
     }
 
     /// Opens the file in the background, and shows it in place of the log on

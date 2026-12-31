@@ -148,6 +148,8 @@ mod status_searching;
 mod tabs_bar;
 mod tabs_behind;
 mod tabs_close;
+#[cfg(target_os = "macos")]
+mod tabs_disk;
 mod tabs_front;
 mod tabs_open;
 mod tabs_switch;

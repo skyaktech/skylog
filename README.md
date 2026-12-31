@@ -177,7 +177,7 @@ A window has tabs, one file in each. With more than one, a bar at the top of the
 
 Each tab has chips, marks, a find bar, `Filter in Place`, `Follow`, places, selections and a border between the panes of its own, and is as it was when it comes back to the front. The highlighters are the same in all of them.
 
-`Open…` in the File menu, or Cmd-O, opens each chosen file in a new tab. If a tab of the window already has a file, that tab comes to the front instead. `Open in This Tab…`, or Cmd-Shift-O, opens one file in place of the log in the tab, and keeps the chips.
+`Open…` in the File menu, or Cmd-O, opens each chosen file in a new tab. If a tab of the window already has a file, that tab comes to the front instead. If the status bar of that tab says `File can no longer be read`, as after a disk was gone for a moment, the file is read anew there: the chips stay, the marks go. `Open in This Tab…`, or Cmd-Shift-O, opens one file in place of the log in the tab, and keeps the chips.
 
 Files that are dropped on the window, anywhere in it, are opened as with `Open…`. While a dialog is open, a drop does nothing.
 
