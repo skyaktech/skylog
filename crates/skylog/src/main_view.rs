@@ -1728,6 +1728,15 @@ impl Tab {
             }
             // Nothing of before moves a pane.
             log.upper_was = None;
+            // On screen, the lower pane would be at its end, too.
+            let lines = log.line_count;
+            if let Some(lower) = &mut log.lower
+                && let Some(gone) = &mut lower.gone
+            {
+                let viewport = lower.view.read(cx).viewport();
+                gone.fixed.line = lines.saturating_sub(1);
+                gone.fixed.height = viewport.height - viewport.line_height;
+            }
             if !follow {
                 log.fixed = None;
                 if let Some(lower) = &mut log.lower {
