@@ -369,6 +369,29 @@ async fn ac9_line_breaks_at_the_end_of_a_paste_are_left_out(cx: &mut TestAppCont
     }
 }
 
+#[gpui_kit::test]
+async fn line_breaks_at_the_start_of_a_paste_are_left_out(cx: &mut TestAppContext) {
+    let dir = temp_dir();
+    let path = write_file(&dir, "disk.log", b"INFO start\nERROR disk\nWARN slow\n");
+    let mut ui = Ui::start(file(&path), cx).await;
+    ui.wait_until_indexed("3 lines", &path).await;
+    // As a drag from the end of the line before copies it.
+    for text in ["\nERROR disk", "\r\nERROR disk\r\n"] {
+        ui.remove_all();
+        ui.set_clipboard(text);
+        ui.focus_field();
+        ui.press("secondary-v");
+        ui.submit(Way::Enter);
+        assert_eq!(ui.labels(), ["Include ERROR disk"], "pasted {text:?}");
+        ui.wait_for_shown(&[2]).await;
+    }
+    // Spaces are part of the text.
+    ui.set_clipboard("\n  disk \n");
+    ui.focus_field();
+    ui.press("secondary-v");
+    assert_eq!(ui.field(), "  disk ");
+}
+
 // The chips
 
 #[gpui_kit::test]

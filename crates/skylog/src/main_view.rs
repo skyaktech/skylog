@@ -2483,7 +2483,12 @@ impl Tab {
                 .child(form.clone())
                 .footer(
                     DialogFooter::new()
-                        .child(DialogClose::new().trigger(|button| button.label("Cancel")))
+                        .child(
+                            div()
+                                .size_full()
+                                .key_context(go_to_line::CANCEL_CONTEXT)
+                                .child(DialogClose::new().trigger(|button| button.label("Cancel"))),
+                        )
                         // As wide as `Cancel`.
                         .child(div().size_full().child(go)),
                 )

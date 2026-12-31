@@ -3,8 +3,8 @@
 //! to what was found, is up to `MainView`.
 
 use gpui_kit::{
-    AppContext as _, Context, Div, Entity, EventEmitter, IntoElement, Render, SharedString,
-    Stateful, Subscription, TestSupportExt as _, Window,
+    App, AppContext as _, Context, Div, Entity, EventEmitter, IntoElement, KeyBinding, Render,
+    SharedString, Stateful, Subscription, TestSupportExt as _, Window,
     component::{
         ActiveTheme as _, IconName, Sizable as _,
         button::{Button, ButtonVariants as _},
@@ -19,7 +19,7 @@ use gpui_kit::{
 };
 use skylog_core::{filter::Pattern, search::Direction};
 
-use crate::filter_bar::{around_field, pattern, toggle, without_last_breaks};
+use crate::filter_bar::{around_field, pattern, toggle, without_outer_breaks};
 
 /// The element ids.
 pub const BAR: &str = "find-bar";
@@ -37,6 +37,13 @@ const KEY_CONTEXT: &str = "FindBar";
 /// The label of the field.
 const FIELD_LABEL: &str = "Find";
 const FIELD_MIN_WIDTH: f32 = 100.;
+
+/// Registers the keys of the bar. Call once at startup.
+pub(crate) fn bind_keys(cx: &mut App) {
+    // The kit binds it in a field only. Here it is for the toggles and the
+    // buttons, too.
+    cx.bind_keys([KeyBinding::new("escape", Escape, Some(KEY_CONTEXT))]);
+}
 
 /// What the bar tells `MainView`.
 pub enum FindEvent {
@@ -177,9 +184,9 @@ impl Render for FindBar {
             .id(FIELD)
             .aria_label(FIELD_LABEL)
             .small()
-            // A paste with line breaks at its end leaves them out.
+            // A paste with line breaks at its ends leaves them out.
             .on_paste(move |clipboard, window, cx| {
-                let text = clipboard.text().as_deref().and_then(without_last_breaks);
+                let text = clipboard.text().as_deref().and_then(without_outer_breaks);
                 let pasted = text.is_some();
                 if let Some(text) = text {
                     input.update(cx, |input, cx| input.replace(text, window, cx));
