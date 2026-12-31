@@ -213,14 +213,23 @@ impl Matches {
             .parts
             .partition_point(|part| part.from <= range.start)
             .saturating_sub(1);
-        let after = self.parts.partition_point(|part| part.from < range.end);
+        let Range { start, end } = range;
+        let after = self.parts.partition_point(|part| part.from < end);
         self.parts[first.min(after)..after]
             .iter()
+            // Without a line before the end, `advance_to` below would undo
+            // `advance_back_to`, and lines after the range would come.
+            .filter(move |part| {
+                let first = part.offsets.min();
+                first.is_some_and(|first| part.base + first < end)
+            })
             .flat_map(move |part| {
                 let mut offsets = part.offsets.iter();
-                offsets.advance_to(range.start.saturating_sub(part.base));
-                // The part starts before the end of the range.
-                offsets.advance_back_to(range.end - part.base - 1);
+                // The end first. The other way round, `roaring` 0.11.5 loses
+                // the lines after a multiple of 2^32, or gives some from
+                // before the range. The part starts before the end.
+                offsets.advance_back_to(end - part.base - 1);
+                offsets.advance_to(start.saturating_sub(part.base));
                 offsets.map(|offset| part.base + offset)
             })
     }
