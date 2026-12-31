@@ -198,6 +198,21 @@ async fn m9_2_ac3_add_filter_puts_the_keys_into_the_field(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
+async fn m9_2_ac3_copy_and_select_all_act_on_the_field_that_has_the_keys(cx: &mut TestAppContext) {
+    let (_dir, mut ui) = table(Mode::Split, cx).await;
+    ui.focus_field();
+    ui.type_text("disk");
+    ui.choose_item("Edit", "Select All");
+    ui.set_clipboard("before");
+    ui.choose_item("Edit", "Copy");
+    let copied = ui.cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some("disk"), "after Copy");
+    // The keys are in the field, and all of its text is still selected.
+    ui.type_text("x");
+    assert_eq!(ui.field(), "x");
+}
+
+#[gpui_kit::test]
 async fn m9_2_ac3_show_next_tab_shows_it(cx: &mut TestAppContext) {
     let (_dir, _, mut ui) = tabs(3, cx).await;
     for n in [0, 1, 2] {

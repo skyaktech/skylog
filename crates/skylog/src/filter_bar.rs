@@ -6,15 +6,15 @@
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use gpui_kit::{
-    App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
-    IntoElement, MouseButton, MouseDownEvent, Pixels, Render, SharedString, Subscription,
-    TestSupportExt as _, Window,
+    Action, App, AppContext as _, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle,
+    Focusable, Hsla, IntoElement, MouseButton, MouseDownEvent, Pixels, Render, SharedString,
+    Subscription, TestSupportExt as _, Window,
     base::Toggle as BaseToggle,
     component::{
         ActiveTheme as _, IconName, Sizable as _,
         button::{Button, ButtonVariants as _, Toggle, ToggleVariants as _},
         h_flex,
-        input::{Escape, Input, InputEvent, InputState},
+        input::{self, Escape, Input, InputEvent, InputState},
         label::Label,
         progress::Progress,
         v_flex,
@@ -27,6 +27,8 @@ use skylog_core::{
     filter::{Pattern, PatternError, Role},
     session::ChipSession,
 };
+
+use crate::log_view;
 
 /// The element ids.
 pub const BAR: &str = "filter-bar";
@@ -619,6 +621,23 @@ pub(crate) fn toggle(id: &'static str, label: &'static str, on: bool, cx: &App) 
         })
 }
 
+/// The element around a field. `Copy` and `Select All` of the menu `Edit` are
+/// those of the log: here they do in the field what its keys do. A menu of the
+/// window gives the keys back only after its action has come, so that runs
+/// later.
+pub(crate) fn around_field(field: Input) -> Div {
+    let later = |action: Box<dyn Action>, window: &mut Window, cx: &mut App| {
+        window.defer(cx, |window, cx| window.dispatch_action(action, cx));
+    };
+    div()
+        .flex_1()
+        .on_action(move |_: &log_view::Copy, window, cx| later(Box::new(input::Copy), window, cx))
+        .on_action(move |_: &log_view::SelectAll, window, cx| {
+            later(Box::new(input::SelectAll), window, cx);
+        })
+        .child(field)
+}
+
 /// The color of the `index`-th hue.
 fn color(index: usize) -> Hsla {
     hsla(HUES[index % HUES.len()] / 360., 0.65, 0.5, 1.)
@@ -694,7 +713,7 @@ impl Render for FilterBar {
                 h_flex()
                     .flex_shrink_0()
                     .gap_1()
-                    .child(div().flex_1().min_w_0().child(field))
+                    .child(around_field(field).min_w_0())
                     .child(
                         h_flex()
                             .id("filter-controls")
