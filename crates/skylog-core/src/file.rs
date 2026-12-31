@@ -19,7 +19,7 @@ use std::io;
 use std::num::NonZeroUsize;
 use std::ops::{ControlFlow, Range};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use crate::columns::{self, Collector, Counter, Decoder, Drawing, NearPart, Unit};
@@ -98,6 +98,11 @@ struct Shared {
     this_line: Mutex<Option<index::Checkpoint>>,
     /// The long line read last only as far as needed, to read on from there.
     reading: Mutex<Option<Reading>>,
+    /// Whether some of what is indexed was not in the file when it was read,
+    /// since that was noticed last.
+    missed: AtomicBool,
+    /// How often it was noticed, and the file was whole again.
+    mended: AtomicU64,
 }
 
 impl FileLog {
@@ -230,6 +235,8 @@ impl Shared {
             next_line: Mutex::default(),
             this_line: Mutex::default(),
             reading: Mutex::default(),
+            missed: AtomicBool::new(false),
+            mended: AtomicU64::new(0),
         };
         Ok((Arc::new(shared), start))
     }
@@ -252,6 +259,12 @@ impl Shared {
         self.len.fetch_max(len, Ordering::AcqRel) < len
     }
 
+    /// Whether the file has a byte after what is indexed.
+    fn has_more(&self) -> io::Result<bool> {
+        let end = self.read_index().end;
+        Ok(sys::read_at(&self.file, &mut [0], end)? > 0)
+    }
+
     /// Whether the first or the last bytes of what is indexed are not what
     /// they were then. Reads no more than those.
     fn is_rewritten(&self) -> io::Result<bool> {
@@ -267,16 +280,29 @@ impl Shared {
         Ok(differs(&ends.first, 0)? || differs(&ends.last, end - ends.last.len() as u64)?)
     }
 
+    /// Tells once that something could not be read before, now that the file is
+    /// whole. Returns whether that is so.
+    fn mend(&self) -> bool {
+        let missed = self.missed.swap(false, Ordering::AcqRel);
+        if missed {
+            self.mended.fetch_add(1, Ordering::AcqRel);
+        }
+        missed
+    }
+
     /// Block `number`: `chunk_size` bytes from `number * chunk_size`, or fewer
     /// at the end, but `needed` at least, which are before it. Shorter than
     /// that if the file was cut. `None` if reading failed.
     fn block(&self, number: u64, needed: usize) -> Option<Block> {
         let start = number * self.chunk_size;
         let len = self.len().saturating_sub(start).min(self.chunk_size) as usize;
-        self.cache.get_or_read(number, needed, len, || {
+        self.cache.get_or_read(number, needed, || {
             let mut buf = vec![0; len];
             let read = sys::read_at(&self.file, &mut buf, start).ok()?;
             buf.truncate(read);
+            if read < needed {
+                self.missed.store(true, Ordering::Release);
+            }
             Some(Arc::new(buf))
         })
     }
@@ -889,6 +915,14 @@ impl FileLog {
         self.shared.generation
     }
 
+    /// How often the file was whole again after some of what is indexed could
+    /// not be read: it was cut only for a moment, as when a program saves it.
+    /// Unlike the rest of a snapshot, this goes on. What failed before it got
+    /// more may be tried again. Always 0 for a log that is not followed.
+    pub fn mended(&self) -> u64 {
+        self.shared.mended.load(Ordering::Acquire)
+    }
+
     /// The length of the file when it was opened. For a snapshot of a
     /// `Following`: when it was looked at last before the snapshot.
     pub fn file_len(&self) -> u64 {
@@ -965,10 +999,15 @@ impl FileLog {
             })
     }
 
-    /// Reads at `offset` until `buf` is full or the file ends. Returns how
-    /// many bytes were read.
+    /// Reads bytes of this log at `offset` until `buf` is full or the file
+    /// ends, which is before that only if it was cut. Returns how many bytes
+    /// were read.
     pub(crate) fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<usize> {
-        sys::read_at(&self.shared.file, buf, offset)
+        let read = sys::read_at(&self.shared.file, buf, offset)?;
+        if read < buf.len() {
+            self.shared.missed.store(true, Ordering::Release);
+        }
+        Ok(read)
     }
 }
 

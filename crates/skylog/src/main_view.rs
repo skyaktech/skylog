@@ -542,6 +542,14 @@ impl Base {
         }
     }
 
+    /// How often what could not be read of a watched file was there again.
+    fn mended(&self) -> u64 {
+        match self {
+            Self::Generated(_) => 0,
+            Self::File(log) => log.mended(),
+        }
+    }
+
     /// Scans the lines that `earlier` does not cover.
     fn scan(&self, pattern: &Pattern, earlier: &Matches) -> Scan {
         match self {
@@ -592,6 +600,8 @@ struct ChipScan {
     done_once: bool,
     /// A line could no longer be read.
     failed: bool,
+    /// `Base::mended` when it began to scan last.
+    mended: u64,
     /// Stopped by `Stop Filtering`, until `Continue Filtering`.
     stopped: bool,
 }
@@ -3219,6 +3229,7 @@ impl Log {
                 version: 0,
                 done_once: false,
                 failed: false,
+                mended: 0,
                 stopped: false,
             });
             // A chip that was changed is stopped no longer.
@@ -3314,6 +3325,7 @@ impl Log {
     /// Takes what the scans found, and goes on with the lines indexed since,
     /// for the chips that are on and not stopped.
     fn advance_scans(&mut self, now: Instant) {
+        let mended = self.base.mended();
         for (version, scan) in &mut self.scans {
             let on = self.key.binary_search_by_key(version, |(on, _)| *on);
             if scan.stopped || on.is_err() {
@@ -3336,6 +3348,8 @@ impl Log {
                     }
                 }
             }
+            // The file was cut only for a moment, and is whole again.
+            scan.failed &= scan.mended == mended;
             if scan.running.is_some() || scan.failed {
                 continue;
             }
@@ -3343,6 +3357,7 @@ impl Log {
                 scan.done_once |= self.indexed;
             } else {
                 let earlier = scan.matches.first(scan.good);
+                scan.mended = mended;
                 scan.running = Some(Running {
                     scan: self.base.scan(&scan.pattern, &earlier),
                     started: now,

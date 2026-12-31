@@ -13,6 +13,7 @@ use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
     io::Write as _,
+    num::NonZeroUsize,
     os::unix::fs::MetadataExt as _,
     path::{Path, PathBuf},
     sync::{
@@ -23,7 +24,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gpui_kit::{App, Entity, TestAppContext, Window};
+use gpui_kit::{App, AppContext as _, Entity, TestAppContext, Window};
 use skylog::{
     app,
     args::Options,
@@ -74,6 +75,19 @@ pub fn watch(cx: &mut TestAppContext) {
         events: true,
         poll: Some(Duration::from_millis(10)),
         ..FollowOptions::default()
+    };
+    cx.update(|cx| app::watch_files(options, cx));
+}
+
+/// Sets the app up, with files that are looked at only every two seconds: the
+/// system tells of nothing, as on a network disk. They are read 4 KiB at a
+/// time.
+pub fn init_polled(cx: &mut TestAppContext) {
+    init_unwatched(cx);
+    let options = FollowOptions {
+        chunk_size: NonZeroUsize::new(4096).expect("not 0"),
+        events: false,
+        poll: Some(Duration::from_secs(2)),
     };
     cx.update(|cx| app::watch_files(options, cx));
 }
@@ -388,6 +402,31 @@ pub fn texts_in(ui: &mut Ui, pane: Pane) -> BTreeMap<u64, String> {
         .into_iter()
         .map(|(_, number, text)| (number, text))
         .collect()
+}
+
+/// Waits until `ready` holds, in a window that draws only when the app asks
+/// for it, as when nobody touches it.
+pub fn wait_until_it_draws(
+    ui: &mut Ui,
+    what: &str,
+    mut ready: impl FnMut(&mut Window, &mut App) -> bool,
+) {
+    let start = Instant::now();
+    loop {
+        ui.cx.run_until_parked();
+        let drawn = ui
+            .cx
+            .update_window(ui.window, |_, window, cx| {
+                window.simulate_next_frame(cx);
+                ready(window, cx)
+            })
+            .expect("the window is open");
+        if drawn {
+            return;
+        }
+        assert!(start.elapsed() < GUARD, "waited {GUARD:?} for {what}");
+        thread::sleep(Duration::from_millis(1));
+    }
 }
 
 pub async fn wait_for_text(ui: &mut Ui, pane: Pane, number: u64, text: &str) {
