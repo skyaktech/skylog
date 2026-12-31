@@ -170,3 +170,28 @@ async fn ac10_the_panes_between_tabs_and_the_find_bar_in_the_smallest_window(
     assert_between_the_bars(&mut ui, "at rest");
     assert_end_in_sight(&mut ui, 1_000);
 }
+
+#[gpui_kit::test]
+async fn a_pane_at_the_end_stays_there_when_the_window_gets_higher(cx: &mut TestAppContext) {
+    let (_dir, mut ui) = kept(1_000, cx).await;
+    let resize = |ui: &mut Ui, height| {
+        ui.cx
+            .simulate_window_resize(ui.window, size(px(1100.), px(height)));
+        ui.settle();
+    };
+    for border in [230., 600., 700.] {
+        resize(&mut ui, 760.);
+        ui.drag_border_to(border);
+        ui.settle();
+        for pane in Pane::BOTH {
+            let end = ui.end_in(pane);
+            ui.scroll_in(pane, end.0, end.1);
+        }
+        resize(&mut ui, 1160.);
+        for pane in Pane::BOTH {
+            let end = ui.end_in(pane);
+            let position = ui.position_in(pane);
+            assert_eq!(position, end, "{pane:?}, with the border at {border}");
+        }
+    }
+}

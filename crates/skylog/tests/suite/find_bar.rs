@@ -394,6 +394,30 @@ async fn ac6_a_pane_at_the_end_stays_at_the_end(cx: &mut TestAppContext) {
     }
 }
 
+/// The panes do not share the room of the bar equally then.
+#[gpui_kit::test]
+async fn ac6_with_the_border_off_the_middle_a_pane_stays_at_the_end(cx: &mut TestAppContext) {
+    let (_dir, mut ui) = kept(1_000, cx).await;
+    // The last is as far down as it goes: the lower pane has its least height.
+    for border in [230.0, 600.0, 700.0] {
+        ui.drag_border_to(border);
+        ui.settle();
+        for pane in Pane::BOTH {
+            let end = ui.end_in(pane);
+            ui.scroll_in(pane, end.0, end.1);
+        }
+        ui.open_find();
+        ui.settle();
+        ui.press("escape");
+        ui.settle();
+        for pane in Pane::BOTH {
+            let end = ui.end_in(pane);
+            let position = ui.position_in(pane);
+            assert_eq!(position, end, "{pane:?}, with the border at {border}");
+        }
+    }
+}
+
 // AC-7
 
 /// The number of the line where [`find_keep`] finds its hit: the first one

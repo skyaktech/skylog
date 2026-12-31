@@ -4050,14 +4050,29 @@ impl Render for MainView {
                     Some(lower) => {
                         let (upper, lower) = (log.view.clone(), lower.view.clone());
                         let state = tab.panes.clone();
-                        let panes = container_query(move |room, _, _| {
+                        let panes = container_query(move |room, _, cx| {
                             let least = MIN_PANE_HEIGHT.min(room.height / 2.);
-                            let panel = || resizable_panel().size_range(least..Pixels::MAX);
+                            // The panels take their parts of a room that got
+                            // higher only in the next frame, and until then share
+                            // what is new equally. A pane at its end would have
+                            // left it by then, so each grows by its part at once.
+                            let sizes = state.read(cx).sizes().clone();
+                            let all: Pixels = sizes.iter().copied().sum();
+                            let panel = |n: usize| {
+                                let grow = sizes.get(n).map_or(1., |size| {
+                                    let part = room.height * (*size / all);
+                                    f32::from(part.max(least) - (*size).max(least)).max(0.)
+                                });
+                                resizable_panel()
+                                    .size_range(least..Pixels::MAX)
+                                    // Together less than 1 would leave room free.
+                                    .flex_grow(grow * 1_000.)
+                            };
                             v_resizable(PANES)
                                 .with_state(&state)
-                                .child(panel().child(pane(LOG_PANE, &upper, false, true)))
+                                .child(panel(0).child(pane(LOG_PANE, &upper, false, true)))
                                 // The line of the border lies between the panes.
-                                .child(panel().pt(px(1.)).child(pane(
+                                .child(panel(1).pt(px(1.)).child(pane(
                                     MATCHES_PANE,
                                     &lower,
                                     no_match,
