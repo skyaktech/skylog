@@ -10,8 +10,9 @@
 //! It is loaded again if it is shorter than at the last look, or if its first
 //! 1,024 bytes, or the last 1,024 of what is indexed, are not what they were
 //! when they were indexed. A rewrite that keeps both and does not make the
-//! file shorter is not noticed. A load that runs is given up when another
-//! begins.
+//! file shorter is not noticed, unless it comes while lines are indexed: the
+//! last 1,024 bytes of each chunk are compared once the next one was read. A
+//! load that runs is given up when another begins.
 //!
 //! A program that saves the file may empty it and write the same again. A look
 //! that comes only after that loads nothing, but tells of it if something
@@ -109,6 +110,9 @@ struct Load {
     /// Nothing more is indexed then, and the next look loads it again, unless
     /// it still has no more than that.
     cut: AtomicBool,
+    /// Whether the file was cut and written on while it was indexed, so that
+    /// the next look loads it again.
+    torn: AtomicBool,
 }
 
 impl Load {
@@ -117,6 +121,7 @@ impl Load {
             reader: Reader::new(shared),
             start,
             cut: AtomicBool::new(false),
+            torn: AtomicBool::new(false),
         })
     }
 
@@ -231,12 +236,12 @@ impl Follower {
                     self.tell(on_change);
                     self.look_if_due()
                 })?;
-                if indexed < len {
-                    load.cut.store(true, Ordering::Release);
-                    if self.events {
-                        // The events of the cut may all have come before.
-                        self.note_event(false);
-                    }
+                let (cut, torn) = (indexed < len, assembler.is_torn());
+                load.cut.fetch_or(cut, Ordering::AcqRel);
+                load.torn.fetch_or(torn, Ordering::AcqRel);
+                if self.events && (cut || torn) {
+                    // The events of the cut may all have come before.
+                    self.note_event(false);
                 }
             }
             if !self.wait(load, indexed, on_change)? {
@@ -318,7 +323,8 @@ impl Follower {
         // Some files, as those in `/sys` of Linux, never have as many bytes as
         // their length tells: another load would end the same way.
         let goes_on = load.is_cut() && shared.has_more()?;
-        if goes_on || len < shared.len() || shared.is_rewritten()? {
+        let torn = load.torn.load(Ordering::Acquire);
+        if goes_on || torn || len < shared.len() || shared.is_rewritten()? {
             let file = Arc::clone(&shared.file);
             let again = Shared::load(file, self.chunk_size, generation)?;
             return Ok(self.begin(Load::new(again), status));

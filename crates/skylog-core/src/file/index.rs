@@ -123,6 +123,8 @@ pub(super) struct ChunkScan {
     pub end: u64,
     /// The first and the last bytes read.
     ends: Ends,
+    /// The bytes before the range, read after it.
+    before: Vec<u8>,
 }
 
 /// The bytes of chunk `number`, from `start` up to `end`.
@@ -141,6 +143,10 @@ pub(super) fn scan_chunk(
     buf.resize(len, 0);
     let read = sys::read_at(file, buf, range.start)?;
     let data = &buf[..read];
+    let before_start = range.start.saturating_sub(END_BYTES as u64);
+    let mut before = vec![0; (range.start - before_start) as usize];
+    let found = sys::read_at(file, &mut before, before_start)?;
+    before.truncate(found);
     let mut scan = ChunkScan {
         newlines: 0,
         starts: Vec::new(),
@@ -150,6 +156,7 @@ pub(super) fn scan_chunk(
             first: data[..read.min(END_BYTES)].to_vec(),
             last: data[read.saturating_sub(END_BYTES)..].to_vec(),
         },
+        before,
     };
     for at in memchr::memchr_iter(b'\n', data) {
         let line_start = range.start + at as u64 + 1;
@@ -172,6 +179,7 @@ pub(super) struct Assembler {
     last: Checkpoint,
     /// Of the bytes merged so far.
     ends: Ends,
+    torn: bool,
     /// Checkpoints not yet added to the index.
     new: Vec<Checkpoint>,
 }
@@ -186,8 +194,16 @@ impl Assembler {
                 offset: start,
             },
             ends: Ends::new(start),
+            torn: false,
             new: Vec::new(),
         }
+    }
+
+    /// Whether the end of a chunk was no longer the same when the next one was
+    /// read. The file was cut and written on meanwhile, and what is merged
+    /// has bytes of before and of after that.
+    pub fn is_torn(&self) -> bool {
+        self.torn
     }
 
     /// Merges the chunk after the ones merged before.
@@ -201,6 +217,7 @@ impl Assembler {
                 self.new.push(self.last);
             }
         }
+        self.torn |= scan.before != self.ends.last;
         self.ends.add(&scan.ends);
         self.newlines += scan.newlines;
         if let Some(line_start) = scan.last_line_start {

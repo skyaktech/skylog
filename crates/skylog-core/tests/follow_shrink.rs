@@ -8,8 +8,8 @@ mod follow_support;
 
 use std::fs;
 use std::path::Path;
-use std::sync::Mutex;
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 use follow_load_support::*;
@@ -57,32 +57,62 @@ fn go_through_rows(size: Option<usize>, mut look: impl FnMut(FileLog, Progress))
     }
 }
 
-/// Holds up the indexing of a file until it is told to go on, or dropped.
-struct Hold(Sender<()>);
+/// Holds up the indexing of a file in a call of the callback.
+#[derive(Default)]
+struct Gate(Mutex<Option<(Sender<()>, Receiver<()>)>>);
 
-impl Hold {
-    fn go_on(self) {
-        self.0.send(()).expect("the callback waits");
+impl Gate {
+    /// The next call waits until it may go on.
+    fn close(&self) -> Hold {
+        let (called, call) = mpsc::channel();
+        let (go_on, wait) = mpsc::channel();
+        *self.0.lock().unwrap() = Some((called, wait));
+        Hold { call, go_on }
+    }
+
+    fn pass(&self) {
+        let closed = self.0.lock().unwrap().take();
+        if let Some((called, wait)) = closed {
+            let _ = called.send(());
+            let _ = wait.recv();
+        }
     }
 }
 
-/// Follows a file by hand. Its indexing is held up in the first call of the
-/// callback, once the first chunks are indexed and those that are read ahead,
-/// 4 for each core, are read.
+struct Hold {
+    call: Receiver<()>,
+    go_on: Sender<()>,
+}
+
+impl Hold {
+    fn wait_for_the_call(&self) {
+        self.call.recv_timeout(GUARD).expect("a call");
+    }
+
+    fn go_on(self) {
+        self.go_on.send(()).expect("the callback waits");
+    }
+}
+
+/// Follows a file by hand. Its indexing is held up in the first call, once
+/// the first chunks are indexed and those that are read ahead, 4 for each
+/// core, are read.
 fn follow_held(path: &Path, size: usize) -> (Following, Hold) {
-    let (called, first_call) = mpsc::channel();
-    let (go_on, wait) = mpsc::channel();
-    let wait = Mutex::new(Some(wait));
-    let following = follow_with(path, by_hand(Some(size)), move || {
-        let wait = wait.lock().unwrap().take();
-        if let Some(wait) = wait {
-            called.send(()).expect("the test waits");
-            let _ = wait.recv();
-        }
-    });
-    first_call.recv_timeout(GUARD).expect("a call");
+    let gate = Gate::default();
+    let hold = gate.close();
+    let following = follow_with(path, by_hand(Some(size)), move || gate.pass());
+    hold.wait_for_the_call();
     thread::sleep(A_SECOND);
-    (following, Hold(go_on))
+    (following, hold)
+}
+
+/// Looks at the file until it was loaded again.
+#[track_caller]
+fn wait_for_a_load(following: &Following) {
+    poll_until("another load", || {
+        settle(following);
+        following.snapshot().generation() == 1
+    });
 }
 
 // AC-1
@@ -154,6 +184,49 @@ fn a_file_cut_while_it_is_indexed_and_written_again_before_the_look_is_loaded() 
     writer.append(&bytes[1_100..]);
     settle(&following);
     assert_holds(&following.snapshot(), &bytes, "after the look");
+}
+
+/// The first 1,024 bytes stay, and when the file is looked at next, the last
+/// ones that are indexed are those of the new text. Before them are lines of
+/// both.
+#[test]
+fn a_file_cut_while_it_is_indexed_and_written_longer_before_the_look_is_loaded() {
+    let lines = |name: &str| -> Vec<u8> {
+        (0..40_000)
+            .flat_map(|i| format!("{name} {i}\n").into_bytes())
+            .collect()
+    };
+    let (_dir, path, mut writer) = new_file(&lines("old"));
+    let (following, hold) = follow_held(&path, 256);
+    writer.cut(1_100);
+    writer.append(b"\n");
+    writer.append(&lines("a longer new line"));
+    hold.go_on();
+    wait_for_a_load(&following);
+    check_settled(&following, &writer, Some(256), 1, Status::Followed, "after");
+}
+
+/// The same after a look, before what it found is indexed.
+#[test]
+fn a_file_cut_after_the_look_and_written_longer_before_it_is_indexed_is_loaded() {
+    let (_dir, path, mut writer) = new_file(&varied_content(300));
+    let gate = Arc::new(Gate::default());
+    let passed = Arc::clone(&gate);
+    let following = follow_with(&path, by_hand(None), move || passed.pass());
+    settle(&following);
+    let hold = gate.close();
+    // More than the bytes that a look compares.
+    writer.append(&varied_content(100));
+    // Its status changes too, which is told before the lines are indexed.
+    fs::remove_file(&path).expect("delete the file");
+    assert_eq!(following.check().expect("look"), writer.len());
+    hold.wait_for_the_call();
+    writer.cut(5_000);
+    writer.append(&varied_content(500));
+    hold.go_on();
+    wait_until_caught_up(&following);
+    wait_for_a_load(&following);
+    check_settled(&following, &writer, None, 1, Status::Missing, "after");
 }
 
 /// Its length is 4,096, and it has some dozen bytes, which never change. macOS
