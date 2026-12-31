@@ -28,7 +28,7 @@ use gpui_kit::{
     px, relative,
 };
 use skylog_core::{
-    filter::{Pattern, PatternError, Role},
+    filter::{Pattern, PatternError, Role, escape},
     session::ChipSession,
 };
 
@@ -512,15 +512,14 @@ impl FilterBar {
         cx.notify();
     }
 
-    /// A paste with line breaks at its ends leaves them out.
+    /// Tells whether it took the paste, see [`paste`].
     fn paste(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let trimmed = without_outer_breaks(text);
-        let changed = trimmed.is_some();
-        if let Some(trimmed) = trimmed {
-            self.input
-                .update(cx, |input, cx| input.replace(trimmed, window, cx));
-        }
-        changed
+        let Some(regex) = paste(&self.input, text, self.regex, window, cx) else {
+            return false;
+        };
+        self.regex = regex;
+        cx.notify();
+        true
     }
 
     fn render_chip(&self, n: usize, chip: &Chip, cx: &mut Context<Self>) -> impl IntoElement {
@@ -660,11 +659,43 @@ pub(crate) fn invalid(error: PatternError) -> SharedString {
     format!("Invalid regex: {reason}").into()
 }
 
-/// A pasted text without the line breaks at its ends, and with spaces for the
-/// others. `None` if it has none at its ends.
-pub(crate) fn without_outer_breaks(text: &str) -> Option<String> {
+/// Pastes `text` in a field whose toggle `Regex` is `regex`: without the line
+/// breaks at its ends, and with spaces for the others. Gives what the toggle
+/// is after that, or `None` if the field is to paste the text by itself.
+///
+/// A field holds no tab. So a text with one goes in as a regex that matches
+/// just this text, and then the toggle is on. What was in the field as a text
+/// is escaped too: it means the same as before.
+pub(crate) fn paste(
+    input: &Entity<InputState>,
+    text: &str,
+    regex: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<bool> {
     let trimmed = text.trim_matches(['\r', '\n']);
-    (trimmed.len() < text.len()).then(|| trimmed.replace("\r\n", " ").replace(['\r', '\n'], " "))
+    let has_tab = trimmed.contains('\t');
+    if trimmed.len() == text.len() && !has_tab {
+        return None;
+    }
+    let pasted = trimmed.replace("\r\n", " ").replace(['\r', '\n'], " ");
+    input.update(cx, |input, cx| {
+        if !has_tab {
+            input.replace(pasted, window, cx);
+        } else if regex {
+            input.replace(escape(&pasted), window, cx);
+        } else {
+            let value = input.value();
+            let selected = input.selected_range();
+            let before = escape(&value[..selected.start]) + &escape(&pasted);
+            let caret = before.len();
+            // In one change, which one undo takes back.
+            input.select_all(window, cx);
+            input.replace(before + &escape(&value[selected.end..]), window, cx);
+            input.set_selected_range(caret..caret, cx);
+        }
+    });
+    Some(regex || has_tab)
 }
 
 /// A toggle beside a field.

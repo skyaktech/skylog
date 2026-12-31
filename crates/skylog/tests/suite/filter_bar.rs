@@ -392,6 +392,71 @@ async fn line_breaks_at_the_start_of_a_paste_are_left_out(cx: &mut TestAppContex
     assert_eq!(ui.field(), "  disk ");
 }
 
+#[gpui_kit::test]
+async fn a_pasted_text_with_a_tab_finds_its_line(cx: &mut TestAppContext) {
+    let dir = temp_dir();
+    let lines = b"ERRORdisk (a.b)\nERROR\tdisk (a.b)\nERROR\tdisk (axb)\n";
+    let path = write_file(&dir, "tab.log", lines);
+    let mut ui = Ui::start(file(&path), cx).await;
+    ui.wait_until_indexed("3 lines", &path).await;
+    ui.click_number(2);
+    assert_eq!(ui.copy().await, "ERROR\tdisk (a.b)");
+    // With `Regex` on it is still just this text.
+    for regex in [false, true] {
+        ui.remove_all();
+        ui.set_toggles(regex, false);
+        ui.focus_field();
+        ui.press("secondary-v");
+        assert_eq!(ui.field(), r"ERROR\tdisk \(a\.b\)", "Regex was {regex}");
+        assert_eq!(ui.toggles(), (true, false), "Regex was {regex}");
+        ui.submit(Way::Enter);
+        ui.wait_for_shown(&[2]).await;
+    }
+}
+
+#[gpui_kit::test]
+async fn a_text_with_a_tab_pasted_into_other_text(cx: &mut TestAppContext) {
+    let (_dir, mut ui) = Ui::table(cx).await;
+    // What was typed as a text stays one, and what was a regex stays that.
+    for (regex, expected) in [(false, r"\[1\]a\tb\.!"), (true, r"[1]a\tb\.!")] {
+        ui.clear();
+        ui.set_toggles(regex, true);
+        ui.focus_field();
+        ui.type_text("[1]xx");
+        ui.press("shift-left");
+        ui.press("shift-left");
+        ui.set_clipboard("a\tb.\n");
+        ui.press("secondary-v");
+        ui.type_text("!");
+        assert_eq!(ui.field(), expected, "Regex was {regex}");
+        assert_eq!(ui.toggles(), (true, true), "Regex was {regex}");
+    }
+    // With text after it. Typing goes on right behind the paste.
+    ui.clear();
+    ui.set_toggles(false, false);
+    ui.focus_field();
+    ui.type_text("a.b.");
+    ui.press("left");
+    ui.press("left");
+    ui.set_clipboard("\t");
+    ui.press("secondary-v");
+    ui.type_text("-");
+    assert_eq!(ui.field(), r"a\.\t-b\.");
+}
+
+#[gpui_kit::test]
+async fn a_pasted_text_without_a_tab_stays_as_it_is(cx: &mut TestAppContext) {
+    let (_dir, mut ui) = Ui::table(cx).await;
+    for text in ["a.b (c)", "a.b (c)\n"] {
+        ui.clear();
+        ui.set_clipboard(text);
+        ui.focus_field();
+        ui.press("secondary-v");
+        assert_eq!(ui.field(), "a.b (c)", "pasted {text:?}");
+        assert_eq!(ui.toggles(), (false, false), "pasted {text:?}");
+    }
+}
+
 // The chips
 
 #[gpui_kit::test]

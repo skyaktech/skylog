@@ -10,7 +10,8 @@ use gpui_kit::{
 use skylog::{
     app,
     highlighters::{
-        ADD, COLORS, DONE, DOWN, MATCH_CASE, MESSAGE, ON, REGEX, REMOVE, RULE, UP, WHOLE_LINE,
+        ADD, COLORS, DONE, DOWN, MATCH_CASE, MESSAGE, ON, PATTERN, REGEX, REMOVE, RULE, UP,
+        WHOLE_LINE,
     },
 };
 use skylog_core::rules::{MAX_RULES, Rule, RuleColor, from_json};
@@ -290,6 +291,22 @@ async fn line_breaks_at_both_ends_of_a_paste_are_left_out(cx: &mut TestAppContex
         ui.press("secondary-v");
         ui.assert_rules(&[rule("error disk", Orange)], &format!("pasted {text:?}"));
     }
+}
+
+#[gpui_kit::test]
+async fn a_pasted_text_with_a_tab_becomes_a_regex(cx: &mut TestAppContext) {
+    let rules = [rule("first", Red), rule("(", Orange)];
+    let (_dir, mut ui) = dialog_with(&rules, cx).await;
+    ui.click_in_rule(1, PATTERN);
+    ui.press("end");
+    ui.set_clipboard("a.b\tc\n");
+    ui.press("secondary-v");
+    let pasted = regex(rule(r"\(a\.b\tc", Orange));
+    ui.assert_rules(&[rules[0].clone(), pasted], "pasted after a text");
+    assert_eq!(ui.shown_rules()[1].message, None);
+    ui.press("secondary-v");
+    let twice = regex(rule(r"\(a\.b\tca\.b\tc", Orange));
+    ui.assert_rules(&[rules[0].clone(), twice], "pasted after a regex");
 }
 
 #[gpui_kit::test]

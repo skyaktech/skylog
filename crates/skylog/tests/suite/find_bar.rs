@@ -714,6 +714,27 @@ async fn line_breaks_at_the_start_of_a_paste_are_left_out(cx: &mut TestAppContex
     }
 }
 
+#[gpui_kit::test]
+async fn a_pasted_text_with_a_tab_is_found(cx: &mut TestAppContext) {
+    let lines = b"ERRORdisk a.b\nERROR\tdisk axb\nERROR\tdisk a.b\n";
+    let (_dir, mut ui) = split_file("tab.log", lines, 3, cx).await;
+    ui.click_number(3);
+    assert_eq!(ui.copy().await, "ERROR\tdisk a.b");
+    // With `Regex` on it is still just this text.
+    for regex in [false, true] {
+        ui.empty_find();
+        ui.set_find_toggles(regex, false);
+        ui.press("secondary-v");
+        assert_eq!(ui.find_text(), r"ERROR\tdisk a\.b", "Regex was {regex}");
+        assert_eq!(ui.find_toggles(), (true, false), "Regex was {regex}");
+        ui.wait_until("the line of the hit", Some(3), |ui| {
+            ui.hit_in(Pane::Upper).map(|(number, _)| number)
+        })
+        .await;
+        assert_eq!(ui.notice(), "", "Regex was {regex}");
+    }
+}
+
 // AC-15
 
 #[gpui_kit::test]

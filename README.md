@@ -211,7 +211,7 @@ One Skylog runs for a session. A second start hands its files to it and ends at 
 
 ## Filter
 
-The bar above the log turns a text into a chip. A chip includes the lines it matches, or excludes them. The lines that pass are those that match at least one include chip, or all if no include chip is on, without those that match an exclude chip. `Regex` makes the text a regular expression, `Match case` tells upper and lower case apart. A chip with `Match case` shows `Aa` after its text. Each chip shows how many lines match it, with `…` while it is still looking, and a bar along its bottom edge that tells how far it is. The status bar tells it for all of them, `Filtering 42%`, for the chip that is least far. A chip that is off does not look, and goes on from where it was when it is on again.
+The bar above the log turns a text into a chip. A chip includes the lines it matches, or excludes them. The lines that pass are those that match at least one include chip, or all if no include chip is on, without those that match an exclude chip. `Regex` makes the text a regular expression, `Match case` tells upper and lower case apart. A pasted text with a tab in it goes into the field as a regular expression that matches just this text, with `\t` for the tab, and `Regex` is switched on. A chip with `Match case` shows `Aa` after its text. Each chip shows how many lines match it, with `…` while it is still looking, and a bar along its bottom edge that tells how far it is. The status bar tells it for all of them, `Filtering 42%`, for the chip that is least far. A chip that is off does not look, and goes on from where it was when it is on again.
 
 `Stop Filtering` in the Filter menu, or Cmd-., stops the chips that are still looking. They keep what they found, with `(stopped)` after their number, and so do the lines shown. `Continue Filtering`, the same item and key then, lets them go on from where they stopped.
 
@@ -229,7 +229,7 @@ In the upper pane, the scrollbar at the right also shows where the lines that pa
 
 ## Find
 
-Cmd-F shows a bar below the log. What is typed there is searched at once, from where the log is, and every hit on screen gets a color, in both panes. The hit that the search went to is selected and has a color of its own. `Regex` and `Match case` do the same as for a filter. Characters or words that are selected within one line go into the field, whole lines do not.
+Cmd-F shows a bar below the log. What is typed there is searched at once, from where the log is, and every hit on screen gets a color, in both panes. The hit that the search went to is selected and has a color of its own. `Regex` and `Match case` do the same as for a filter, and so does a pasted text with a tab. Characters or words that are selected within one line go into the field, whole lines do not.
 
 With two panes, the one that had the keys last is searched. Only the lines it shows are: all of them in the upper pane, those that pass in the lower one, or in the only one with `Filter in Place`. The other pane shows the line of the hit, too, as after a click.
 
@@ -249,7 +249,7 @@ Marks stay when the chips or the mode change and when lines are appended. A file
 
 Highlighters are rules that color lines in every log and every window. They filter nothing. `Highlighters…` in the View menu, or Cmd-Shift-H, shows the dialog where they are edited. The log behind it shows each change at once, and Done or Escape closes it.
 
-A rule has a text and one of eight colors, and colors what it matches. `Regex` and `Match case` do the same as for a filter, and with `Whole line` the rule colors the whole line instead. The switch turns a rule off and on. There can be 32 rules.
+A rule has a text and one of eight colors, and colors what it matches. `Regex`, `Match case` and a pasted text with a tab do the same as for a filter, and with `Whole line` the rule colors the whole line instead. The switch turns a rule off and on. There can be 32 rules.
 
 Where two rules match the same text, or the same line with `Whole line`, the one higher up in the list wins. The arrows move a rule. Matches show on the color of a whole line, and the colors of chips and of the find bar win over those of rules.
 

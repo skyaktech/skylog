@@ -19,7 +19,7 @@ use gpui_kit::{
 };
 use skylog_core::{filter::Pattern, search::Direction};
 
-use crate::filter_bar::{around_field, pattern, toggle, without_outer_breaks};
+use crate::filter_bar::{around_field, paste, pattern, toggle};
 
 /// The element ids.
 pub const BAR: &str = "find-bar";
@@ -152,6 +152,16 @@ impl FindBar {
         }
     }
 
+    /// Tells whether it took the paste, see [`paste`]. The field then tells of
+    /// its change.
+    fn paste(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(regex) = paste(&self.input, text, self.regex, window, cx) else {
+            return false;
+        };
+        self.regex = regex;
+        true
+    }
+
     /// Makes the pattern anew if the text or a toggle changed.
     fn update_pattern(&mut self, cx: &mut Context<Self>) -> bool {
         let wanted = (self.input.read(cx).value(), self.regex, self.case);
@@ -179,19 +189,17 @@ impl Render for FindBar {
             theme.muted_foreground,
             theme.danger,
         );
-        let input = self.input.clone();
+        let this = cx.weak_entity();
         let field = Input::new(&self.input)
             .id(FIELD)
             .aria_label(FIELD_LABEL)
             .small()
-            // A paste with line breaks at its ends leaves them out.
             .on_paste(move |clipboard, window, cx| {
-                let text = clipboard.text().as_deref().and_then(without_outer_breaks);
-                let pasted = text.is_some();
-                if let Some(text) = text {
-                    input.update(cx, |input, cx| input.replace(text, window, cx));
-                }
-                pasted
+                let Some(text) = clipboard.text() else {
+                    return false;
+                };
+                this.upgrade()
+                    .is_some_and(|bar| bar.update(cx, |bar, cx| bar.paste(&text, window, cx)))
             });
         let regex = toggle(REGEX, "Regex", self.regex, cx).on_click(cx.listener(
             |this, checked: &bool, _, cx| {

@@ -27,7 +27,7 @@ use skylog_core::{
 };
 
 use crate::{
-    filter_bar::{invalid, toggle, without_outer_breaks},
+    filter_bar::{invalid, paste, toggle},
     rule_store::{self, Rules},
 };
 
@@ -199,6 +199,28 @@ impl Form {
         }
     }
 
+    /// Tells whether it took the paste in the field of rule `n`, see [`paste`].
+    fn paste(&mut self, n: usize, text: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(rule) = cx.global::<Rules>().list().get(n) else {
+            return false;
+        };
+        let (regex, input) = (rule.regex, self.fields[n].input.clone());
+        let Some(regex) = paste(&input, text, regex, window, cx) else {
+            return false;
+        };
+        // Both at once: the text is never looked for the other way.
+        let text = input.read(cx).value().to_string();
+        self.change(
+            n,
+            |rule| {
+                rule.text = text;
+                rule.regex = regex;
+            },
+            cx,
+        );
+        true
+    }
+
     /// Adds a rule at the end, and gives the keys to its field.
     fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut rules = rule_store::rules(cx);
@@ -266,16 +288,15 @@ impl Form {
             .id(PATTERN)
             .aria_label("Pattern")
             .small()
-            // A paste with line breaks at its ends leaves them out.
             .on_paste({
-                let input = input.clone();
+                let this = cx.weak_entity();
                 move |clipboard, window, cx| {
-                    let text = clipboard.text().as_deref().and_then(without_outer_breaks);
-                    let pasted = text.is_some();
-                    if let Some(text) = text {
-                        input.update(cx, |input, cx| input.replace(text, window, cx));
-                    }
-                    pasted
+                    let Some(text) = clipboard.text() else {
+                        return false;
+                    };
+                    this.upgrade().is_some_and(|form| {
+                        form.update(cx, |form, cx| form.paste(n, &text, window, cx))
+                    })
                 }
             });
         let button = |id, icon: IconName, label| {

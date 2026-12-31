@@ -4,7 +4,7 @@
 use std::error::Error;
 use std::fmt::{Debug, Display};
 
-use skylog_core::filter::{Case, Pattern, PatternError};
+use skylog_core::filter::{Case, Pattern, PatternError, escape};
 
 const BOTH: [Case; 2] = [Case::Sensitive, Case::Insensitive];
 
@@ -230,4 +230,20 @@ fn ac6_any_other_text_is_a_valid_text_pattern() {
     let spaces = text("   ", Case::Sensitive);
     assert!(spaces.is_match(b"a   b"));
     assert!(!spaces.is_match(b"a  b"));
+}
+
+#[test]
+fn an_escaped_text_is_a_regex_that_matches_just_the_text() {
+    let ascii: String = (1..128u8).map(char::from).collect();
+    for source in [ascii.as_str(), "a\tb", "\t", "\\\t", r"\t", "é.\u{20ac}\t"] {
+        let escaped = escape(source);
+        assert!(!escaped.contains('\t'), "{escaped:?} has a tab");
+        let pattern = regex(&escaped, Case::Sensitive);
+        let line = format!("x{source}y");
+        let found = pattern.find(line.as_bytes());
+        assert_eq!(found, vec![1..1 + source.len()], "{source:?}");
+    }
+    assert_eq!(escape("a.b\tc"), r"a\.b\tc");
+    let pattern = regex(&escape("a.b"), Case::Sensitive);
+    assert!(!pattern.is_match(b"axb"));
 }
