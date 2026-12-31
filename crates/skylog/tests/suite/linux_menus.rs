@@ -6,9 +6,11 @@ use skylog::{app, args::Options, log_view, main_view::STATUS_RIGHT};
 
 use crate::chip_ui::{press_in, table};
 use crate::filter_ui::{Ui, menu_item, menu_names};
+use crate::find_ui::Find as _;
 use crate::follow_ui::{FOLLOW_KEY, follows, init_unwatched, window};
 use crate::linux_bar::{Bar as _, Item, TITLES};
 use crate::outside_ui::Outside as _;
+use crate::rules_ui::Rules as _;
 use crate::scan_ui::{CONTINUE, Mode, STOP, Scans as _, endless};
 use crate::split_ui::{Pane, Split as _, kept};
 use crate::tabs_ui::{NEXT, OPEN, Tabs as _, WINDOW, tabs};
@@ -352,4 +354,63 @@ async fn m9_2_ac5_the_keys_go_back_to_the_filter_field(cx: &mut TestAppContext) 
     assert!(ui.field_focused(), "the field has no keys");
     ui.type_text("sk");
     assert_eq!(ui.field(), "disk");
+}
+
+/// The keys of the items work while a menu is open, which is closed then.
+#[gpui_kit::test]
+async fn m9_2_ac5_a_key_that_shows_a_dialog_closes_the_menu(cx: &mut TestAppContext) {
+    let (_dir, mut ui) = kept(1_000, cx).await;
+    ui.focus_field();
+    for key in ["secondary-l", "secondary-shift-h"] {
+        ui.open_menu("Go");
+        ui.press(key);
+        ui.settle();
+        assert!(ui.open_menus().is_empty(), "{key}: a menu is open");
+        assert_eq!(ui.dialogs() + ui.highlighters(), 1, "{key}: the dialogs");
+        ui.press("escape");
+        ui.settle();
+        let left = ui.dialogs() + ui.highlighters();
+        assert_eq!(left, 0, "{key}: the dialogs after Escape");
+        assert!(ui.field_focused(), "{key}: the field has no keys");
+    }
+    ui.open_menu("Go");
+    ui.press("secondary-l");
+    ui.settle();
+    // The dialog has the keys.
+    ui.go_to("77");
+    let selection = ui.selection().expect("the line is selected");
+    assert_eq!(selection.start.line, 76);
+}
+
+#[gpui_kit::test]
+async fn m9_2_ac5_a_key_for_a_field_closes_the_menu(cx: &mut TestAppContext) {
+    let (_dir, mut ui) = kept(1_000, cx).await;
+    ui.open_menu("Go");
+    ui.press("secondary-f");
+    ui.settle();
+    assert!(ui.open_menus().is_empty(), "Find: a menu is open");
+    ui.type_text("77");
+    assert_eq!(ui.find_text(), "77");
+    ui.open_menu("Go");
+    ui.press("secondary-alt-f");
+    ui.settle();
+    assert!(ui.open_menus().is_empty(), "Add Filter: a menu is open");
+    ui.type_text("88");
+    assert_eq!(ui.field(), "88");
+}
+
+/// As the one for a file that cannot be opened, which may take a while.
+#[gpui_kit::test]
+async fn m9_2_ac5_a_dialog_that_comes_by_itself_closes_the_menu(cx: &mut TestAppContext) {
+    let (_dir, mut ui) = kept(1_000, cx).await;
+    ui.open_menu("Go");
+    let main = ui.main.clone();
+    ui.act(|window, cx| main.update(cx, |main, cx| main.file_dialog_failed(window, cx)));
+    ui.settle();
+    assert!(ui.open_menus().is_empty(), "a menu is open");
+    assert!(ui.alert().is_some(), "no dialog");
+    ui.press("escape");
+    ui.settle();
+    assert_eq!(ui.alert(), None, "after Escape");
+    assert_moves_a_line(&mut ui, Pane::Upper, "after the dialog");
 }

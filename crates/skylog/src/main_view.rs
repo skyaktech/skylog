@@ -188,8 +188,23 @@ struct MenuRow {
     shown: MenuState,
     /// `Tab::id` of the tab that was in front when it was last drawn.
     tab: u64,
+    /// Whether a dialog was shown then.
+    dialog: bool,
     /// Follows the menus of the app.
     _subscription: Subscription,
+}
+
+impl MenuRow {
+    /// Shows the menus as the app has them. A menu that is open is closed, and
+    /// what had the keys before it gets them back.
+    fn reload(&self, window: &mut Window, cx: &mut App) {
+        if self.focus_handle.contains_focused(window, cx) {
+            window.dispatch_action(Box::new(Cancel), cx);
+        }
+        // Once that is done.
+        let bar = self.bar.clone();
+        cx.defer(move |cx| bar.update(cx, |bar, cx| bar.reload(cx)));
+    }
 }
 
 /// How the session of the window is kept.
@@ -732,6 +747,7 @@ impl MainView {
                 focus_handle: cx.focus_handle(),
                 shown: app::shown_menus(cx),
                 tab: 0,
+                dialog: false,
                 _subscription: app::observe_menus(window, cx, Self::menus_changed),
             }),
             dragged: None,
@@ -749,22 +765,22 @@ impl MainView {
             return;
         };
         row.shown = shown;
-        if row.focus_handle.contains_focused(window, cx) {
-            window.dispatch_action(Box::new(Cancel), cx);
-        }
-        // Once that is done.
-        let bar = row.bar.clone();
-        cx.defer(move |cx| bar.update(cx, |bar, cx| bar.reload(cx)));
+        row.reload(window, cx);
     }
 
-    /// Closes an open menu if the keys go to another tab or to a new log: it would
-    /// give its action, and then the keys, to what had them before.
+    /// Closes an open menu if the keys go to another tab, to a new log or to a
+    /// dialog: it would keep them, or give its action, and then the keys, to what
+    /// had them before.
     fn close_outdated_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let tab = &self.tabs[self.front];
-        let new_log = tab.keys_due && !window.has_active_dialog(cx);
-        if let Some(row) = &mut self.menu_row
-            && (mem::replace(&mut row.tab, tab.id) != tab.id || new_log)
-        {
+        let dialog = window.has_active_dialog(cx);
+        let new_log = tab.keys_due && !dialog;
+        if let Some(row) = &mut self.menu_row {
+            let other_tab = mem::replace(&mut row.tab, tab.id) != tab.id;
+            let new_dialog = !mem::replace(&mut row.dialog, dialog) && dialog;
+            if !(other_tab || new_log || new_dialog) {
+                return;
+            }
             row.bar.update(cx, |bar, cx| bar.reload(cx));
         }
     }
@@ -1437,12 +1453,20 @@ fn render_menu_row(row: &MenuRow, title: SharedString, window: &Window, cx: &App
 
 /// Listens to an action of a menu that gives the keys to something else. A menu
 /// of the window gives them back to what had them only after its action has
-/// come, so `act` runs after that.
+/// come, so `act` runs after that. The key of the action leaves a menu open,
+/// which would take them again: it is closed first.
 fn after_menu<A: Action>(
     act: impl Fn(&mut MainView, &mut Window, &mut Context<MainView>) + Copy + 'static,
     cx: &mut Context<MainView>,
 ) -> impl Fn(&A, &mut Window, &mut App) + 'static {
-    cx.listener(move |_, _: &A, window, cx| cx.defer_in(window, act))
+    cx.listener(move |this, _: &A, window, cx| {
+        if let Some(row) = &this.menu_row
+            && row.focus_handle.contains_focused(window, cx)
+        {
+            row.reload(window, cx);
+        }
+        cx.defer_in(window, act);
+    })
 }
 
 /// Tab `n` of `count` in the bar.
