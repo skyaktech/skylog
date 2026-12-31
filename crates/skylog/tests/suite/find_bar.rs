@@ -439,6 +439,23 @@ async fn ac7_escape_gives_the_keys_to_the_search_pane(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn ac7_escape_with_the_keys_on_a_toggle_or_a_button(cx: &mut TestAppContext) {
+    let (_dir, mut ui) = kept(1_000, cx).await;
+    for (tabs, id) in (1..).zip([REGEX, MATCH_CASE, PREVIOUS, NEXT, CLOSE]) {
+        for pane in [Pane::Lower, Pane::Upper] {
+            find_keep(&mut ui, pane).await;
+            for _ in 0..tabs {
+                ui.press("tab");
+            }
+            let focused = ui.read(|window, _| window.find(id).focused());
+            assert_eq!(focused, Some(true), "{tabs} times Tab: {id} has no keys");
+            ui.press("escape");
+            assert_closed(&mut ui, pane, &format!("Escape on {id}")).await;
+        }
+    }
+}
+
+#[gpui_kit::test]
 async fn ac7_close_with_the_keys_in_the_bar(cx: &mut TestAppContext) {
     let (_dir, mut ui) = kept(1_000, cx).await;
     for pane in [Pane::Lower, Pane::Upper] {
