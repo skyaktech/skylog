@@ -153,7 +153,7 @@ The window has the [tabs of last time](#session), and the files you open, [each 
 | Option-Left, Option-Right | One screen sideways |
 | Cmd-Left, Cmd-Right | Left end, end of the longest line on screen |
 | Cmd-A | Select all lines found so far |
-| Cmd-C | Copy the selection as it is in the file, up to 100 MB |
+| Cmd-C | Copy the selection as it is in the file, up to 100 MB, or 16 MB on Linux with X11 |
 
 On Linux, `Ctrl` is where the table has `Cmd`, and `Alt` where it has `Option`. `F6` also goes to the other pane. The menus are in the window, at its top, and are opened by the mouse.
 

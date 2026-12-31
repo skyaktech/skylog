@@ -39,7 +39,7 @@ use gpui_kit::{
         status_bar::StatusBar,
         v_flex,
     },
-    container_query, div, font, hsla,
+    container_query, deferred, div, font, hsla,
     prelude::*,
     px,
 };
@@ -68,7 +68,7 @@ use crate::{
     highlighters, instance,
     log_view::{
         Highlight, Hits, LeftEnd, LogStyle, LogView, MarginPressed, Place, Pressed, Selecting,
-        Strips,
+        Strips, copy_limit,
     },
     news::News,
     rule_store::Rules,
@@ -106,6 +106,8 @@ const TAB_BAR_HEIGHT: Pixels = px(30.);
 /// smallest window.
 const TAB_MIN_WIDTH: Pixels = px(80.);
 const TAB_MAX_WIDTH: Pixels = px(240.);
+/// Over every dialog, and below what opens over all, as a tooltip.
+const TITLE_BAR_PRIORITY: usize = base::POPUP_PRIORITY - 1;
 /// Shown while `Follow` is on.
 const FOLLOWING: &str = "Following";
 /// Shown where the desktop has no dialog to choose files.
@@ -188,8 +190,23 @@ struct MenuRow {
     shown: MenuState,
     /// `Tab::id` of the tab that was in front when it was last drawn.
     tab: u64,
+    /// Whether a dialog was shown then.
+    dialog: bool,
     /// Follows the menus of the app.
     _subscription: Subscription,
+}
+
+impl MenuRow {
+    /// Shows the menus as the app has them. A menu that is open is closed, and
+    /// what had the keys before it gets them back.
+    fn reload(&self, window: &mut Window, cx: &mut App) {
+        if self.focus_handle.contains_focused(window, cx) {
+            window.dispatch_action(Box::new(Cancel), cx);
+        }
+        // Once that is done.
+        let bar = self.bar.clone();
+        cx.defer(move |cx| bar.update(cx, |bar, cx| bar.reload(cx)));
+    }
 }
 
 /// How the session of the window is kept.
@@ -755,6 +772,7 @@ impl MainView {
                 focus_handle: cx.focus_handle(),
                 shown: app::shown_menus(cx),
                 tab: 0,
+                dialog: false,
                 _subscription: app::observe_menus(window, cx, Self::menus_changed),
             }),
             dragged: None,
@@ -772,22 +790,22 @@ impl MainView {
             return;
         };
         row.shown = shown;
-        if row.focus_handle.contains_focused(window, cx) {
-            window.dispatch_action(Box::new(Cancel), cx);
-        }
-        // Once that is done.
-        let bar = row.bar.clone();
-        cx.defer(move |cx| bar.update(cx, |bar, cx| bar.reload(cx)));
+        row.reload(window, cx);
     }
 
-    /// Closes an open menu if the keys go to another tab or to a new log: it would
-    /// give its action, and then the keys, to what had them before.
+    /// Closes an open menu if the keys go to another tab, to a new log or to a
+    /// dialog: it would keep them, or give its action, and then the keys, to what
+    /// had them before.
     fn close_outdated_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let tab = &self.tabs[self.front];
-        let new_log = tab.keys_due && !window.has_active_dialog(cx);
-        if let Some(row) = &mut self.menu_row
-            && (mem::replace(&mut row.tab, tab.id) != tab.id || new_log)
-        {
+        let dialog = window.has_active_dialog(cx);
+        let new_log = tab.keys_due && !dialog;
+        if let Some(row) = &mut self.menu_row {
+            let other_tab = mem::replace(&mut row.tab, tab.id) != tab.id;
+            let new_dialog = !mem::replace(&mut row.dialog, dialog) && dialog;
+            if !(other_tab || new_log || new_dialog) {
+                return;
+            }
             row.bar.update(cx, |bar, cx| bar.reload(cx));
         }
     }
@@ -1453,14 +1471,27 @@ impl MainView {
 }
 
 /// The row at the top of a window on Linux: the menus, in the title bar if Skylog
-/// draws it.
-fn render_menu_row(row: &MenuRow, title: SharedString, window: &Window, cx: &App) -> AnyElement {
+/// draws it. A dialog covers the window, but not that title bar: as one of the
+/// desktop, it moves and closes the window all the time.
+fn render_menu_row(
+    row: &MenuRow,
+    title: SharedString,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
     let menus = div()
         .track_focus(&row.focus_handle)
         .h_full()
         .min_w_0()
         .child(row.bar.clone());
     if let Decorations::Client { .. } = window.window_decorations() {
+        let dialog = window.has_active_dialog(cx);
+        // The dialog has the keys, so no menu opens.
+        let menus = menus.relative().when(dialog, |menus| {
+            menus
+                .opacity(0.5)
+                .child(div().absolute().inset_0().occlude())
+        });
         // In a box of its own, which gives the buttons their room: the title
         // gets what the menus leave.
         let content = h_flex().absolute().inset_0().gap_3().child(menus).child(
@@ -1469,9 +1500,15 @@ fn render_menu_row(row: &MenuRow, title: SharedString, window: &Window, cx: &App
                 .min_w_0()
                 .child(Label::new(title).text_sm().truncate()),
         );
-        return TitleBar::new()
-            .child(div().relative().flex_1().h_full().child(content))
-            .into_any_element();
+        let bar = TitleBar::new().child(div().relative().flex_1().h_full().child(content));
+        return if dialog {
+            // A press on it is none beside the dialog, which would close that.
+            deferred(div().flex_shrink_0().occlude().child(bar))
+                .with_priority(TITLE_BAR_PRIORITY)
+                .into_any_element()
+        } else {
+            bar.into_any_element()
+        };
     }
     let theme = cx.theme();
     h_flex()
@@ -1489,12 +1526,20 @@ fn render_menu_row(row: &MenuRow, title: SharedString, window: &Window, cx: &App
 
 /// Listens to an action of a menu that gives the keys to something else. A menu
 /// of the window gives them back to what had them only after its action has
-/// come, so `act` runs after that.
+/// come, so `act` runs after that. The key of the action leaves a menu open,
+/// which would take them again: it is closed first.
 fn after_menu<A: Action>(
     act: impl Fn(&mut MainView, &mut Window, &mut Context<MainView>) + Copy + 'static,
     cx: &mut Context<MainView>,
 ) -> impl Fn(&A, &mut Window, &mut App) + 'static {
-    cx.listener(move |_, _: &A, window, cx| cx.defer_in(window, act))
+    cx.listener(move |this, _: &A, window, cx| {
+        if let Some(row) = &this.menu_row
+            && row.focus_handle.contains_focused(window, cx)
+        {
+            row.reload(window, cx);
+        }
+        cx.defer_in(window, act);
+    })
 }
 
 /// Tab `n` of `count` in the bar.
@@ -3913,10 +3958,13 @@ fn subscribe_copy_failed(
 ) -> Subscription {
     cx.subscribe_in(view, window, |_, _, error: &CopyError, window, cx| {
         let reason = match error {
-            CopyError::TooLarge => "The selection is larger than 100 MB.",
-            CopyError::Unreadable => "Some of the lines can no longer be read.",
+            CopyError::TooLarge => {
+                let megabytes = copy_limit(cx.compositor_name()) / 1_000_000;
+                format!("The selection is larger than {megabytes} MB.")
+            }
+            CopyError::Unreadable => "Some of the lines can no longer be read.".into(),
         };
-        alert("Cannot copy".into(), reason.into(), window, cx);
+        alert("Cannot copy".into(), reason, window, cx);
     })
 }
 
