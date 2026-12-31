@@ -23,7 +23,7 @@ use skylog_core::{
 
 use crate::{
     args::{Options, Start},
-    bench, find_bar, fonts, highlighters, instance,
+    bench, find_bar, fonts, go_to_line, highlighters, instance,
     keys::system_key,
     log_view::{self, LogView},
     main_view::MainView,
@@ -201,6 +201,7 @@ pub fn init(cx: &mut App) {
     log_view::bind_keys(cx);
     highlighters::bind_keys(cx);
     find_bar::bind_keys(cx);
+    go_to_line::bind_keys(cx);
     cx.bind_keys([
         system_key("secondary-o", Open, None, cx),
         system_key("secondary-shift-o", OpenInThisTab, None, cx),
