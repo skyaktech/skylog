@@ -115,6 +115,14 @@ impl Trial {
         trial
     }
 
+    /// Like `new`, with only these versions published.
+    #[track_caller]
+    fn with_versions(versions: &[&str]) -> Self {
+        let trial = Self::new();
+        trial.stand_ins.add("curl", &curl(&versions.join(" ")));
+        trial
+    }
+
     /// Like `new`, with a `gh` that fails for `call`, such as `repo clone`.
     #[track_caller]
     fn with_failing(call: &str) -> Self {
@@ -336,6 +344,79 @@ fn m8_5_ac9_the_same_version_again_only_starts_ci() {
     assert_eq!(starts.len(), 2, "{starts:?}");
     for call in &starts {
         assert_starts(call, "1.2.4");
+    }
+}
+
+/// `brew upgrade` takes any other version, and would put everybody back.
+#[test]
+fn an_older_version_does_not_replace_a_newer_one() {
+    // As text, the last one would be the newer.
+    for (newer, older) in [("1.2.4", "1.2.3"), ("2.0.0", "1.9.9"), ("1.10.0", "1.9.0")] {
+        let trial = Trial::with_versions(&[newer, older]);
+        let output = trial.update(&[newer]);
+        assert_eq!(output.status.code(), Some(0), "{newer}: {output:?}");
+        let refs = trial.tap(&["for-each-ref"]);
+
+        let output = trial.update(&[older]);
+        assert_eq!(output.status.code(), Some(1), "{older}: {output:?}");
+        let message = message(&output);
+        for text in [newer, &format!("--back {older}")] {
+            assert!(message.contains(text), "no {text}: {message}");
+        }
+        assert_eq!(trial.tap(&["for-each-ref"]), refs, "{older}: the tap");
+        assert_eq!(trial.starts().len(), 1, "{older}: CI was started");
+    }
+}
+
+#[test]
+fn with_back_an_older_version_replaces_a_newer_one() {
+    let trial = Trial::new();
+    let others = trial.others();
+    let output = trial.update(&["1.2.4"]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let before = trial.newest();
+    let output = trial.update(&["--back", "1.2.3"]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    trial.assert_has("1.2.3", &before, &others);
+    let starts = trial.starts();
+    assert_eq!(starts.len(), 2, "{starts:?}");
+    assert_starts(&starts[1], "1.2.3");
+}
+
+#[test]
+fn versions_are_compared_as_numbers() {
+    for (first, later) in [
+        ("1.9.0", "1.10.0"),
+        ("1.2.9", "1.2.10"),
+        ("9.9.9", "10.0.0"),
+    ] {
+        let trial = Trial::with_versions(&[first, later]);
+        let others = trial.others();
+        let output = trial.update(&[first]);
+        assert_eq!(output.status.code(), Some(0), "{first}: {output:?}");
+        let before = trial.newest();
+        let output = trial.update(&[later]);
+        assert_eq!(output.status.code(), Some(0), "{later}: {output:?}");
+        trial.assert_has(later, &before, &others);
+    }
+}
+
+#[test]
+fn a_cask_without_a_version_to_compare_with_stays() {
+    let trial = Trial::new();
+    let first = trial.home.path().join("first");
+    fs::write(first.join("Casks/skylog.rb"), "cask \"skylog\" do\nend\n").unwrap();
+    trial.git_in(&first, &["add", "."]);
+    trial.git_in(&first, &["commit", "-q", "-m", "another cask"]);
+    let origin = trial.origin();
+    trial.git_in(&first, &["push", "-q", origin.to_str().unwrap(), "main"]);
+    trial.assert_refuses(&["1.2.3"], "no version");
+}
+
+#[test]
+fn another_option_or_back_without_a_version_is_refused() {
+    for args in [&["--back"][..], &["--force", "1.2.3"]] {
+        Trial::new().assert_refuses(args, "--back");
     }
 }
 

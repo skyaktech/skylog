@@ -9,9 +9,34 @@ fail() {
   exit 1
 }
 
+# Whether the version $1 is lower than $2.
+is_older() {
+  local IFS=. i
+  local -a one=($1) other=($2)
+  for i in 0 1 2; do
+    # In base 10, also with a zero in front.
+    if ((10#${one[i]} != 10#${other[i]})); then
+      ((10#${one[i]} < 10#${other[i]}))
+      return
+    fi
+  done
+  return 1
+}
+
+back=
+if [ "${1:-}" = --back ]; then
+  back=yes
+  shift
+fi
 version="${1:-}"
 [ $# -eq 1 ] && [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
-  echo "usage: scripts/update-tap.sh VERSION, which is three numbers, such as 1.2.3" >&2
+  cat >&2 <<'USAGE'
+usage: scripts/update-tap.sh [--back] VERSION
+
+  --back    also puts an older version in place of a newer one, to take back a
+            bad release
+  VERSION   three numbers, such as 1.2.3
+USAGE
   exit 2
 }
 [ "$version" != 0.0.0 ] || fail "0.0.0 is only a trial, and is never published. Take the version of a release."
@@ -30,8 +55,17 @@ tap="$work/tap"
 gh repo clone skyaktech/homebrew-tap "$tap" ||
   fail "the tap skyaktech/homebrew-tap could not be cloned. CONTRIBUTING.md says what this Mac needs for it."
 
+# To Homebrew any other version is an update, also an older one.
+cask="$tap/Casks/skylog.rb"
+if [ -z "$back" ] && [ -e "$cask" ]; then
+  there="$(sed -n 's/^  version "\([0-9]*\.[0-9]*\.[0-9]*\)"$/\1/p' "$cask")"
+  [ -n "$there" ] || fail "Casks/skylog.rb in the tap has no version that this can read. Look at it first."
+  ! is_older "$version" "$there" ||
+    fail "the tap has $there, which is newer, and brew upgrade would put everybody back to $version. To take $there back, run: scripts/update-tap.sh --back $version"
+fi
+
 mkdir -p "$tap/Casks"
-scripts/make-cask.sh "$version" "$work/Skylog.zip" >"$tap/Casks/skylog.rb"
+scripts/make-cask.sh "$version" "$work/Skylog.zip" >"$cask"
 git -C "$tap" add Casks/skylog.rb
 if git -C "$tap" diff --cached --quiet; then
   echo "The tap has $version already."

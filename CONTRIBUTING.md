@@ -111,6 +111,8 @@ For maintainers. A version is three numbers, such as 1.2.3.
 
 If a script stops, it says why and what to do. If `draft-release.sh` stops because CI did not start, the draft is there: start the workflow by hand, with the tag of the draft. If `update-tap.sh` does, the tap has the version: start its workflow by hand, with the version, or run the script again.
 
+`update-tap.sh` refuses a version older than the one in the tap, since `brew upgrade` would put everybody back to it. If that is what you want, because a release is bad, run `scripts/update-tap.sh --back 1.2.2` with the version to go back to.
+
 ### Before publishing a draft
 
 - The run of CI for this tag has passed. Its screenshots, kept with the run, show a window with `hello.log`: for the download after the usual question of macOS, whether to open an app from the Internet, and for Homebrew, there also after an update.
