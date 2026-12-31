@@ -28,7 +28,7 @@ use skylog_core::{
     ticks::{self, Lines},
 };
 
-use crate::keys::system_key;
+use crate::keys::{copies_in_a_field, system_key};
 
 actions!(
     log_view,
@@ -253,7 +253,8 @@ struct SelectionDrag {
     on_text: bool,
 }
 
-/// Which Cmd-C was pressed last, in the whole app. Only that one copies.
+/// Which Cmd-C was pressed last, in the whole app. Only that one copies. One in
+/// a text field counts while a log is being copied.
 #[derive(Default)]
 struct LatestCopy(u64);
 
@@ -1372,6 +1373,14 @@ impl LogView {
         latest.0 += 1;
         let this_copy = latest.0;
         let is_latest = move |cx: &App| cx.global::<LatestCopy>().0 == this_copy;
+        // A key that copies or cuts in a text field counts, too. If nothing is
+        // selected there, no action is told. The clipboard itself is not
+        // looked at: reading it can wait for another app.
+        let in_fields = cx.observe_keystrokes(|_, event, _, cx| {
+            if copies_in_a_field(event) {
+                cx.default_global::<LatestCopy>().0 += 1;
+            }
+        });
         // Kept until copying is done, so that a failure is still told when
         // another log is shown meanwhile.
         let view = cx.entity();
@@ -1400,6 +1409,7 @@ impl LogView {
                     Err(error) => view.update(cx, |_, cx| cx.emit(error)),
                 }
             });
+            drop(in_fields);
         })
         .detach();
     }

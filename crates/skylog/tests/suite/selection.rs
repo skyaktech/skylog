@@ -30,7 +30,9 @@ use gpui_kit::{
     MouseMoveEvent, MouseUpEvent, OwnedMenuItem, ParentElement as _, Pixels, Point, Render, Role,
     ScrollDelta, Styled as _, TestAppContext, Window,
     base::{Root, test_support::texts},
-    black, div, font, point, px, size,
+    black,
+    component::input::{Input, InputState},
+    div, font, point, px, size,
     test::{TestAppContextExt as _, TestEventExt as _, TestQueryExt as _, TestWindowExt as _},
 };
 use skylog::{
@@ -1551,6 +1553,68 @@ fn ac17_only_the_later_of_two_cmd_c_counts(cx: &mut TestAppContext) {
     thread::sleep(Duration::from_millis(200));
     pane.frames(60);
     assert_eq!(pane.clipboard(), Some(expected));
+}
+
+/// A window with nothing but a text field.
+struct Field {
+    input: Entity<InputState>,
+}
+
+impl Render for Field {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(Input::new(&self.input))
+    }
+}
+
+/// Copies all of a log, then presses `keys` in a field with the text `typed`
+/// before that is done. Returns what the clipboard has once it is done.
+fn copy_then_press_in_a_field(keys: &[&str], cx: &mut TestAppContext) -> Option<String> {
+    let log = SyntheticLog::new(100_000);
+    let mut pane = Pane::new(log, cx);
+    pane.set_clipboard(SENTINEL);
+    let field = pane.cx.open_window(size(px(300.), px(100.)), |window, cx| {
+        let input = cx.new(|cx| InputState::new(window, cx));
+        input.update(cx, |input, cx| {
+            input.set_value("typed", window, cx);
+            input.focus(window, cx);
+        });
+        let host = cx.new(|_| Field { input });
+        Root::new(host, window, cx)
+    });
+    pane.press("secondary-a");
+    pane.press("secondary-c");
+    for key in keys {
+        pane.cx
+            .update_window(field.into(), |_, window, cx| {
+                window.render_frame(cx);
+                window.press(key, cx);
+            })
+            .expect("the window with the field is open");
+    }
+    // Copying holds the lines it reads until it is done or gives up.
+    let copied = Rc::downgrade(&pane.source);
+    pane.set_source(SyntheticLog::new(1));
+    pane.wait_until("copying to end", |_| copied.strong_count() == 0);
+    pane.clipboard()
+}
+
+#[gpui_kit::test]
+fn ac17_a_later_copy_in_a_text_field_counts(cx: &mut TestAppContext) {
+    let clipboard = copy_then_press_in_a_field(&["secondary-a", "secondary-c"], cx);
+    assert_eq!(clipboard.map(|text| text.len()), Some("typed".len()));
+}
+
+#[gpui_kit::test]
+fn ac17_a_later_cut_in_a_text_field_counts(cx: &mut TestAppContext) {
+    let clipboard = copy_then_press_in_a_field(&["secondary-a", "secondary-x"], cx);
+    assert_eq!(clipboard.map(|text| text.len()), Some("typed".len()));
+}
+
+/// It copies nothing, so the one before is still the last.
+#[gpui_kit::test]
+fn ac17_cmd_c_in_a_text_field_with_nothing_selected_does_not_count(cx: &mut TestAppContext) {
+    let clipboard = copy_then_press_in_a_field(&["secondary-c"], cx).expect("a text");
+    assert!(clipboard.len() > 1_000_000, "{} bytes", clipboard.len());
 }
 
 // AC-19
