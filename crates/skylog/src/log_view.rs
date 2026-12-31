@@ -180,6 +180,9 @@ pub struct LogView {
     /// [`LogView::show_at`], [`LogView::put_back`] or by fitting the position
     /// to a new size.
     moves: u64,
+    /// How often its position, its sideways position or its selection changed
+    /// in a way that `moves` may not count.
+    shifts: u64,
 }
 
 /// A selection as it is made: from what the first press selected to what
@@ -487,6 +490,7 @@ impl LogView {
             auto_scroll: None,
             kept_at_end: false,
             moves: 0,
+            shifts: 0,
         }
     }
 
@@ -500,6 +504,12 @@ impl LogView {
     /// [`LogView::set_source`] or by fitting the position to a new size.
     pub fn moves(&self) -> u64 {
         self.moves
+    }
+
+    /// Changes whenever its position, its sideways position or its selection
+    /// does, for whatever reason. A click that selects nothing counts, too.
+    pub(crate) fn changes(&self) -> (u64, u64) {
+        (self.moves, self.shifts)
     }
 
     /// Shows other lines at `position`, or the nearest one in range for the
@@ -517,7 +527,7 @@ impl LogView {
         self.wanted = Some(position);
         self.fit(position);
         self.on_screen = self.corner();
-        self.selecting = selecting;
+        self.replace_selecting(selecting);
         cx.notify();
     }
 
@@ -544,11 +554,24 @@ impl LogView {
     /// Goes to the end if it is kept there, or else to `position`, or to the
     /// nearest one in range.
     fn fit(&mut self, position: ScrollPosition) {
-        self.position = if self.kept_at_end {
+        let position = if self.kept_at_end {
             self.viewport.end()
         } else {
             self.viewport.clamp(position)
         };
+        if position != self.position {
+            self.position = position;
+            self.shifts += 1;
+        }
+    }
+
+    /// Takes another selection, which counts as no move.
+    fn replace_selecting(&mut self, selecting: Option<Selecting>) {
+        let range = |selecting: &Option<Selecting>| selecting.as_ref().map(Selecting::range);
+        if range(&selecting) != range(&self.selecting) {
+            self.shifts += 1;
+        }
+        self.selecting = selecting;
     }
 
     /// Where it is and how its selection was made.
@@ -572,7 +595,7 @@ impl LogView {
         self.wanted = None;
         self.fit(place.position);
         self.on_screen = self.corner();
-        self.selecting = place.selecting;
+        self.replace_selecting(place.selecting);
         cx.notify();
         true
     }
@@ -879,6 +902,7 @@ impl LogView {
     fn set_column(&mut self, position: ColumnPosition, cx: &mut Context<Self>) {
         if position != self.column {
             self.column = position;
+            self.shifts += 1;
             cx.notify();
         }
     }
