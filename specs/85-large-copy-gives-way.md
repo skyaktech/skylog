@@ -1,7 +1,7 @@
 ---
 id: 85
 title: A large copy gives way to what is copied after it, from a menu or in another app
-status: approved     # draft | approved | implemented
+status: implemented  # draft | approved | implemented
 ui: false            # true = user-facing change, QA step runs
 risk: low            # low | medium | high (informs who merges, and how carefully)
 source: https://github.com/skyaktech/skylog/issues/85
