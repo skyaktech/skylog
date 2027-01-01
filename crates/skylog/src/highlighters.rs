@@ -24,7 +24,7 @@ use gpui_kit::{
 use skylog_core::rules::{MAX_RULES, Rule, RuleColor};
 
 use crate::{
-    filter_bar::{paste, toggle},
+    filter_bar::{count_copies, paste, toggle},
     rule_store::{self, Rules},
 };
 
@@ -359,7 +359,7 @@ impl Form {
                 h_flex()
                     .gap_1()
                     .child(on)
-                    .child(div().flex_1().min_w_0().ml_1().child(field))
+                    .child(count_copies(div()).flex_1().min_w_0().ml_1().child(field))
                     .child(up)
                     .child(down)
                     .child(remove),

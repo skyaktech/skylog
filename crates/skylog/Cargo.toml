@@ -18,6 +18,11 @@ gpui-kit.workspace = true
 rustix.workspace = true
 skylog-core.workspace = true
 
+# The change count of the clipboard, which gpui does not tell. gpui brings this
+# version anyway.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSPasteboard"] }
+
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["bench-support"] }

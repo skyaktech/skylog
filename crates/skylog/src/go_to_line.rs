@@ -9,10 +9,11 @@ use gpui_kit::{
         label::Label,
         v_flex,
     },
+    div,
     prelude::*,
 };
 
-use crate::status;
+use crate::{filter_bar::count_copies, status};
 
 /// The title of the dialog.
 pub const TITLE: &str = "Go to Line";
@@ -129,7 +130,7 @@ impl Render for Form {
         v_flex()
             .gap_2()
             .child(Label::new(FIELD))
-            .child(Input::new(&self.input).aria_label(FIELD))
+            .child(count_copies(div()).child(Input::new(&self.input).aria_label(FIELD)))
             .when_some(self.message.clone(), |form, message| {
                 form.child(Label::new(message).text_color(danger))
             })
