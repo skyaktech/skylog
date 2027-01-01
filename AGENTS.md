@@ -22,7 +22,7 @@
 | types | `cargo clippy --workspace --locked -- -D warnings` |
 | test | `cargo test --workspace --locked` |
 
-`.skymill/gates.sh` runs these four. No workflow does. `scripts/confirm-gates.sh` runs it for a commit that is pushed and tells GitHub the result, as the check `gates/linux` or `gates/macos`. An agent may run it, on the machine it is on. What the tests need on Linux is in [CONTRIBUTING.md](CONTRIBUTING.md#build-and-check).
+`.skymill/gates.sh` runs these four. No workflow does. `scripts/confirm-gates.sh` runs it for a commit that is pushed and tells GitHub the result, as the check `gates/linux` or `gates/macos`. An agent may run it, on the machine it is on. `scripts/confirm-gates-in-docker.sh [BRANCH]` does it for Linux on any machine with Docker, as a Mac: in a container of Ubuntu 24.04, for the newest commit that GitHub has of the branch, with the login of `gh` on that machine. An agent may run it. What the tests need on Linux is in [CONTRIBUTING.md](CONTRIBUTING.md#build-and-check).
 
 `types` leaves out tests on purpose: tests written before their feature do not compile yet, and must not fail that stage. Run `cargo clippy --workspace --all-targets -- -D warnings` by hand before a commit.
 

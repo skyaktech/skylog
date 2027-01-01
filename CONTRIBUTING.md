@@ -53,6 +53,14 @@ git fetch && git switch --detach origin/BRANCH && scripts/confirm-gates.sh
 
 It runs `.skymill/gates.sh` for the newest commit of the branch and tells GitHub the result, in the name of whoever is logged in with [gh](https://cli.github.com). The pull request then shows the check `gates/macos` from the Mac and `gates/linux` from the Linux machine. A new commit needs both again. Nothing on GitHub asks for them: whoever merges looks whether they are there.
 
+Without a Linux machine, a machine with Docker does it, as a Mac:
+
+```sh
+scripts/confirm-gates-in-docker.sh BRANCH
+```
+
+It runs `scripts/confirm-gates.sh` in a container of Ubuntu 24.04, in a clone of its own, and gives the container your login of `gh`. The first run builds the image and all of Skylog. What is built stays in the Docker volume `skylog-confirm-gates`.
+
 Bigger changes start from a spec in the folder `specs`, which says what is wanted and how it is tested. Maintainers build them with [skymill](https://github.com/skyaktech/skymill). You don't need it for a pull request.
 
 By contributing, you agree that your work is under the [MIT license](LICENSE).
