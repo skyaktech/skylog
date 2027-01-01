@@ -342,8 +342,8 @@ async fn ac7_down_and_page_down_scroll_the_pane_that_got_the_keys(cx: &mut TestA
 #[gpui_kit::test]
 async fn ac8_getting_the_keys_moves_and_selects_nothing(cx: &mut TestAppContext) {
     let (_dir, mut ui) = wide_kept(1_000, cx).await;
+    let number = ui.numbers_in(Pane::Lower)[3];
     for pane in [Pane::Lower, Pane::Upper] {
-        let number = ui.numbers_in(pane)[3];
         ui.double_click_in(pane, number, 2);
     }
     for (pane, line, column) in [(Pane::Upper, 300, 20), (Pane::Lower, 100, 35)] {
