@@ -137,6 +137,7 @@ pub fn run(mut options: Options) -> ExitCode {
     application.run(move |cx| {
         init(cx);
         watch_files(FollowOptions::default(), cx);
+        watch_clipboard(clipboard_count, cx);
         // A generated log is for measuring and trying: without the rules of
         // the user, and nothing that is done there gets into their file.
         let generated = matches!(options.start, Start::Generated { .. });
@@ -193,6 +194,38 @@ pub fn watch_files(options: FollowOptions, cx: &mut App) {
 pub(crate) fn watch_options(cx: &App) -> Option<FollowOptions> {
     cx.try_global::<Watching>()
         .map(|watching| watching.0.clone())
+}
+
+/// What gives the change count of the clipboard.
+struct ClipboardCount(Box<dyn Fn() -> Option<u64>>);
+
+impl Global for ClipboardCount {}
+
+/// From now on a copy from a log asks `count` for the change count of the
+/// clipboard: a number that is another one after each change of the
+/// clipboard, by any app. `None`: not known. Without this call nothing is
+/// asked.
+pub fn watch_clipboard(count: impl Fn() -> Option<u64> + 'static, cx: &mut App) {
+    cx.set_global(ClipboardCount(Box::new(count)));
+}
+
+/// The change count of the clipboard, if [`watch_clipboard`] was called and it
+/// is known.
+pub(crate) fn watched_clipboard_count(cx: &App) -> Option<u64> {
+    cx.try_global::<ClipboardCount>()
+        .and_then(|count| (count.0)())
+}
+
+/// The change count that the system gives: on macOS that of the general
+/// pasteboard, on Linux `None`.
+pub fn clipboard_count() -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    {
+        let count = objc2_app_kit::NSPasteboard::generalPasteboard().changeCount();
+        u64::try_from(count).ok()
+    }
+    #[cfg(not(target_os = "macos"))]
+    None
 }
 
 /// Sets up keys, menu and theme. Call once, before [`open`].

@@ -28,7 +28,10 @@ use skylog_core::{
     ticks::{self, Lines},
 };
 
-use crate::keys::{copies_in_a_field, system_key};
+use crate::{
+    app::watched_clipboard_count,
+    keys::{copies_in_a_field, system_key},
+};
 
 actions!(
     log_view,
@@ -271,12 +274,23 @@ struct SelectionDrag {
     on_text: bool,
 }
 
-/// Which Cmd-C was pressed last, in the whole app. Only that one copies. One in
-/// a text field counts while a log is being copied.
+/// Which copy came last, in the whole app. Only that one copies. One in a text
+/// field counts while a log is being copied.
 #[derive(Default)]
 struct LatestCopy(u64);
 
 impl Global for LatestCopy {}
+
+/// Something is copied in a text field: a copy from a log that runs gives way.
+pub(crate) fn count_copy(cx: &mut App) {
+    cx.default_global::<LatestCopy>().0 += 1;
+}
+
+/// Takes the last [`count_copy`] back, as nothing was copied. Only in the same
+/// dispatch of an action, before anything else can count.
+pub(crate) fn uncount_copy(cx: &mut App) {
+    cx.default_global::<LatestCopy>().0 -= 1;
+}
 
 /// Ticks, and what they were computed for.
 struct Placed {
@@ -1407,7 +1421,7 @@ impl LogView {
     }
 
     /// Puts the selected text on the clipboard. It is taken a piece at a
-    /// time, and only if no other Cmd-C came meanwhile.
+    /// time, and only if nothing else was copied meanwhile.
     fn copy(&mut self, cx: &mut Context<Self>) {
         let Some(range) = self.selection() else {
             return;
@@ -1417,13 +1431,22 @@ impl LogView {
         let latest = cx.default_global::<LatestCopy>();
         latest.0 += 1;
         let this_copy = latest.0;
-        let is_latest = move |cx: &App| cx.global::<LatestCopy>().0 == this_copy;
+        let count = watched_clipboard_count(cx);
+        // Another app may have copied, which only the change count tells. The
+        // clipboard itself is not looked at: reading it can wait for another
+        // app.
+        let is_latest = move |cx: &App| {
+            cx.global::<LatestCopy>().0 == this_copy
+                && count
+                    .zip(watched_clipboard_count(cx))
+                    .is_none_or(|(before, now)| before == now)
+        };
         // A key that copies or cuts in a text field counts, too. If nothing is
-        // selected there, no action is told. The clipboard itself is not
-        // looked at: reading it can wait for another app.
+        // selected there, no action is told. What comes without a key is
+        // counted by the element around the field.
         let in_fields = cx.observe_keystrokes(|_, event, _, cx| {
             if copies_in_a_field(event) {
-                cx.default_global::<LatestCopy>().0 += 1;
+                count_copy(cx);
             }
         });
         // Kept until copying is done, so that a failure is still told when

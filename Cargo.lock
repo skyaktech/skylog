@@ -6706,6 +6706,7 @@ dependencies = [
  "gpui",
  "gpui-kit",
  "gpui_platform",
+ "objc2-app-kit 0.3.2",
  "rustix",
  "skylog-core",
  "tempfile",
