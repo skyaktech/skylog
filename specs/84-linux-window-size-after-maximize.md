@@ -1,7 +1,7 @@
 ---
 id: 84
 title: Linux restores the window size from before maximization
-status: approved
+status: implemented
 ui: false
 risk: low
 source: https://github.com/skyaktech/skylog/issues/84
