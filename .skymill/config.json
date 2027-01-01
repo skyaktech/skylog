@@ -9,14 +9,14 @@
       "efficient": "sonnet"
     },
     "opencode": {
-      "frontier": "claude-agent/claude-fable-5-2",
-      "advanced": "claude-agent/opus",
-      "efficient": "claude-agent/sonnet"
+      "frontier": "openai/gpt-6.3-astra",
+      "advanced": "openai/gpt-6.3-astra",
+      "efficient": "openai/gpt-6.2-sol"
     },
     "codex": {
-      "frontier": "gpt-6.2-astra",
-      "advanced": "gpt-6.2-sol",
-      "efficient": "gpt-6.1-terra"
+      "frontier": "gpt-6.3-astra",
+      "advanced": "gpt-6.3-astra",
+      "efficient": "gpt-6.2-sol"
     }
   },
   "roles": {
