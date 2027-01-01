@@ -22,9 +22,9 @@ use std::{
 
 use gpui_kit::{
     Action, AnyElement, App, AppContext as _, ClickEvent, Context, Decorations, DispatchPhase,
-    DragMoveEvent, Entity, ExternalPaths, FocusHandle, Focusable, Hsla, IntoElement, MouseButton,
-    MouseDownEvent, MouseUpEvent, PathPromptOptions, Pixels, Render, ScrollHandle, SharedString,
-    Subscription, Task, TestSupportExt as _, WeakEntity, Window, WindowId,
+    DragMoveEvent, Entity, ExternalPaths, FocusHandle, Focusable, Hsla, IntoElement, KeyBinding,
+    MouseButton, MouseDownEvent, MouseUpEvent, PathPromptOptions, Pixels, Render, ScrollHandle,
+    SharedString, Subscription, Task, TestSupportExt as _, WeakEntity, Window, WindowId,
     base::{self, actions::Cancel},
     canvas,
     component::{
@@ -33,6 +33,7 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         dialog::{Confirm, DialogClose, DialogFooter, DialogId},
         h_flex,
+        input::Escape,
         label::Label,
         menu::AppMenuBar,
         resizable::{ResizableState, resizable_panel, v_resizable},
@@ -152,6 +153,13 @@ const FROM_END: &str = "Continued from the end";
 const NOT_FOUND: &str = "Not found";
 const NOT_FOUND_SO_FAR: &str = "Not found so far";
 const UNREADABLE: &str = "Some lines can no longer be read";
+/// The key context of the bar of tabs.
+const TAB_BAR_CONTEXT: &str = "TabBar";
+
+/// Registers the keys of the bar of tabs. Call once at startup.
+pub(crate) fn bind_keys(cx: &mut App) {
+    cx.bind_keys([KeyBinding::new("escape", Escape, Some(TAB_BAR_CONTEXT))]);
+}
 
 pub struct MainView {
     focus_handle: FocusHandle,
@@ -1479,8 +1487,12 @@ impl MainView {
         div()
             .id(TAB_BAR)
             .test_support()
+            .key_context(TAB_BAR_CONTEXT)
             // A press gives the keys to a pane, not to the bar.
             .capture_any_mouse_down(|_, window, _| window.prevent_default())
+            .on_action(cx.listener(|this, _: &Escape, window, cx| {
+                this.front_mut().focus_last_pane(window, cx);
+            }))
             .flex_shrink_0()
             .w_full()
             .h(TAB_BAR_HEIGHT)
