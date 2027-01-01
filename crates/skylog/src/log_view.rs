@@ -493,7 +493,8 @@ impl LogView {
             wanted: None,
             viewport,
             column: ColumnPosition::default(),
-            focus_handle: cx.focus_handle(),
+            // Tab gives it the keys, too.
+            focus_handle: cx.focus_handle().tab_stop(true),
             grabbed: None,
             sideways: Sideways::default(),
             frame: None,

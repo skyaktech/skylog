@@ -27,7 +27,7 @@ use crate::{
     bench, filter_bar, find_bar, fonts, go_to_line, highlighters, instance,
     keys::system_key,
     log_view::{self, LogView},
-    main_view::MainView,
+    main_view::{self, MainView},
     open_files, rule_store, session_store,
 };
 
@@ -240,6 +240,7 @@ pub fn init(cx: &mut App) {
     filter_bar::bind_keys(cx);
     find_bar::bind_keys(cx);
     go_to_line::bind_keys(cx);
+    main_view::bind_keys(cx);
     cx.bind_keys([
         system_key("secondary-o", Open, None, cx),
         system_key("secondary-shift-o", OpenInThisTab, None, cx),

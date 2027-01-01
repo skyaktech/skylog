@@ -149,6 +149,7 @@ mod split_sync;
 mod split_ui;
 mod status;
 mod status_searching;
+mod tab_order;
 mod tabs_bar;
 mod tabs_behind;
 mod tabs_close;

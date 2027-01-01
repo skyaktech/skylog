@@ -131,6 +131,8 @@ The window has the [tabs of last time](#session), and the files you open, [each 
 | Cmd-W | Close the tab, and the window with the last one |
 | Cmd-Shift-], Cmd-Shift-[ | Go to the next tab, the previous one. Ctrl-Tab and Ctrl-Shift-Tab do the same |
 | Cmd-1 to Cmd-8, Cmd-9 | Go to the tab at that place, to the last one |
+| Tab, Shift-Tab | Go to the next, the previous of these: the tabs, the filter bar with its buttons and chips, each pane, the find bar with its buttons |
+| Escape | On the bar of tabs: go back to the log |
 | Cmd-L | Go to a line by its number, and select it |
 | Cmd-Option-F | Type a filter |
 | Enter, Shift-Enter | In the filter field: add a chip that includes, or excludes, the lines it matches |
