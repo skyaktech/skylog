@@ -1,7 +1,7 @@
 ---
 id: 95
 title: The change count of the clipboard is unknown where macOS gives no pasteboard
-status: approved     # draft | approved | implemented
+status: implemented     # draft | approved | implemented
 ui: false            # true = user-facing change, QA step runs
 risk: low            # low | medium | high (informs who merges, and how carefully)
 source: https://github.com/skyaktech/skylog/issues/95
