@@ -1,7 +1,7 @@
 ---
 id: 92
 title: Cut with nothing selected leaves a pending log copy alone
-status: approved
+status: implemented
 ui: false
 risk: low
 source: https://github.com/skyaktech/skylog/issues/92
