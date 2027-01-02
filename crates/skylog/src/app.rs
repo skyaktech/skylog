@@ -235,12 +235,31 @@ pub(crate) fn watched_clipboard_count(cx: &App) -> Option<u64> {
 }
 
 /// The change count that the system gives: on macOS that of the general
-/// pasteboard, on Linux `None`.
+/// pasteboard, on Linux `None`. macOS gives no pasteboard to some processes,
+/// as to one in a sandbox or of a user without a desktop: `None` there too.
 pub fn clipboard_count() -> Option<u64> {
     #[cfg(target_os = "macos")]
     {
-        let count = objc2_app_kit::NSPasteboard::generalPasteboard().changeCount();
-        u64::try_from(count).ok()
+        use std::{
+            panic,
+            sync::{Mutex, PoisonError},
+        };
+
+        /// Whether this process was found to have no pasteboard. It does not
+        /// get one later.
+        static MISSING: Mutex<bool> = Mutex::new(false);
+
+        // Held while the system is asked, so that only one thread can panic.
+        let mut missing = MISSING.lock().unwrap_or_else(PoisonError::into_inner);
+        if *missing {
+            return None;
+        }
+        // `objc2-app-kit` panics where there is no pasteboard, and writes that
+        // to stderr each time.
+        let count =
+            panic::catch_unwind(|| objc2_app_kit::NSPasteboard::generalPasteboard().changeCount());
+        *missing = count.is_err();
+        u64::try_from(count.ok()?).ok()
     }
     #[cfg(not(target_os = "macos"))]
     None
