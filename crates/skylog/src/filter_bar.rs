@@ -32,7 +32,7 @@ use skylog_core::{
     session::ChipSession,
 };
 
-use crate::log_view;
+use crate::{keys::CUT_CONTEXT, log_view};
 
 /// The element ids.
 pub const BAR: &str = "filter-bar";
@@ -730,30 +730,33 @@ pub(crate) fn toggle(id: &'static str, label: &'static str, on: bool, cx: &App) 
         })
 }
 
-/// Lets `Copy` and `Cut` in the field that is put in `around` count as a later
-/// copy, also without a key, as from the menu of the field. A field passes the
-/// action on if it copied nothing: then it does not count.
-pub(crate) fn count_copies(around: Div) -> Div {
-    fn take_back(cx: &mut App) {
-        log_view::uncount_copy(cx);
-        cx.propagate();
-    }
-    around
+/// Counts copies even from the menu of the field. With nothing selected the
+/// field passes `Copy` on, but consumes `Cut`, so check before it runs.
+pub(crate) fn count_copies(input: &Entity<InputState>) -> Div {
+    let input = input.clone();
+    div()
+        .key_context(CUT_CONTEXT)
         .capture_action(|_: &input::Copy, _, cx| log_view::count_copy(cx))
-        .capture_action(|_: &input::Cut, _, cx| log_view::count_copy(cx))
-        .on_action(|_: &input::Copy, _, cx| take_back(cx))
-        .on_action(|_: &input::Cut, _, cx| take_back(cx))
+        .capture_action(move |_: &input::Cut, _, cx| {
+            if input.read(cx).is_copyable() {
+                log_view::count_copy(cx);
+            }
+        })
+        .on_action(|_: &input::Copy, _, cx| {
+            log_view::uncount_copy(cx);
+            cx.propagate();
+        })
 }
 
 /// The element around a field. `Copy` and `Select All` of the menu `Edit` are
 /// those of the log: here they do in the field what its keys do. A menu of the
 /// window gives the keys back only after its action has come, so that runs
 /// later.
-pub(crate) fn around_field(field: Input) -> Div {
+pub(crate) fn around_field(input: &Entity<InputState>, field: Input) -> Div {
     let later = |action: Box<dyn Action>, window: &mut Window, cx: &mut App| {
         window.defer(cx, |window, cx| window.dispatch_action(action, cx));
     };
-    count_copies(div())
+    count_copies(input)
         .flex_1()
         .on_action(move |_: &log_view::Copy, window, cx| later(Box::new(input::Copy), window, cx))
         .on_action(move |_: &log_view::SelectAll, window, cx| {
@@ -838,7 +841,7 @@ impl Render for FilterBar {
                 h_flex()
                     .flex_shrink_0()
                     .gap_1()
-                    .child(around_field(field).min_w_0())
+                    .child(around_field(&self.input, field).min_w_0())
                     .child(
                         h_flex()
                             .id("filter-controls")

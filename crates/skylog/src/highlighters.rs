@@ -359,7 +359,7 @@ impl Form {
                 h_flex()
                     .gap_1()
                     .child(on)
-                    .child(count_copies(div()).flex_1().min_w_0().ml_1().child(field))
+                    .child(count_copies(input).flex_1().min_w_0().ml_1().child(field))
                     .child(up)
                     .child(down)
                     .child(remove),
