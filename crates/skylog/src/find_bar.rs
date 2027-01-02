@@ -244,7 +244,7 @@ impl Render for FindBar {
             .border_color(border)
             .bg(background)
             .on_action(cx.listener(|_, _: &Escape, _, cx| cx.emit(FindEvent::Close)))
-            .child(around_field(field).min_w(px(FIELD_MIN_WIDTH)))
+            .child(around_field(&self.input, field).min_w(px(FIELD_MIN_WIDTH)))
             .child(
                 controls("find-controls")
                     .child(regex)

@@ -173,7 +173,7 @@ A click in the margin, left of the line numbers, selects nothing: it [marks the 
 
 Dragging above, below or beside the text scrolls the log, faster the further away the pointer is. Copy, Select All and the items to find are in the Edit menu, too, and Go to Line and Follow in the Go menu.
 
-Copying many lines can take some seconds. It gives way to what is copied after it: in Skylog, and on macOS in any other app. On Linux, what another app copies meanwhile is replaced when the copy is done.
+Copying many lines can take some seconds. It gives way to what is copied after it: in Skylog, and on macOS in any other app. Pressing Cmd-X with nothing selected in a field lets the copy finish. On Linux, what another app copies meanwhile is replaced when the copy is done.
 
 ## Tabs
 

@@ -1442,9 +1442,9 @@ impl LogView {
                     .zip(watched_clipboard_count(cx))
                     .is_none_or(|(before, now)| before == now)
         };
-        // A key that copies or cuts in a text field counts, too. If nothing is
-        // selected there, no action is told. What comes without a key is
-        // counted by the element around the field.
+        // Count keys even in a field on its own. Unlike Copy, Cut is reported
+        // even with nothing selected. Skylog's fields count it themselves
+        // while the selection is still there.
         let in_fields = cx.observe_keystrokes(|_, event, _, cx| {
             if copies_in_a_field(event) {
                 count_copy(cx);

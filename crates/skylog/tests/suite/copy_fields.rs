@@ -4,6 +4,8 @@
 //!
 //! The menu of a field is one of the system, which no test can click. The
 //! tests send the actions that its items send.
+//!
+//! Spec 92 exercises Cmd-X itself, including when the menu disables Cut.
 
 use gpui_kit::{Role, TestAppContext, component::input, test::TestQueryExt as _};
 use skylog::highlighters::PATTERN;
@@ -34,12 +36,17 @@ async fn selected_in_find(cx: &mut TestAppContext) -> Ui {
     ui
 }
 
-/// The same in the field of the filter bar.
-async fn selected_in_filter(cx: &mut TestAppContext) -> Ui {
+/// The cursor is at the end of `typed` in the filter bar.
+async fn typed_in_filter(cx: &mut TestAppContext) -> Ui {
     let mut ui = large_copy(cx).await;
     ui.focus_field();
     ui.type_text("typed");
     assert_eq!(ui.field(), "typed");
+    ui
+}
+
+async fn selected_in_filter(cx: &mut TestAppContext) -> Ui {
+    let mut ui = typed_in_filter(cx).await;
     ui.press("secondary-a");
     ui
 }
@@ -51,8 +58,8 @@ fn go_to_line_text(ui: &mut Ui) -> String {
     field.expect("no field of `Go to Line`").0
 }
 
-/// The same in the field of `Go to Line`, with `123`.
-async fn selected_in_go_to_line(cx: &mut TestAppContext) -> Ui {
+/// The cursor is at the end of `123` in `Go to Line`.
+async fn typed_in_go_to_line(cx: &mut TestAppContext) -> Ui {
     let mut ui = large_copy(cx).await;
     ui.press("secondary-l");
     for _ in 0..FRAMES {
@@ -67,12 +74,17 @@ async fn selected_in_go_to_line(cx: &mut TestAppContext) -> Ui {
     assert!(shown, "Cmd-L shows no dialog");
     ui.type_text("123");
     assert_eq!(go_to_line_text(&mut ui), "123");
+    ui
+}
+
+async fn selected_in_go_to_line(cx: &mut TestAppContext) -> Ui {
+    let mut ui = typed_in_go_to_line(cx).await;
     ui.press("secondary-a");
     ui
 }
 
-/// The same in the pattern of a rule of `Highlighters`.
-async fn selected_in_pattern(cx: &mut TestAppContext) -> Ui {
+/// The cursor is at the end of `typed` in a pattern of `Highlighters`.
+async fn typed_in_pattern(cx: &mut TestAppContext) -> Ui {
     let mut ui = log_of(LINES, cx).await;
     ui.set_rules(&[rule("", RuleColor::Red)]);
     ui.settle();
@@ -86,6 +98,11 @@ async fn selected_in_pattern(cx: &mut TestAppContext) -> Ui {
     assert!(ui.pattern_focused(0), "a click gave the pattern no keys");
     ui.type_text("typed");
     assert_eq!(ui.rules()[0].text, "typed");
+    ui
+}
+
+async fn selected_in_pattern(cx: &mut TestAppContext) -> Ui {
+    let mut ui = typed_in_pattern(cx).await;
     ui.press("secondary-a");
     ui
 }
@@ -228,4 +245,97 @@ async fn ac7_a_copy_from_the_log_after_such_a_step_lands(cx: &mut TestAppContext
     assert_eq!(ui.clipboard(), "typed", "before the second Cmd-C");
     ui.press("secondary-c");
     ui.assert_lands();
+}
+
+// Spec 92
+
+fn cut_in_empty_find(ui: &mut Ui) {
+    ui.open_find();
+    assert_eq!(ui.find_text(), "");
+    ui.assert_still_runs();
+    ui.press("secondary-x");
+    assert_eq!(ui.find_text(), "");
+    assert_eq!(ui.clipboard(), BEFORE);
+}
+
+#[gpui_kit::test]
+async fn ac1_cmd_x_in_empty_find_keeps_the_copy(cx: &mut TestAppContext) {
+    let mut ui = large_copy(cx).await;
+    cut_in_empty_find(&mut ui);
+    ui.assert_lands();
+}
+
+#[gpui_kit::test]
+async fn ac2_cmd_x_at_the_end_of_find_keeps_the_copy(cx: &mut TestAppContext) {
+    let mut ui = typed_in_find(cx).await;
+    assert!(ui.find_focused());
+    ui.assert_still_runs();
+    ui.press("secondary-x");
+    assert_eq!(ui.find_text(), "typed");
+    assert_eq!(ui.clipboard(), BEFORE);
+    ui.assert_lands();
+}
+
+#[gpui_kit::test]
+async fn ac2_cmd_x_at_the_end_of_filter_keeps_the_copy(cx: &mut TestAppContext) {
+    let mut ui = typed_in_filter(cx).await;
+    assert!(ui.field_focused());
+    ui.assert_still_runs();
+    ui.press("secondary-x");
+    assert_eq!(ui.field(), "typed");
+    assert_eq!(ui.clipboard(), BEFORE);
+    ui.assert_lands();
+}
+
+#[gpui_kit::test]
+async fn ac2_cmd_x_at_the_end_of_a_pattern_keeps_the_copy(cx: &mut TestAppContext) {
+    let mut ui = typed_in_pattern(cx).await;
+    assert!(ui.pattern_focused(0));
+    ui.assert_still_runs();
+    ui.press("secondary-x");
+    assert_eq!(ui.rules()[0].text, "typed");
+    assert_eq!(ui.clipboard(), BEFORE);
+    ui.assert_lands();
+}
+
+#[gpui_kit::test]
+async fn ac2_cmd_x_at_the_end_of_go_to_line_keeps_the_copy(cx: &mut TestAppContext) {
+    let mut ui = typed_in_go_to_line(cx).await;
+    assert_eq!(
+        ui.read(|window, _| text_field(window, "Line")),
+        Some(("123".to_string(), true))
+    );
+    ui.assert_still_runs();
+    ui.press("secondary-x");
+    assert_eq!(go_to_line_text(&mut ui), "123");
+    assert_eq!(ui.clipboard(), BEFORE);
+    ui.assert_lands();
+}
+
+#[gpui_kit::test]
+async fn ac3_cmd_x_on_selected_find_text_replaces_the_copy(cx: &mut TestAppContext) {
+    let mut ui = selected_in_find(cx).await;
+    assert!(ui.find_focused());
+    assert_eq!(ui.find_text(), "typed");
+    ui.assert_still_runs();
+    ui.press("secondary-x");
+    assert_eq!(ui.find_text(), "");
+    assert_eq!(ui.clipboard(), "typed");
+    ui.assert_dropped("typed");
+}
+
+#[gpui_kit::test]
+async fn ac4_cmd_x_in_empty_find_keeps_the_copy_error(cx: &mut TestAppContext) {
+    let mut ui = log_of(2_000_000, cx).await;
+    ui.start_copy(2_000_000);
+    cut_in_empty_find(&mut ui);
+    ui.settle();
+    assert_eq!(
+        ui.alert(),
+        Some((
+            "Cannot copy".into(),
+            "The selection is larger than 100 MB.".into()
+        ))
+    );
+    assert_eq!(ui.clipboard(), BEFORE);
 }
