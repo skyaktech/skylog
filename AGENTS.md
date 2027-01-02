@@ -40,6 +40,7 @@
 - Tests have highlighter rules only through `app::set_rules`, or by typing in the dialog, and a file for them only after `app::keep_highlighters`. Without it nothing is read or written.
 - A test has a session only after `app::keep_session`. Without it nothing is read or written. A second start is a new app from `new_app`, once the window of the first is closed.
 - A test gives the change count of the clipboard with `app::watch_clipboard`. Without it nothing is asked.
+- A test that needs a process without a pasteboard runs itself again under `sandbox-exec`, as `copy_no_pasteboard.rs`. In a process that is in a sandbox itself it cannot, and says so.
 - An app listens to other skylogs only after `app::take_requests`. Tests give it requests with `app::take`.
 - A test gives URLs of macOS with `app::take_urls`, and through a queue with `UrlQueue::put` after `app::take_urls_from`.
 - A test drops files with `Outside::drop_files` or `drop_at` of `outside_ui.rs`: `FileDropEvent::Entered`, `Pending` and `Submit` through `window.dispatch_event`.

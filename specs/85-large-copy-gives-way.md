@@ -50,7 +50,7 @@ The change count. `app::watch_clipboard` and `app::clipboard_count` are new, see
 - **AC-11**: A copy from a log that starts after a change is not dropped by it. `count` gives 7, Cmd-C, `count` gives 8 from then on, and a second Cmd-C in the pane before the first copy has ended. Once both have ended, the clipboard has the lines of the log.
 - **AC-12**: A dropped copy that fails says nothing. In a generated log of 2,000,000 lines, which is more than 100 MB: `count` gives 7, Cmd-A, Cmd-C, the clipboard gets `from another app` and `count` gives 8. Once the copy has ended, no dialog is open and the clipboard has `from another app`. With `count` at 7 all the time, the dialog `Cannot copy` is shown, as AC-15 of spec M2-3 says.
 - **AC-13**: Without `app::watch_clipboard` nothing is asked, and a copy is as before this spec but for AC-1 to AC-7: every test of today passes as it is.
-- **AC-14**: `app::clipboard_count()` gives `Some` on macOS and `None` on Linux.
+- **AC-14**: `app::clipboard_count()` gives `Some` on macOS where the process has a general pasteboard. It gives `None` where it has none, and on Linux. Spec 95 says how that is told.
 
 ## Test plan
 
@@ -86,7 +86,7 @@ How to see things:
 | AC-11 | headless | The example |
 | AC-12 | headless | Both halves, a test each. No other test has a log this large |
 | AC-13 | headless | Cmd-A and Cmd-C without `watch_clipboard`, the clipboard gets `from another app` before `settle`: the copy lands. The rest is the tests of today |
-| AC-14 | headless | `#[cfg(target_os = "macos")]` for `Some`, `#[cfg(target_os = "linux")]` for `None`. It only reads the count, never the clipboard, and writes nothing |
+| AC-14 | headless | On macOS the tests of spec 95, `#[cfg(target_os = "linux")]` for `None`. It only reads the count, never the clipboard, and writes nothing |
 
 No test writes a file. No test reads or writes the clipboard of the system: all but that of AC-14 have the clipboard of the test platform. No test has a timing limit.
 

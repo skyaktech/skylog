@@ -115,13 +115,6 @@ async fn ac13_without_watch_clipboard_another_app_does_not_count(cx: &mut TestAp
     ui.assert_lands();
 }
 
-/// Only reads the count of the system, never its clipboard.
-#[cfg(target_os = "macos")]
-#[test]
-fn ac14_macos_gives_a_change_count() {
-    assert!(app::clipboard_count().is_some());
-}
-
 #[cfg(target_os = "linux")]
 #[test]
 fn ac14_linux_gives_no_change_count() {

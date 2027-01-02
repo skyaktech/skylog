@@ -22,6 +22,8 @@ mod chip_ui;
 mod cli;
 mod copy_count;
 mod copy_fields;
+#[cfg(target_os = "macos")]
+mod copy_no_pasteboard;
 mod copy_ui;
 mod dialog_keys;
 mod files;
