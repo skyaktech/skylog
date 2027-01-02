@@ -7,6 +7,10 @@
 #        .skymill/gates.sh unread
 # Exit 0 = pass. Anything else = fail. No model overrides this result.
 #
+# Put your commands into the stage functions and leave the rest of this file
+# as it is: with code of your own outside them, a run repeats every stage in
+# its full gates, because it can no longer tell what "all" does.
+#
 # Fill in each stage with the command your project already uses (ideally the
 # same ones CI runs). Leave a stage as ":" to skip it. Order is cheapest first;
 # "all" stops at the first failing stage. Keep "all" to these five stages in
@@ -30,12 +34,35 @@ stage_types() { cargo clippy --workspace --locked -- -D warnings; }
 stage_test()  { cargo test --workspace --locked; }
 stage_e2e()   { :; }
 
-# The spec's own tests, given as file paths, so a run can check them without
-# the whole e2e stage. Only tests that stage_test does not run belong here:
-# usually the end-to-end ones. Ignore files of any other kind, and pass when
-# none is left, for example: npx playwright test --pass-with-no-tests "$@"
-# Leave it as ":" when stage_test already runs every test.
-stage_focus() { :; }
+# The spec's own tests, given as file paths, run alone. A run uses it twice:
+# for the red check before any code exists, and in the fast gates, which so
+# cover the spec's end-to-end tests without the whole e2e stage. Run every
+# kind of test file the runners take by path, ignore files of any other kind,
+# and pass when none is left, for example:
+#   npx playwright test --pass-with-no-tests "$@"
+# Left as ":", the red check runs the whole test stage instead.
+stage_focus() {
+  # A test file under crates/<crate>/tests/ is either a test binary of its own
+  # or a module of the "suite" binary. Anything else (the module list, support
+  # files in a subdirectory, files outside a crate) is not run.
+  local file crate rest name
+  for file in "$@"; do
+    case "$file" in
+      crates/*/tests/*) ;;
+      *) continue ;;
+    esac
+    crate="${file#crates/}"
+    crate="${crate%%/*}"
+    rest="${file#crates/"$crate"/tests/}"
+    name="$(basename "$rest" .rs)"
+    case "$rest" in
+      */*/* | suite/main.rs) ;;
+      suite/*.rs) cargo test -p "$crate" --locked --test suite -- "${name}::" ;;
+      */*) ;;
+      *.rs) cargo test -p "$crate" --locked --test "$name" ;;
+    esac
+  done
+}
 
 # A second chance for a test stage that just failed ("$1": test or e2e).
 # Running the whole stage again is always right. When that takes long, run only

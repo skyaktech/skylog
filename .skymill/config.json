@@ -2,6 +2,7 @@
   "version": 2,
   "specsDir": "specs",
   "baseBranch": "main",
+  "branchPrefix": "skymill/",
   "tiers": {
     "claude": {
       "frontier": "fable",
@@ -27,6 +28,14 @@
     "reviewer": "frontier",
     "qa": "advanced"
   },
+  "effort": {
+    "test-writer": "high",
+    "coder": "high",
+    "escalation-coder": "high",
+    "gate-triage": "",
+    "reviewer": "high",
+    "qa": ""
+  },
   "loopCap": 3,
   "qa": {
     "enabled": false,
@@ -35,6 +44,7 @@
     "readyTimeoutSec": 60
   },
   "integrate": {
-    "mode": "ask"
+    "mode": "ask",
+    "minorsIssue": ""
   }
 }
