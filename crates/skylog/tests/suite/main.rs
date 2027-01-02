@@ -68,6 +68,8 @@ mod linux_fonts;
 mod linux_keys;
 mod linux_look;
 #[cfg(target_os = "linux")]
+mod linux_maximize;
+#[cfg(target_os = "linux")]
 mod linux_menus;
 mod linux_paths;
 mod linux_release_bench;

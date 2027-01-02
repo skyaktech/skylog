@@ -177,6 +177,24 @@ fn request_of(start: &Start) -> Request {
     }
 }
 
+#[cfg(target_os = "linux")]
+struct MaximizedForTest(bool);
+
+#[cfg(target_os = "linux")]
+impl Global for MaximizedForTest {}
+
+/// Supplies the maximized state to session observations in a test window.
+#[cfg(target_os = "linux")]
+pub fn set_maximized_for_test(maximized: bool, cx: &mut App) {
+    cx.set_global(MaximizedForTest(maximized));
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn is_maximized(window: &Window, cx: &App) -> bool {
+    cx.try_global::<MaximizedForTest>()
+        .map_or_else(|| window.is_maximized(), |state| state.0)
+}
+
 /// How files are watched that are opened from now on.
 struct Watching(FollowOptions);
 

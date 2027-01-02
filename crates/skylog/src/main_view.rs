@@ -1161,7 +1161,7 @@ impl MainView {
         let subscriptions = [
             cx.observe_window_bounds(window, |this, window, cx| {
                 if let Some(keeping) = &mut this.keeping {
-                    keeping.place = place_of(window).or(keeping.place);
+                    keeping.place = place_of(window, cx).or(keeping.place);
                     this.session_changed(cx);
                 }
             }),
@@ -1172,7 +1172,9 @@ impl MainView {
             }),
         ];
         session_store::set_main(cx.weak_entity(), cx);
-        let place = place_of(window);
+        let place = place_of(window, cx);
+        #[cfg(target_os = "linux")]
+        let place = place.or_else(|| session.as_ref()?.window.filter(|_| !window.is_fullscreen()));
         let mut last = session.clone().unwrap_or_else(|| self.session(place, cx));
         for tab in &mut last.tabs {
             tab.stamp = NOT_STAMPED;
@@ -4176,8 +4178,12 @@ fn brings_back_the_same(one: &Session, other: &Session) -> bool {
 
 /// Where the window is, and how large what is in it. `None` while it fills
 /// the screen.
-fn place_of(window: &Window) -> Option<WindowPlace> {
+fn place_of(window: &Window, _cx: &App) -> Option<WindowPlace> {
     if window.is_fullscreen() {
+        return None;
+    }
+    #[cfg(target_os = "linux")]
+    if app::is_maximized(window, _cx) {
         return None;
     }
     // Not the size of the bounds: those have the title bar, which a window
